@@ -113,8 +113,18 @@ test('muestra avance guardado real, sin contar errores ni aprobar una respuesta 
   assert.equal(rows[0].label,'Por revisar');
   assert.equal(rows[0].paragraphs[0].text,'Texto editado y guardado.');
   assert.equal(rows[1].label,'Redactando');assert.equal(rows[2].label,'Por preparar');
-  assert.match(redactionProgress(job,rows),/1 de 3 respuestas preparadas/);
-  assert.match(redactionProgress(job,rows),/Redactando la petición 2/);
+  const running=redactionProgress(job,rows);
+  assert.match(running,/1 de 3 respuestas preparadas/);
+  assert.match(running,/Redactando la petición 2/);
+  assert.match(running,/aria-valuenow="1"/);
+  assert.match(running,/stage-2 current indeterminate/);
+
+  const pausedJob={status:'waiting_review'};
+  const savedRows=redactionRows(current,pausedJob,mapping,{...drafts,status:'partial'},review);
+  const waiting=redactionProgress(pausedJob,savedRows);
+  assert.match(waiting,/Revisa los pendientes para continuar/);
+  assert.match(waiting,/aria-valuenow="1"/);
+  assert.match(waiting,/stage-2 current" style="--stage-fill:33%"/);
 });
 
 test('mantiene todas las peticiones en una lista y vincula fuentes y acciones a la seleccionada',()=>{

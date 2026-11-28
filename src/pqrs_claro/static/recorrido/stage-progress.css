@@ -16,4 +16,4 @@
 .stage-progress .workflow-segment.indeterminate i{width:40%;animation:stage-progress-sweep 1.6s ease-in-out infinite alternate}
 @keyframes stage-progress-sweep{from{transform:translateX(-50%)}to{transform:translateX(200%)}}
 @media(max-width:600px){.stage-progress{gap:10px;padding:10px 12px}.stage-progress .redaction-progress-copy{flex-basis:100%;gap:10px}.stage-progress .redaction-segments{flex-basis:75%}.stage-progress .redaction-progress-message{display:block}.stage-progress .redaction-count{margin-left:auto}}
-@media(prefers-reduced-motion:reduce){.stage-progress .workflow-segment i{transition:none;animation:none}.stage-progress .source-spinner{animation:none}.stage-progress .workflow-segment.indeterminate i{width:100%;opacity:.4}}
+@media(prefers-reduced-motion:reduce){.stage-progress .workflow-segment i{transition:none}.stage-progress .source-spinner{animation:none}.stage-progress .workflow-segment.indeterminate i{width:100%;opacity:.4;animation:none}}

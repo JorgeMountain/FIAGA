@@ -94,7 +94,7 @@ export function redactionProgress(job,rows,{historical=false,loadingSaved=false,
   return stageProgress({stage:2,
     title:loadingSaved?'Recuperando las respuestas guardadas…':`${shownCount} de ${total} ${historical?(total===1?'respuesta guardada':'respuestas guardadas'):(total===1?'respuesta preparada':'respuestas preparadas')}`,
     message:historical?'Avance anterior conservado':message,count:loadingSaved?null:shownCount,total,
-    running:running||loadingSaved,completed:navigation?.completed||(historical?[]:[true,true]),stageComplete:!historical&&!loadingSaved&&total>0&&prepared===total,
+    running:running||loadingSaved,sweepWhileRunning:true,completed:navigation?.completed||(historical?[]:[true,true]),stageComplete:!historical&&!loadingSaved&&total>0&&prepared===total,
     warning:Boolean(job.error||warning),historical});
 }
 
