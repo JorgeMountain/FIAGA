@@ -48,7 +48,11 @@ def test_final_downloads_share_approved_content_and_descriptive_name(tmp_path, m
     pool = app.state.pool
     case = pool.store.create(
         "recepcion.pdf", b"pdf",
-        receipt={"workflow": "fiaga", "reference": "PQRS/2027-1", "subject": 'Admisión: "calendario"'},
+        receipt={
+            "workflow": "fiaga",
+            "reference": "PQRS/2027-1",
+            "subject": 'Admisión: "calendario"',
+        },
     )
     case_id = case["id"]
     word_url = f"/api/cases/{case_id}/pool/document.docx"

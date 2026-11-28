@@ -251,7 +251,9 @@ class PoolService:
             managed = db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='case_management'"
             ).fetchone()
-            management_revision = "COALESCE(json_extract(m.body,'$.revision'),0)" if managed else "0"
+            management_revision = (
+                "COALESCE(json_extract(m.body,'$.revision'),0)" if managed else "0"
+            )
             management_join = "LEFT JOIN case_management m ON m.case_id=c.id" if managed else ""
             rows = db.execute(f"""
                 SELECT p.case_id,p.revision,p.stage,json_extract(c.body,'$.filename'),

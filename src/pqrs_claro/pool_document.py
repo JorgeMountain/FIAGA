@@ -79,7 +79,8 @@ def _filename_part(value, limit):
 
 
 def _download_name(state, suffix):
-    reference = _filename_part(state.get("case_number"), 40) or f'PQRS-{state["case_id"][:12].upper()}'
+    fallback = f'PQRS-{state["case_id"][:12].upper()}'
+    reference = _filename_part(state.get("case_number"), 40) or fallback
     subject = _filename_part(state.get("subject"), 120)
     parts = ["Respuesta", reference]
     if subject:

@@ -259,7 +259,9 @@ class CaseStore:
                     "WHERE case_id=?", (case_id,),
                 ).fetchone()
                 if not pool or pool[0] != pool_revision:
-                    raise Conflict("El expediente cambió. Actualiza la lista y vuelve a intentarlo.")
+                    raise Conflict(
+                        "El expediente cambió. Actualiza la lista y vuelve a intentarlo."
+                    )
                 # The last contribution commits the integration stage before enqueueing its job.
                 if deleted and pool[1] == "integration" and not pool[2]:
                     raise Conflict("Este expediente está procesándose. Espera a que termine.")
