@@ -537,7 +537,9 @@ def _topic_passages(request, eligible, *, index=None, postings=None, originals=N
     pertinencia, vigencia ni identidad del documento solicitado.
     """
     generic = {"tramite", "obtener", "pasos", "seguir", "necesarios", "necesarias",
-               "solicitante", "persona", "identificar", "explicar", "solicitud"}
+               "solicitante", "persona", "identificar", "explicar", "solicitud",
+               "presentar", "realizar", "efectuar", "hacer", "consultar", "conocer",
+               "saber", "recibir", "enviar", "entregar", "pedir", "revisar", "verificar"}
     words = [word for word in tokenize(str(request.get("title") or ""))
              if word not in generic]
     if len(words) < 2:
@@ -588,7 +590,19 @@ def _topic_passages(request, eligible, *, index=None, postings=None, originals=N
         return []
     if originals is None:
         originals = {row["chunk_id"]: row for row in eligible}
-    ranked = _rank({}, matches, query=" ".join(sorted(expanded)))
+    description_terms = set(tokenize(str(request.get("description") or ""))) - generic
+    ranking_query = " ".join(sorted(expanded | description_terms))
+    ranked = _rank({}, matches, query=ranking_query)
+    period_query = _calendar_scope_query(request)
+    ranked.sort(
+        key=lambda row: (
+            _period_concordance(period_query, originals[row["chunk_id"]]),
+            row["score"],
+            originals[row["chunk_id"]].get("category") not in HISTORICAL_CATEGORIES,
+            originals[row["chunk_id"]].get("review_status") == "reviewed",
+        ),
+        reverse=True,
+    )
     return [originals[row["chunk_id"]] for row in _document_budget(ranked, 12)]
 
 
@@ -892,7 +906,7 @@ def retrieve(request, chunks, limit=24, *, index=None, semantic=None):
     groups = [passages.by_source[key] for key in sources]
     selected_ids = {row["chunk_id"] for row in baseline}
     bodies = []
-    for hits, ranked in zip(lexical, ranker.rank(groups, lexical, index=index)):
+    for hits, ranked in zip(lexical, ranker.rank(groups, lexical, index=index, limit=6)):
         seen = selected_ids | {row["chunk_id"] for row in hits[:4]}
         novel = next((row for row in ranked if row["chunk_id"] not in seen), None)
         if novel is not None:
@@ -926,7 +940,8 @@ def _promote_passages(baseline, proposals, *, limit, named_ids, query):
                          and not old.get("document_identity_rank")
                          and old["source_id"] not in named_ids
                          and (old.get("retrieval_channel") in {"lexical", "context"}
-                              or (matches_period and old.get("retrieval_channel") == "calendar"
+                              or (matches_period
+                                  and old.get("retrieval_channel") in {"calendar", "topic"}
                                   and _period_concordance(query, old) < 0))]
             if not removable:
                 continue
@@ -1173,12 +1188,20 @@ def _period_concordance(query, row):
 
     requested = periods(query)
     text = " ".join(str(row.get(key) or "") for key in (
-        "title", "filename", "historical_group", "quote"))
+        "title", "filename", "historical_group", "document_date_text", "quote"))
     if requested:
         observed = periods(text)
         if requested.intersection(observed):
             return 2
         if observed:
+            return -1
+        # A document dated strictly outside the requested period's era (e.g. an
+        # act from decades earlier) should not tie with current-era sources.
+        requested_years = {int(value[:4]) for value in requested}
+        observed_years = {int(value) for value in year.findall(text)}
+        if observed_years and not any(
+            abs(obs - req) <= 1 for obs in observed_years for req in requested_years
+        ):
             return -1
         # A bare matching year cannot establish the requested qualified period.
         return 0
@@ -1196,7 +1219,7 @@ def _date_passages(request, eligible, *, index=None, postings=None, prefer_perio
     del asunto de la pregunta cerca de la fecha y se conserva el texto original.
     """
     query = " ".join(str(request.get(k) or "") for k in ("title", "description"))
-    period_query = _calendar_scope_query(request) if prefer_period else query
+    period_query = _calendar_scope_query(request)
     words = set(tokenize(_search_words(query)))
     if not words.intersection({"fecha", "calendario"}) and not re.search(
         r"\bcu[aá]ndo\b", query, re.IGNORECASE
@@ -1231,9 +1254,14 @@ def _date_passages(request, eligible, *, index=None, postings=None, prefer_perio
                            index, prepared, body=True)
     # Relate the date to the requested event, not to repeated words elsewhere
     # on the page (e.g. historical regulations or registration deadlines).
+    # In baseline mode, still demote provably wrong-period/wrong-era rows (< 0)
+    # without overriding event proximity between compatible passages.
     ranked.sort(key=lambda r: (
-        _period_concordance(period_query, originals[r["chunk_id"]]) if prefer_period else 0,
-        proximity[r["chunk_id"]]), reverse=True)
+        _period_concordance(period_query, originals[r["chunk_id"]])
+        if prefer_period
+        else int(_period_concordance(period_query, originals[r["chunk_id"]]) >= 0),
+        proximity[r["chunk_id"]],
+    ), reverse=True)
     return [originals[r["chunk_id"]] for r in ranked[:2]]
 
 
@@ -1332,7 +1360,7 @@ class _DocumentPassageRanker:
     def __init__(self, query, semantic, *, title=""):
         self.query, self.semantic, self.title = query, semantic, title
 
-    def rank(self, groups, lexical, *, index=None):
+    def rank(self, groups, lexical, *, index=None, limit=4):
         originals = {row["chunk_id"]: row for group in groups for row in group}
         if not originals:
             return lexical
@@ -1384,11 +1412,14 @@ class _DocumentPassageRanker:
             for channel in channels:
                 for position, row in enumerate(channel, 1):
                     fusion[row["chunk_id"]] += 1 / (10 + position)
+            secondary_top = {
+                row["chunk_id"] for channel in channels[1:] for row in channel[:4]
+            }
             for key in sorted(fusion, key=lambda key: (-fusion[key], key)):
-                if key not in chosen:
+                if key not in chosen and (len(selected) < 4 or key in secondary_top):
                     selected.append(originals[key])
                     chosen.add(key)
-                if len(selected) == 4:
+                if len(selected) == limit:
                     break
             result.append(selected)
         return result

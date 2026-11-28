@@ -31,7 +31,7 @@ from .storage import Conflict, now
 
 SOURCE_ANALYSIS_VERSION = 30
 # Version the prompt, schema and validation policy used by a reader checkpoint.
-SOURCE_READER_POLICY_VERSION = 12
+SOURCE_READER_POLICY_VERSION = 14
 INTERACTIVE_SEMANTIC_BUDGET_SECONDS = 15
 logger = logging.getLogger(__name__)
 
@@ -74,11 +74,15 @@ def _matches_reader(run, policy, *, viewing_saved=False):
             return True
         # The supplementary reading changes how new searches can resolve an OCR
         # check. Earlier results retain their original evidence and open checks.
-        # Never reuse that older policy as a checkpoint for a new search.
-        return (viewing_saved and policy["reader_version"] == 12
-                and run.get("status") in {"ready", "error"}
-                and saved == {**{k: v for k, v in policy.items() if k != "independent_ocr_read"},
-                              "reader_version": 10})
+        # Never reuse an older policy as a checkpoint for a new search.
+        if (viewing_saved and policy["reader_version"] == 14
+                and run.get("status") in {"ready", "error"}):
+            if saved == {**{k: v for k, v in policy.items() if k != "independent_ocr_read"},
+                         "reader_version": 10}:
+                return True
+            if saved == {**policy, "reader_version": 12}:
+                return True
+        return False
     # A previously completed result remains available under the original reader
     # policy. It cannot supply a raw reading for a new catalog snapshot.
     return (policy["reader_version"] == 1

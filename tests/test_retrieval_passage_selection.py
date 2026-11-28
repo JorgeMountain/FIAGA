@@ -153,7 +153,77 @@ def test_period_does_not_confuse_signing_year_with_calendar_scope_or_iso_date():
                   title="Acto aprobado el 2032-12-11")
     assert _period_concordance(q, act) == 2
     assert _period_concordance(q, passage("iso", 1, "Firma: 2033-02-12")) == 0
+    assert _period_concordance(q, passage("old", 1, "Acta del 21 de abril de 1999.",
+                                          title="Acta 0137 · 1999/04/28",
+                                          document_date_text="1999/04/28")) == -1
     assert _period_concordance("Fecha de la reunión 2034", passage("year", 1, "12/05/2034")) == 1
+
+
+def test_baseline_calendar_demotes_distant_era_acts_without_breaking_proximity():
+    q = request(
+        title="Fechas para presentar el examen",
+        description="Indicar qué fechas establecía el calendario de la convocatoria 2027-1 "
+        "para presentar el examen de admisión.",
+    )
+    ancient = passage(
+        "old-1999", 10,
+        "Carta del 21 de abril de 1999 para presentar el examen de admisión.",
+        title="Acta del Consejo 0137 · 1999/04/28",
+        category="historical_attachment",
+        document_date_text="1999/04/28",
+    )
+    current_p3 = passage(
+        "guia", 3,
+        "1. Calendario\nExamen de\n26 y 27 de octubre de 2026\nAdmisión",
+        title="Guía técnica 2027-1",
+    )
+    current_p44 = passage(
+        "guia", 44,
+        "El examen de admisión se efectuará el 26 y el 27 de octubre de 2026.",
+        title="Guía técnica 2027-1",
+    )
+    actual = _date_passages(q, [ancient, current_p3, current_p44], prefer_period=False)
+    assert [row["chunk_id"] for row in actual] == [current_p3["chunk_id"], current_p44["chunk_id"]]
+    assert ancient["chunk_id"] not in {row["chunk_id"] for row in actual}
+
+
+def test_period_calendar_rescue_can_replace_out_of_era_topic_noise():
+    query = "Fechas del calendario de becas 2034-2"
+    old_topic = passage(
+        "old-topic", 1, "Fechas de becas en 1995.",
+        title="Acta de 1995/03/10", category="historical_attachment",
+        retrieval_channel="topic",
+    )
+    requested = passage(
+        "current", 3, "Calendario de becas 2034-2: entrega el 15 de mayo.",
+        title="Manual de becas 2034-2", retrieval_channel="calendar",
+    )
+    found = _promote_passages([old_topic], [requested], limit=1, named_ids=set(), query=query)
+    assert found == [requested]
+
+
+def test_retrieve_rescues_fifth_fused_passage_when_top_four_overlap_baseline():
+    q = request(
+        title="Datos de credencial",
+        description="Enumerar los datos de inscripción, procedimiento, modalidad, ubicación "
+        "y credencial del aspirante en el manual.",
+    )
+    docs = [
+        passage("manual", 1, "Procedimiento de inscripción, modalidad y ubicación del aspirante."),
+        passage("manual", 2, "Inscripción, procedimiento, modalidad, ubicación y aspirante."),
+        passage("manual", 3, "Modalidad presencial, ubicación, inscripción y aspirante."),
+        passage("manual", 4, "Procedimiento de ubicación, modalidad, aspirante y credencial."),
+        passage("manual", 5, "Datos de credencial: apellidos, documento, bloque y aula."),
+    ]
+    noise = [
+        passage(
+            f"noise-{i}", 1, "Consulta general sobre trámites administrativos.",
+            title=f"Archivo {i}", category="historical_response",
+        )
+        for i in range(25)
+    ]
+    found = retrieve(q, [*docs, *noise])
+    assert docs[4]["chunk_id"] in {row["chunk_id"] for row in found}
 
 
 def test_no_explicit_period_keeps_calendar_order_unchanged():

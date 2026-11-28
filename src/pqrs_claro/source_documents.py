@@ -30,9 +30,17 @@ _DOCUMENT_NUMBER = r"\d+(?:-[a-zA-Z0-9]+)*"
 _NUMBERED_TAIL = (rf"{_NUMBER_PREFIX}(?P<number>{_DOCUMENT_NUMBER})"
                   r"(?:\s+(?:de|del)\s+(?:ano\s+)?(?P<year>(?:19|20)\d{2}))?\b")
 _NON_DOCUMENT_LABELS = frozenset({
-    "articulo", "pagina", "linea", "seccion", "numeral", "inciso", "ano", "dia",
-    "capitulo", "parrafo", "punto", "peticion", "solicitud", "documento", "archivo",
-    "ejemplar", "copia", "del", "de", "la", "el",
+    "articulo", "articulos", "pagina", "paginas", "linea", "lineas",
+    "seccion", "secciones", "numeral", "numerales", "inciso", "incisos",
+    "ano", "anos", "dia", "dias", "mes", "meses",
+    "capitulo", "capitulos", "parrafo", "parrafos", "paragrafo", "paragrafos",
+    "punto", "puntos", "hecho", "hechos", "pregunta", "preguntas",
+    "peticion", "peticiones", "solicitud", "solicitudes",
+    "documento", "documentos", "archivo", "archivos",
+    "ejemplar", "ejemplares", "copia", "copias",
+    "prueba", "pruebas", "etapa", "etapas",
+    "convocatoria", "periodo", "semestre",
+    "del", "de", "la", "el",
 })
 
 
@@ -57,14 +65,16 @@ def _explicit_numbered_objects(text):
               r"firmada|firmadas|autentica|certificada|disponible)\s+)*"
               r"(?:(?:de|del)\s+)?(?:(?:el|la|los|las)\s+)?")
     plain = _plain(text)
-    found = _object_matches(prefix + r"(?P<kind>[a-z][a-z-]{2,35})" + _NUMBERED_TAIL, plain)
+    found = _object_matches(
+        prefix + r"(?P<kind>[a-z][a-z-]{1,34}[a-z])" + _NUMBERED_TAIL, plain
+    )
     if found:
         # One delivery command can coordinate several objects. Stop at a new
         # informational mandate so its object is not mistaken for another copy.
         copy_part = re.split(r"\b(?:y|e)\s+(?:explique[n]?|informe[n]?|indique[n]?|"
                              r"describa[n]?|compare[n]?|aclare[n]?)\b", plain, maxsplit=1)[0]
         coordinated = (r"(?:\b(?:y|e)|,)\s+(?:(?:de|del)\s+)?(?:(?:el|la|los|las)\s+)?"
-                       r"(?P<kind>[a-z][a-z-]{2,35})" + _NUMBERED_TAIL)
+                       r"(?P<kind>[a-z][a-z-]{1,34}[a-z])" + _NUMBERED_TAIL)
         found.extend(_object_matches(coordinated, copy_part))
     return found
 
@@ -100,7 +110,7 @@ def _named_objects(text):
     # A capitalized denomination followed by its own number is an explicit
     # name, even when a new document class is absent from the legacy vocabulary.
     # Structural page/article numbers are not documentary identities.
-    open_pattern = (r"\b(?P<kind>[A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚÑáéíóúñ-]{2,35})"
+    open_pattern = (r"\b(?P<kind>[A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚÑáéíóúñ-]{1,34}[A-Za-zÁÉÍÓÚÑáéíóúñ])"
                     + _NUMBERED_TAIL)
     result = {}
     for value in [*_object_matches(pattern, _plain(text)),

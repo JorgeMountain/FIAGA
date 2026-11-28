@@ -133,6 +133,83 @@ class _LocatedSourceSelection(_SourceSelection):
     declared_checks: list[_LocatedDeclaredCheck] = Field(default_factory=list, max_length=8)
 
 
+class _HypothesisVerification(StrictModel):
+    requirement_id: str = Field(min_length=1)
+    hypothesis_index: int = Field(ge=0)
+    status: Literal["confirmed", "contradicted", "unsupported"]
+    coverage_indexes: list[int] = Field(default_factory=list, max_length=8)
+    explanation: str = Field(min_length=1, max_length=2000)
+
+
+class _IndependentLocatedSourceSelection(_LocatedSourceSelection):
+    hypothesis_verifications: list[_HypothesisVerification] = Field(
+        default_factory=list, max_length=64
+    )
+
+
+def _hypothesis_verification_errors(hypotheses, verifications, selection):
+    expected = {
+        (group["requirement_id"], idx)
+        for group in hypotheses
+        for idx in range(len(group.get("claims") or []))
+    }
+    errors = []
+    seen = set()
+    coverage_len = len(selection.coverage)
+    req_coverage = {
+        check.requirement_id: set(check.coverage_indexes)
+        for check in selection.requirement_checks
+    }
+    for pos, item in enumerate(verifications or []):
+        key = (item["requirement_id"], item["hypothesis_index"])
+        if key not in expected:
+            errors.append(
+                {
+                    "kind": "hypothesis_verification",
+                    "aspect_index": pos,
+                    "reason": "unknown_hypothesis",
+                }
+            )
+            continue
+        if key in seen:
+            errors.append(
+                {
+                    "kind": "hypothesis_verification",
+                    "aspect_index": pos,
+                    "reason": "duplicate_hypothesis",
+                }
+            )
+            continue
+        seen.add(key)
+        indexes = item.get("coverage_indexes") or []
+        if any(not (0 <= idx < coverage_len) for idx in indexes):
+            errors.append(
+                {
+                    "kind": "hypothesis_verification",
+                    "aspect_index": pos,
+                    "reason": "invalid_coverage_index",
+                }
+            )
+        elif item["status"] == "confirmed":
+            allowed = req_coverage.get(key[0], set())
+            if not indexes or not set(indexes) <= allowed:
+                errors.append(
+                    {
+                        "kind": "hypothesis_verification",
+                        "aspect_index": pos,
+                        "reason": "unlinked_confirmed_hypothesis",
+                    }
+                )
+    if expected - seen:
+        errors.append(
+            {
+                "kind": "hypothesis_verification",
+                "reason": "missing_hypothesis_checks",
+            }
+        )
+    return errors
+
+
 INSTRUCTIONS = RESPONSE_SCOPE_GUIDANCE + PENDING_TASK_GUIDANCE + """
 Evalúa fuentes candidatas para UNA solicitud de una petición institucional.
 Si recibes citation_repair, corrige la evaluación previa y devuelve una evaluación completa.
@@ -626,30 +703,38 @@ class OpenAISourceAssessor:
             payload["hypotheses_to_verify"] = hypotheses
             instructions += (
                 "\nEsta es una comprobación independiente. hypotheses_to_verify contiene "
-                "enunciados propuestos por requisito. No son evidencia. Revisa los pasajes "
-                "disponibles para confirmar o refutar cada enunciado y todas sus condiciones "
-                "(evento, dependencia emisora y su competencia, destinatarios, negación, "
-                "convocatoria o período, cantidades y excepciones). Contrasta TODOS los "
-                "candidatos pertinentes: si dos pasajes del mismo ámbito se contradicen, "
-                "registra ambas afirmaciones con sus líneas y la diferencia sin resolver. "
-                "Una fuente de otro período o dependencia solo es aplicable si el texto "
-                "establece esa relación. Si un enunciado se puede sostener íntegramente para "
-                "el uso indicado con estos candidatos, usa su misma redacción y uso en coverage "
-                "y cita las líneas exactas de estos candidatos. Si la hipótesis usa una fórmula "
-                "genérica como «el calendario» o «la guía» sin nombrar un acto o archivo concreto "
-                "ausente, y un candidato institucional del mismo período acredita íntegramente "
-                "el mismo dato, evento, destinatarios y condiciones, confirma la afirmación sin "
-                "atribuirla a un documento no leído ni crear un faltante por esa fórmula genérica; "
-                "conserva el período y los demás términos exactos. Si el uso no corresponde, la "
-                "hipótesis exige o atribuye el dato a un acto, autoridad o archivo concreto que "
-                "no has leído, el contenido difiere o falta respaldo para cualquier parte, "
-                "declara el faltante o la contradicción. Nunca cites una hipótesis ni atribuyas "
-                "un dato a un documento que no has leído. Conserva las demás obligaciones de la "
-                "solicitud aunque no aparezcan en las hipótesis."
+                "enunciados propuestos por requisito. No son evidencia. Revisa TODOS los pasajes "
+                "nativos disponibles para confirmar o refutar cada enunciado y todas sus "
+                "condiciones (evento o materia, autoridad o dependencia emisora y su competencia, "
+                "destinatarios, negación, convocatoria o período, fechas, cifras, montos, "
+                "porcentajes, modalidad temporal y excepciones). Contrasta TODOS los candidatos "
+                "pertinentes: si dos pasajes del mismo ámbito se contradicen, registra ambas "
+                "afirmaciones con sus líneas y la diferencia sin resolver en missing. Una fuente "
+                "de otro período o dependencia solo es aplicable si el texto establece esa "
+                "relación. Registra en hypothesis_verifications exactamente una entrada por cada "
+                "(requirement_id, hypothesis_index) de hypotheses_to_verify (índice 0-based en "
+                "claims): usa status='confirmed' únicamente si estos candidatos acreditan "
+                "íntegramente el mismo contenido sustantivo y el mismo uso sin cambiar período, "
+                "fechas, cifras, modalidad ni condiciones, y vincula en coverage_indexes los "
+                "elementos de coverage que lo demuestran con líneas literales. En coverage.claim "
+                "redacta fielmente según estos candidatos sin atribuir datos a un documento no "
+                "leído; conserva explícitamente el período, las cifras, las fechas, las "
+                "negaciones y las condiciones. Si la hipótesis usa una fórmula genérica (como "
+                "«el calendario», «la guía», «el manual» o «el reglamento») sin exigir un acto "
+                "concreto ausente y estos candidatos acreditan el mismo contenido, confírmala sin "
+                "crear un faltante por esa fórmula genérica. Usa status='contradicted' si hay "
+                "contradicción y status='unsupported' si falta respaldo, si el uso no corresponde "
+                "o si la hipótesis atribuye el dato a un acto o autoridad concreta no leída, "
+                "declarando además el faltante o la contradicción en missing. Nunca cites una "
+                "hipótesis ni atribuyas un dato a un documento que no has leído. Conserva las "
+                "demás obligaciones de la solicitud aunque no aparezcan en las hipótesis."
             )
         repair_errors = []
         history = []
         tier_options = {} if self.service_tier == "default" else {"service_tier": self.service_tier}
+        response_format = (
+            _IndependentLocatedSourceSelection if hypotheses else _LocatedSourceSelection
+        )
         for attempt in range(2):
             try:
                 response = provider_call("sources.assess", self.client.responses.parse,
@@ -657,7 +742,7 @@ class OpenAISourceAssessor:
                     **tier_options,
                     instructions=instructions,
                     input=_compact_json(payload),
-                    text_format=_LocatedSourceSelection,
+                    text_format=response_format,
                     store=False,
                     truncation="disabled",
                     max_output_tokens=11000,
@@ -687,15 +772,24 @@ class OpenAISourceAssessor:
             parsed = response.output_parsed
             remote_selection = parsed.model_dump()
             locations, location_errors = [], []
+            verifications = None
             if isinstance(parsed, _LocatedSourceSelection):
                 values, locations, location_errors = resolve_passages(parsed, candidates_by_alias)
+                if hypotheses:
+                    verifications = values.pop("hypothesis_verifications", [])
                 if not location_errors:
                     parsed = _SourceSelection.model_validate(values)
             errors = location_errors or coverage_citation_errors(parsed, api_candidates)
             declaration_errors = (
                 [] if location_errors else declaration_citation_errors(parsed, api_candidates)
             )
+            hypothesis_errors = (
+                []
+                if location_errors or not hypotheses
+                else _hypothesis_verification_errors(hypotheses, verifications, parsed)
+            )
             errors.extend(declaration_errors)
+            errors.extend(hypothesis_errors)
             selected = {item.chunk_id: item for item in parsed.supports}
             for aspect_index, coverage in enumerate([] if location_errors else parsed.coverage):
                 for citation in coverage.citations:
@@ -733,6 +827,10 @@ class OpenAISourceAssessor:
                     )
                 if declaration_errors and not attempt:
                     raise DomainError("La declaración propuesta requiere corregir su cita literal.")
+                if hypothesis_errors and not attempt:
+                    raise DomainError(
+                        "La verificación independiente requiere completar hypothesis_verifications."
+                    )
                 result = self._materialize_response(
                     parsed, request, candidates, candidates_by_alias
                 )
@@ -792,6 +890,8 @@ class OpenAISourceAssessor:
             )
             if locations:
                 result["citation_locations"] = locations
+            if verifications is not None:
+                result["independent_verifications"] = verifications
             return result
 
     def _materialize_response(self, parsed, request, candidates, candidates_by_alias):

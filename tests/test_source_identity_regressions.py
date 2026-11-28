@@ -5,7 +5,12 @@ from test_normative_document_requests import norm, request, selection
 
 from pqrs_claro.models import DomainError
 from pqrs_claro.source_assessment import OpenAISourceAssessor, _allowed_roles
-from pqrs_claro.source_documents import delivery_document_target, normative_copy_matches
+from pqrs_claro.source_documents import (
+    delivery_document_target,
+    named_document_candidates,
+    normative_copy_matches,
+    numbered_document_references,
+)
 
 
 @pytest.mark.parametrize("description,title,quote", [
@@ -53,3 +58,17 @@ def test_one_copy_command_with_two_named_objects_never_resolves_only_the_first()
     source = norm()
     assert not normative_copy_matches(item, source, "circular")
     assert _allowed_roles(source["category"], "circular", request=item, source=source) == ("rule",)
+
+
+def test_plural_section_headings_and_letterhead_codes_are_not_numbered_documents():
+    petition = (
+        "SIM-ADM-001\nSolicitudes 1 a 5\nPreguntas 1 a 3\nSolicitudes 6 a 10\n"
+        "Peticiones 1 y 2\nEtapas 1 a 4\n"
+    )
+    assert numbered_document_references(petition) == []
+    unrelated_act = norm(
+        title="Acta del Consejo Superior 0324 · 2015/01/27 · parágrafo 6 del Pliego de Solicitudes",
+        filename="26250082.pdf",
+        quote="Contenido del acta.",
+    )
+    assert named_document_candidates(petition, [unrelated_act]) == []

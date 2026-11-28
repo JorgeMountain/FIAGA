@@ -364,9 +364,18 @@ def test_saved_single_read_stays_visible_without_reusing_it_for_new_work(source_
     assert not saved["stale"] and saved["results"] == first["results"]
     assert saved["id"] == first["id"] and saved["reader_policy"]["reader_version"] == 10
     assert assessor.calls == {"P1": 1, "P2": 1}
+    # A v12 independent-read run also remains visible when viewing saved results,
+    # without being reused as a checkpoint for a renewed search.
+    v12 = app.state.library.latest_run(case["id"])
+    v12["reader_policy"]["independent_ocr_read"] = True
+    v12["reader_policy"]["reader_version"] = 12
+    app.state.library.save_run(v12)
+    saved_v12 = app.state.sources.get(case["id"])
+    assert not saved_v12["stale"] and saved_v12["reader_policy"]["reader_version"] == 12
     start_search(client, case)
     renewed = wait_search(app, client, case["id"])
     assert renewed["id"] != saved["id"] and renewed["reader_policy"]["independent_ocr_read"]
+    assert renewed["reader_policy"]["reader_version"] == 14
 
 
 @pytest.mark.parametrize("budget_mb", [0, 1])
