@@ -723,7 +723,8 @@ def test_fiaga_through_the_user_interface(tmp_path, pdf_bytes, monkeypatch):  # 
         expect(alert).to_be_visible()
         expect(page.locator("[data-pre-start]")).to_be_disabled()
         alert.check()
-        expect(page.locator("[data-pre-start]")).to_be_disabled()
+        expect(page.locator('[data-pre-note="requester"]')).to_have_value("")
+        expect(page.locator("[data-pre-start]")).to_be_enabled()
         page.locator('[data-pre-note="requester"]').fill("Contacto pendiente de contrastar.")
         expect(page.locator("[data-pre-start]")).to_be_enabled()
         assert identifier.calls == 1

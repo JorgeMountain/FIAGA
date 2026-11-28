@@ -163,7 +163,7 @@ class PreanalysisService:
             if self.engine is None and not self.settings.api_key:
                 raise ValueError(
                     "La revisión automática no está disponible. "
-                    "Revisa los tres puntos en el documento y registra tus observaciones."
+                    "Revisa los tres puntos en el documento y confirma cada verificación."
                 )
             engine = self.engine
             if engine is None:
@@ -304,11 +304,11 @@ class PreanalysisService:
                 raise Conflict("Actualiza el preanálisis y revisa las verificaciones vigentes.")
             if not body.confirmed:
                 raise ValueError("Confirma que revisaste el documento antes de iniciar.")
-            for key in KEYS:
-                if record["checks"][key]["state"] != "pass":
-                    note = body.notes.get(key, "").strip()
-                    if key not in body.acknowledged or not 8 <= len(note) <= 1500:
-                        raise ValueError("Revisa cada alerta y registra cómo se puede continuar.")
+            if any(
+                record["checks"][key]["state"] != "pass" and key not in body.acknowledged
+                for key in KEYS
+            ):
+                raise ValueError("Marca cada alerta como revisada antes de continuar.")
             if any(len(note) > 1500 for note in body.notes.values()):
                 raise ValueError("Cada observación admite hasta 1.500 caracteres.")
             self.original_matches(case_id, record["sha256"])
