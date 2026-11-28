@@ -1,13 +1,15 @@
 """Export the exact text released by the final administrative review."""
 
+import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.parse import quote
 
 from fastapi.responses import Response
 
 from .models import DomainError
 from .office_models import xml_text
-from .office_renderer import write_office_word
+from .office_renderer import write_office_word, write_office_word_and_pdf
 from .office_templates import load_letterhead, validate_template_file
 from .pool_text import reply_blocks
 from .storage import Conflict
@@ -71,7 +73,21 @@ def _saved_template(data_dir, sha256):
     raise Conflict("La plantilla del oficio aprobado no está disponible en su versión original.")
 
 
-def approved_document(state, data_dir=None):
+def _filename_part(value, limit):
+    cleaned = re.sub(r'[\x00-\x1f\x7f<>:"/\\|?*]+', " ", value or "")
+    return " ".join(cleaned.split()).strip(" .")[:limit].rstrip(" .")
+
+
+def _download_name(state, suffix):
+    reference = _filename_part(state.get("case_number"), 40) or f'PQRS-{state["case_id"][:12].upper()}'
+    subject = _filename_part(state.get("subject"), 120)
+    parts = ["Respuesta", reference]
+    if subject:
+        parts.append(subject)
+    return " - ".join(parts) + suffix
+
+
+def approved_document(state, data_dir=None, *, pdf=False):
     if state["stage"] != "approved":
         raise Conflict("El documento estará disponible después de la aprobación final.")
     layout = state.get("office_layouts", {}).get("draft", {})
@@ -80,7 +96,8 @@ def approved_document(state, data_dir=None):
         raise Conflict(
             "La plantilla del oficio aprobado no está disponible en su versión original."
         )
-    template = _saved_template(data_dir, letterhead["sha256"]) if letterhead else None
+    template_sha256 = letterhead["sha256"] if letterhead else None
+    template = _saved_template(data_dir, template_sha256) if letterhead else None
     parts = xml_text(state["draft"]).split("\n\n")
     saved_kinds = layout.get("kinds") or []
     kinds = saved_kinds if len(saved_kinds) == len(parts) else ["body"] * len(parts)
@@ -90,14 +107,26 @@ def approved_document(state, data_dir=None):
             blocks.append(dict(kind="separator", text=""))
         blocks.append(dict(kind=kind, text=paragraph))
     with TemporaryDirectory() as folder:
-        path = Path(folder) / "respuesta.docx"
-        write_office_word(blocks, path, template)
-        if template:
-            validate_template_file(template, letterhead["sha256"])
+        docx = Path(folder) / "respuesta.docx"
+        if pdf:
+            path = docx.with_suffix(".pdf")
+            write_office_word_and_pdf(
+                blocks, docx, path, template_path=template, template_sha256=template_sha256
+            )
+        else:
+            path = docx
+            write_office_word(blocks, path, template)
+            if template:
+                validate_template_file(template, template_sha256)
         content = path.read_bytes()
-    filename = f'Respuesta-{state["case_id"]}.docx'
+    filename = _download_name(state, path.suffix)
+    media_type = (
+        "application/pdf"
+        if pdf
+        else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    )
     return Response(
         content,
-        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        media_type=media_type,
+        headers={"Content-Disposition": f"attachment; filename*=utf-8''{quote(filename, safe='')}"},
     )

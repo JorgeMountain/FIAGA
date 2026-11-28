@@ -243,13 +243,26 @@ class CaseStore:
                         )
         return result
 
-    def set_deleted(self, case_id, *, version, lifecycle_revision, deleted, management_revision=0):
+    def set_deleted(
+        self, case_id, *, version, lifecycle_revision, deleted, management_revision=0,
+        pool_revision=None,
+    ):
         """Soft deletion preserves content versions, approvals and all original files."""
         with self.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             case = conn.execute("SELECT version FROM cases WHERE id=?", (case_id,)).fetchone()
             if not case:
                 raise KeyError(case_id)
+            if pool_revision is not None:
+                pool = conn.execute(
+                    "SELECT revision,stage,json_extract(body,'$.error') FROM case_pool "
+                    "WHERE case_id=?", (case_id,),
+                ).fetchone()
+                if not pool or pool[0] != pool_revision:
+                    raise Conflict("El expediente cambió. Actualiza la lista y vuelve a intentarlo.")
+                # The last contribution commits the integration stage before enqueueing its job.
+                if deleted and pool[1] == "integration" and not pool[2]:
+                    raise Conflict("Este expediente está procesándose. Espera a que termine.")
             self.check_management_revision(conn, case_id, management_revision)
             row = conn.execute(
                 "SELECT revision,deleted_at FROM case_lifecycle WHERE case_id=?", (case_id,)

@@ -48,6 +48,7 @@ __all__ = [
     "render_office",
     "pdf_capabilities",
     "write_office_word",
+    "write_office_word_and_pdf",
 ]
 _MONTHS = (
     "enero",
@@ -861,6 +862,32 @@ def write_office_word(blocks, path, template_path=None):
     return profile
 
 
+def write_office_word_and_pdf(
+    blocks, docx, pdf, *, converter=None, template_path=None, template_sha256=None
+):
+    """Exporta los mismos bloques a Word y PDF y coteja ambos archivos."""
+    profile = write_office_word(blocks, docx, template_path)
+    if profile:
+        validate_template_file(template_path, template_sha256)
+        verify_preserved_template(template_path, docx)
+    original_sha = hashlib.sha256(docx.read_bytes()).hexdigest()
+    try:
+        result = (converter or convert_word)(docx, pdf)
+    except DomainError:
+        raise
+    except Exception:
+        raise DomainError("No se pudo convertir el Word a PDF. El oficio no quedó listo.") from None
+    if hashlib.sha256(docx.read_bytes()).hexdigest() != original_sha:
+        raise DomainError("El conversor modificó el Word canónico; la generación fue descartada.")
+    _verify_docx(blocks, docx)
+    if profile:
+        validate_template_file(template_path, template_sha256)
+        verify_preserved_template(template_path, docx)
+    if not pdf.is_file() or not pdf.stat().st_size:
+        raise DomainError("El conversor no produjo un PDF válido; el oficio no quedó listo.")
+    return _verify_pdf(blocks, pdf, profile=profile), result
+
+
 def render_office(document, output_dir, *, converter=None, template_path=None) -> dict:
     """Escribe una vez; solo declara éxito después de cotejar Word y PDF completos."""
     output_dir = Path(output_dir)
@@ -877,26 +904,10 @@ def render_office(document, output_dir, *, converter=None, template_path=None) -
     blocks = _blocks(document)
     if "blocks" in document and document["blocks"] != blocks:
         raise DomainError("El contenido del oficio cambió respecto de la vista previa.")
-    profile = write_office_word(blocks, docx, template_path)
-    if profile:
-        validate_template_file(template_path, letterhead["sha256"])
-        verify_preserved_template(template_path, docx)
-    original_sha = hashlib.sha256(docx.read_bytes()).hexdigest()
-    try:
-        result = (converter or convert_word)(docx, pdf)
-    except DomainError:
-        raise
-    except Exception:
-        raise DomainError("No se pudo convertir el Word a PDF. El oficio no quedó listo.") from None
-    if hashlib.sha256(docx.read_bytes()).hexdigest() != original_sha:
-        raise DomainError("El conversor modificó el Word canónico; la generación fue descartada.")
-    _verify_docx(blocks, docx)
-    if profile:
-        validate_template_file(template_path, letterhead["sha256"])
-        verify_preserved_template(template_path, docx)
-    if not pdf.is_file() or not pdf.stat().st_size:
-        raise DomainError("El conversor no produjo un PDF válido; el oficio no quedó listo.")
-    pages = _verify_pdf(blocks, pdf, profile=profile)
+    pages, result = write_office_word_and_pdf(
+        blocks, docx, pdf, converter=converter, template_path=template_path,
+        template_sha256=letterhead["sha256"] if letterhead else None,
+    )
     return {
         "page_count": pages,
         "converter": result

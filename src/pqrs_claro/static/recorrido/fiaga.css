@@ -82,6 +82,13 @@ main:focus {outline: none;}
 .case-list a:hover {background: var(--color-surface-soft);}
 .case-list li:last-child a {border-radius: 0 0 var(--fiaga-panel-radius) var(--fiaga-panel-radius);}
 .case-list a:focus-visible {outline-offset: -3px;}
+.case-with-action {display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;}
+.case-with-action .case-main, .delete-case-name {overflow-wrap: anywhere;}
+.case-row-action {margin-inline-end: clamp(.85rem, 2vw, 1.5rem);}
+.case-list .trashed-case {display: flex; align-items: center; gap: 1rem; padding: 1rem 1.5rem;}
+.case-delete-confirm {border-color: var(--color-danger); color: var(--color-danger);}
+.case-delete-confirm:hover {background: var(--color-danger-soft);}
+.delete-case-name {font-weight: 700;}
 .case-main {flex: 1; min-width: 0; display: grid; gap: .25rem;}
 .case-main strong {font-size: 1.04rem;}
 .case-status {display: grid; gap: .2rem; justify-items: end; color: var(--color-secondary); font-size: .8rem;}
@@ -149,6 +156,9 @@ details[open] > summary {margin-bottom: .65rem;}
 }
 @media (max-width: 36rem) {
   .case-list a {padding: .85rem; align-items: start; flex-wrap: wrap; gap: .5rem;}
+  .case-with-action {grid-template-columns: minmax(0, 1fr);}
+  .case-row-action {justify-self: end; margin-block-end: .5rem;}
+  .case-list .trashed-case {padding: .85rem; align-items: start; flex-wrap: wrap; gap: .5rem;}
   .case-status {justify-items: start;}
   .arrow {display: none;}
   .case-main {flex: 1 1 65%;}

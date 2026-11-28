@@ -222,8 +222,10 @@ function sectionContents(key, detail, actor, people, page) {
   if (key === 'redaccion') return writingPanel(detail, isAdmin, page);
   if (key === 'tramites') return taskPanel(detail, actor, people) + (stage === 'integration' ? draftPanel(detail) : '');
   if (key === 'decision') {
-    if (stage === 'approved') return `<section class="approved-banner"><div><h2>Documento final aprobado</h2><p>La versión aprobada está disponible en Word.</p></div>
-      <a class="button primary" href="/api/cases/${encodeURIComponent(detail.case_id)}/pool/document.docx" download>Descargar Word</a></section>${draftPanel(detail)}`;
+    if (stage === 'approved') return `<section class="approved-banner"><div><h2>Documento final aprobado</h2>
+      ${detail.document_pdf_error ? `<p>${esc(detail.document_pdf_error)}</p>` : ''}</div>
+      <div class="actions"><a class="button primary" href="${esc(detail.document_url)}" download>Descargar Word</a>
+      ${detail.document_pdf_url ? `<a class="button" href="${esc(detail.document_pdf_url)}" download>Descargar PDF</a>` : ''}</div></section>${draftPanel(detail)}`;
     if (stage !== 'final_review') return emptyPanel('Revisión final', 'La decisión se habilita cuando el administrador cierra la revisión inicial y se han integrado los aportes requeridos.');
     return `<div class="exp-split">${draftPanel(detail)}<div class="column">${isAdmin ? reviewAction(detail)
       : emptyPanel('Decisión pendiente', 'El administrador revisa la respuesta antes de aprobarla o solicitar otro aporte.')}</div></div>`;

@@ -51,7 +51,7 @@ disponibles para el expediente. Las llamadas de IA utilizan el proveedor configu
 | 4. Borrador | Revisa el oficio completo en el editor y confirma su entrega a FIAGA para organizar los faltantes. |
 | Revisión inicial | El administrador contrasta el borrador con el original, puede corregir una respuesta con su motivo y ordenar los trámites pendientes. Si todo está respondido, pasa directamente a revisión final. |
 | Pool de trámites | El primer turno queda disponible y los posteriores esperan. Quien lo toma registra su respuesta o adjunta archivos. El administrador puede dejar el turno abierto o reservarlo para un tramitador. |
-| Integración y revisión final | Al completar la secuencia, la IA actualiza las peticiones atendidas con los aportes de esa ronda. El administrador puede pedir una corrección en otro turno o aprobar la versión y descargarla en Word. |
+| Integración y revisión final | Al completar la secuencia, la IA actualiza las peticiones atendidas con los aportes de esa ronda. El administrador puede pedir una corrección en otro turno o aprobar la versión y descargarla en Word o PDF. |
 
 Por ejemplo, si una solicitud pide los requisitos de un trámite y una constancia
 firmada, el borrador puede responder los requisitos con la biblioteca. Para la

@@ -16,6 +16,11 @@ class CaseAction(StrictModel):
     confirmed: StrictBool
 
 
+class FiagaCaseAction(CaseAction):
+    actor_id: str = Field(min_length=1, max_length=40)
+    pool_revision: int = Field(ge=1)
+
+
 def case_busy(case_id, services):
     return any(
         any((key[0] if isinstance(key, tuple) else key) == case_id
@@ -27,7 +32,7 @@ def case_busy(case_id, services):
 def lifecycle_router(store, services):
     router = APIRouter()
 
-    def change(case_id, body, deleted, permanent=False):
+    def change(case_id, body, deleted, permanent=False, *, pool_revision=None):
         if not body.confirmed:
             raise ValueError("Confirma la acción sobre el expediente seleccionado.")
         # Nonblocking acquisition avoids lock-order deadlocks with existing workers.
@@ -44,7 +49,13 @@ def lifecycle_router(store, services):
                                   body.management_revision)
             return store.set_deleted(case_id, version=body.version,
                                      lifecycle_revision=body.lifecycle_revision, deleted=deleted,
-                                     management_revision=body.management_revision)
+                                     management_revision=body.management_revision,
+                                     pool_revision=pool_revision)
+
+    def change_fiaga(case_id, body, deleted):
+        if body.actor_id != "admin":
+            raise Conflict("Solo el administrador puede eliminar o restaurar expedientes de FIAGA.")
+        return change(case_id, body, deleted, pool_revision=body.pool_revision)
 
     @router.delete("/api/cases/{case_id}")
     def delete(case_id: str, body: CaseAction):
@@ -53,6 +64,14 @@ def lifecycle_router(store, services):
     @router.post("/api/cases/{case_id}/restore")
     def restore(case_id: str, body: CaseAction):
         return change(case_id, body, False)
+
+    @router.delete("/api/cases/{case_id}/pool/trash")
+    def trash_fiaga(case_id: str, body: FiagaCaseAction):
+        return change_fiaga(case_id, body, True)
+
+    @router.post("/api/cases/{case_id}/pool/restore")
+    def restore_fiaga(case_id: str, body: FiagaCaseAction):
+        return change_fiaga(case_id, body, False)
 
     @router.delete("/api/cases/{case_id}/permanent")
     def permanent(case_id: str, body: CaseAction):

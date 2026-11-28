@@ -24,6 +24,18 @@
     <div id="feedback" hidden></div>
     <div id="workspace" aria-live="off"><p role="status">Cargando espacio de trabajo…</p></div>
   </main>
+  <dialog id="delete-case" aria-labelledby="delete-case-title" aria-describedby="delete-case-name delete-case-reference delete-case-summary">
+    <form method="dialog">
+      <h2 id="delete-case-title">¿Eliminar este expediente?</h2>
+      <p id="delete-case-summary">Puedes restaurarlo desde la papelera con sus documentos y su avance.</p>
+      <p id="delete-case-name" class="delete-case-name"></p>
+      <p id="delete-case-reference"></p>
+      <div class="actions">
+        <button type="submit" value="cancel" autofocus>Cancelar</button>
+        <button type="submit" value="delete" class="case-delete-confirm">Mover a la papelera</button>
+      </div>
+    </form>
+  </dialog>
   <div id="announcement" class="sr-only" role="status" aria-live="polite"></div>
 </body>
 </html>

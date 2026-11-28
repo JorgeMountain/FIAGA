@@ -9,6 +9,7 @@ from uuid import uuid4
 from .extraction import PDFExtractor
 from .image_ocr import IMAGE_FORMATS
 from .office_models import xml_text
+from .office_word import pdf_capabilities
 from .pool_document import office_layouts
 from .pool_text import reply_text
 from .source_library import MAX_SOURCE_BYTES, read_source
@@ -197,6 +198,8 @@ class PoolService:
         case["subject"] = case["subject"] or snapshot.get("subject", "")
         state.setdefault("review_imported", False)
         state.setdefault("previous_draft", "")
+        approved = state["stage"] == "approved"
+        pdf = pdf_capabilities() if approved else {}
         return dict(**state, **case, draft=snapshot.get("text", ""),
                     office_layouts=office_layouts(snapshot, state, self.store.root),
                     progress=json.loads(progress[0]) if progress else None,
@@ -205,7 +208,10 @@ class PoolService:
                     scope_revoked=snapshot.get("scope_revoked", False),
                     identification_warnings=snapshot.get("identification_warnings", []),
                     document_url=(f"/api/cases/{case_id}/pool/document.docx"
-                                  if state["stage"] == "approved" else None))
+                                  if approved else None),
+                    document_pdf_url=(f"/api/cases/{case_id}/pool/document.pdf"
+                                      if pdf.get("pdf_available") else None),
+                    document_pdf_error=pdf.get("error"))
 
     def record_progress(self, case_id, stage, revision, worker, progress, *, begin, output=None):
         body = _dump(dict(**progress, updated_at=now()))
@@ -239,10 +245,15 @@ class PoolService:
         if worker and not result.rowcount:
             raise Conflict("Otra ejecución está a cargo del borrador.")
 
-    def list(self):
+    def list(self, *, deleted=False):
         # Avoid loading case PDFs, entire drafts or old contributions to poll the inbox.
         with self.store.connect() as db:
-            rows = db.execute("""
+            managed = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='case_management'"
+            ).fetchone()
+            management_revision = "COALESCE(json_extract(m.body,'$.revision'),0)" if managed else "0"
+            management_join = "LEFT JOIN case_management m ON m.case_id=c.id" if managed else ""
+            rows = db.execute(f"""
                 SELECT p.case_id,p.revision,p.stage,json_extract(c.body,'$.filename'),
                     COALESCE(NULLIF(json_extract(c.body,'$.receipt.subject'),''),
                              NULLIF(json_extract(c.body,'$.origin.subject'),''),
@@ -251,13 +262,18 @@ class PoolService:
                              json_extract(c.body,'$.origin.reported_case_number')),
                     json_extract(p.body,'$.error'),(
                         SELECT value FROM json_each(p.body,'$.tasks')
-                        WHERE json_extract(value,'$.status') IN ('available','claimed') LIMIT 1)
+                        WHERE json_extract(value,'$.status') IN ('available','claimed') LIMIT 1),
+                    c.version, COALESCE(l.revision,0), l.deleted_at, {management_revision}
                 FROM case_pool p JOIN cases c ON c.id=p.case_id
-                LEFT JOIN case_lifecycle l ON l.case_id=c.id WHERE l.deleted_at IS NULL
-                ORDER BY c.rowid DESC""").fetchall()
+                LEFT JOIN case_lifecycle l ON l.case_id=c.id
+                {management_join}
+                WHERE (l.deleted_at IS NOT NULL) = ?
+                ORDER BY c.rowid DESC""", (deleted,)).fetchall()
         return [dict(case_id=r[0], id=r[0], revision=r[1], stage=r[2], filename=r[3],
                      subject=r[4] or "", case_number=r[5] or "", error=r[6],
-                     task=json.loads(r[7]) if r[7] else None) for r in rows]
+                     task=json.loads(r[7]) if r[7] else None, version=r[8],
+                     lifecycle_revision=r[9], deleted_at=r[10], management_revision=r[11])
+                for r in rows]
 
     def unenrolled_receipts(self):
         """Recepciones cuyo proceso se interrumpió antes de inscribir el expediente."""

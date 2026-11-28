@@ -55,8 +55,10 @@ def pool_router(service, admin_review=None, routing=None):
     base = "/api/cases/{case_id}/pool"
 
     @router.get("/api/pool")
-    def inbox():
-        return {"items": service.list()}
+    def inbox(deleted: bool = False, actor_id: str = ""):
+        if deleted and actor_id != "admin":
+            raise Conflict("Solo el administrador puede consultar la papelera de FIAGA.")
+        return {"items": service.list(deleted=deleted), "trash_available": True}
 
     @router.get(base)
     def detail(case_id: str):
