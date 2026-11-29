@@ -1,13 +1,17 @@
-"""Read-only Entrega 3 & 4 diagnostic: Recall@60 vs Recall@24 + E5 token truncation audit.
+"""Read-only Entrega 3 & 4 diagnostic: single-list Recall@60 vs Recall@24 + E5 token audit.
 
 Measures across all 20 benchmark/holdout/regression queries plus 6 independent
-stress-test queries (26 queries / 65 obligations total) on the sealed full
+stress-test queries (26 queries / 66 obligations total) on the sealed full
 library (19,097 sources / 245,251 chunks):
-  1. Recall@24 (actual retrieve) vs. Recall@60 vs. Recall@200 per channel
-     (BM25 global, Semantic E5, RRF hybrid pool, and document-local body rank).
-  2. Literal match vs. cross-compilation equivalent match (same quote in another
+  1. Actual retrieve(limit=24) (Recall@24).
+  2. Single fused list Recall@60: strictly <= 60 unique passages produced by
+     Reciprocal Rank Fusion (RRF) across lexical (BM25), semantic (E5), and
+     topic channels, plus a 2-channel BM25+E5 RRF@60 baseline.
+  3. Separately, multi-channel union coverage (distinct pool combining
+     BM25[:60], E5[:60], and topic[:60]) with its exact unique pool size.
+  4. Literal match vs. cross-compilation equivalent match (same quote in another
      authorized source) so compilation duplicates are distinguished from real misses.
-  3. Exact multilingual-e5-small token counts across all 245,251 chunks and
+  5. Exact multilingual-e5-small token counts across all 245,251 chunks and
      whether gold answer quotes sit past E5's 512-token window.
 
 Never writes to live SQLite databases and makes zero OpenAI API calls.
@@ -530,15 +534,56 @@ def main() -> None:
         named_ids = sr._named_scope_sources(
             req, [grp[0] for grp in passages_full.by_source.values()]
         )
-        # Hybrid RRF over top-200 lexical + top-200 semantic
-        rrf = Counter()
-        reps = {}
-        for channel_rows in (bm25_all[:200], sem_200):
+        # 1) Single fused list of at most 60 unique passages (3-channel RRF: BM25 + E5 + Topic)
+        rrf_3ch = Counter()
+        reps_3ch = {}
+        for channel_rows in (bm25_all[:200], sem_200, topic_rows[:200]):
+            seen_in_channel = set()
             for rank_pos, row in enumerate(channel_rows):
                 cid = row["chunk_id"]
-                rrf[cid] += 1 / (60 + rank_pos + 1)
-                reps.setdefault(cid, row)
-        rrf_ranked = [reps[cid] for cid, _ in rrf.most_common(200)]
+                if cid in seen_in_channel:
+                    continue
+                seen_in_channel.add(cid)
+                rrf_3ch[cid] += 1 / (60 + rank_pos + 1)
+                reps_3ch.setdefault(cid, row)
+        fused_200 = [
+            reps_3ch[cid]
+            for cid, _ in sorted(rrf_3ch.items(), key=lambda kv: (-kv[1], kv[0]))[:200]
+        ]
+        fused_60 = fused_200[:60]
+        assert len(fused_60) <= 60
+        assert len({r["chunk_id"] for r in fused_60}) == len(fused_60)
+
+        # 2) Single fused list of at most 60 unique passages (2-channel RRF: BM25 + E5 only)
+        rrf_2ch = Counter()
+        reps_2ch = {}
+        for channel_rows in (bm25_all[:200], sem_200):
+            seen_in_channel = set()
+            for rank_pos, row in enumerate(channel_rows):
+                cid = row["chunk_id"]
+                if cid in seen_in_channel:
+                    continue
+                seen_in_channel.add(cid)
+                rrf_2ch[cid] += 1 / (60 + rank_pos + 1)
+                reps_2ch.setdefault(cid, row)
+        rrf_2ch_60 = [
+            reps_2ch[cid]
+            for cid, _ in sorted(rrf_2ch.items(), key=lambda kv: (-kv[1], kv[0]))[:60]
+        ]
+        assert len(rrf_2ch_60) <= 60
+
+        # 3) Multi-channel union pool (reported strictly separately from single-list Recall@60)
+        union60_map = {}
+        for channel_rows in (bm25_all[:60], sem_200[:60], topic_rows[:60]):
+            for row in channel_rows:
+                union60_map.setdefault(row["chunk_id"], row)
+        multichannel_union60 = list(union60_map.values())
+
+        union200_map = {}
+        for channel_rows in (bm25_all[:200], sem_200[:200], topic_rows[:200]):
+            for row in channel_rows:
+                union200_map.setdefault(row["chunk_id"], row)
+        multichannel_union200 = list(union200_map.values())
 
         ob_rows = []
         for group in rule["required_alternatives"]:
@@ -550,10 +595,16 @@ def main() -> None:
             r_bm25_eq = first_rank(bm25_all[:200], alts, require_source=False)
             r_sem_lit = first_rank(sem_200, alts, require_source=True)
             r_sem_eq = first_rank(sem_200, alts, require_source=False)
-            r_rrf_lit = first_rank(rrf_ranked, alts, require_source=True)
-            r_rrf_eq = first_rank(rrf_ranked, alts, require_source=False)
-            r_topic_lit = first_rank(topic_rows, alts, require_source=True)
-            r_topic_eq = first_rank(topic_rows, alts, require_source=False)
+            r_topic_lit = first_rank(topic_rows[:200], alts, require_source=True)
+            r_topic_eq = first_rank(topic_rows[:200], alts, require_source=False)
+            r_fused60_lit = first_rank(fused_60, alts, require_source=True)
+            r_fused60_eq = first_rank(fused_60, alts, require_source=False)
+            r_rrf2ch60_lit = first_rank(rrf_2ch_60, alts, require_source=True)
+            r_rrf2ch60_eq = first_rank(rrf_2ch_60, alts, require_source=False)
+            r_union60_lit = first_rank(multichannel_union60, alts, require_source=True)
+            r_union60_eq = first_rank(multichannel_union60, alts, require_source=False)
+            r_union200_lit = first_rank(multichannel_union200, alts, require_source=True)
+            r_union200_eq = first_rank(multichannel_union200, alts, require_source=False)
 
             # Check gold chunk inside its own source (is it in corpus? E5 tokens?)
             gold_chunk = None
@@ -572,30 +623,45 @@ def main() -> None:
                 else None
             )
             source_named = any(alt["source_id"] in named_ids for alt in alts)
-            in_top60_lit = any(
-                r is not None and r <= 60
-                for r in (r_bm25_lit, r_sem_lit, r_rrf_lit, r_topic_lit)
-            )
-            in_top60_eq = any(
-                r is not None and r <= 60
-                for r in (r_bm25_eq, r_sem_eq, r_rrf_eq, r_topic_eq)
-            )
-            in_top200_eq = any(
-                r is not None and r <= 200
-                for r in (r_bm25_eq, r_sem_eq, r_rrf_eq, r_topic_eq)
-            )
+
+            in_fused60_lit = r_fused60_lit is not None
+            in_fused60_eq = r_fused60_eq is not None
+            in_rrf2ch60_lit = r_rrf2ch60_lit is not None
+            in_rrf2ch60_eq = r_rrf2ch60_eq is not None
+            in_union60_lit = r_union60_lit is not None
+            in_union60_eq = r_union60_eq is not None
+            in_union200_lit = r_union200_lit is not None
+            in_union200_eq = r_union200_eq is not None
 
             bucket = "stress" if key.startswith("STRESS-") else "benchmark"
             totals[f"{bucket}_total"] += 1
             totals[f"{bucket}_top24_lit"] += int(r24_lit is not None)
             totals[f"{bucket}_top24_eq"] += int(r24_eq is not None)
-            totals[f"{bucket}_top60_lit"] += int(r24_lit is not None or in_top60_lit)
-            totals[f"{bucket}_top60_eq"] += int(r24_eq is not None or in_top60_eq)
-            totals[f"{bucket}_top200_eq"] += int(r24_eq is not None or in_top200_eq)
-            if r24_eq is None and in_top60_eq:
-                totals[f"{bucket}_lost_60_to_24_eq"] += 1
-            if r24_lit is None and in_top60_lit:
-                totals[f"{bucket}_lost_60_to_24_lit"] += 1
+            # Pure single-list Recall@60 (strictly <= 60 unique fused passages)
+            totals[f"{bucket}_fused60_lit"] += int(in_fused60_lit)
+            totals[f"{bucket}_fused60_eq"] += int(in_fused60_eq)
+            totals[f"{bucket}_rrf2ch60_lit"] += int(in_rrf2ch60_lit)
+            totals[f"{bucket}_rrf2ch60_eq"] += int(in_rrf2ch60_eq)
+            # Separately: combined multi-channel union coverage (BM25@60 U E5@60 U Topic@60)
+            totals[f"{bucket}_multichannel_union60_lit"] += int(in_union60_lit)
+            totals[f"{bucket}_multichannel_union60_eq"] += int(in_union60_eq)
+            totals[f"{bucket}_multichannel_union200_lit"] += int(in_union200_lit)
+            totals[f"{bucket}_multichannel_union200_eq"] += int(in_union200_eq)
+            # Channel-only @60 coverage
+            totals[f"{bucket}_bm25_60_lit"] += int(r_bm25_lit is not None and r_bm25_lit <= 60)
+            totals[f"{bucket}_sem_60_lit"] += int(r_sem_lit is not None and r_sem_lit <= 60)
+            totals[f"{bucket}_topic_60_lit"] += int(r_topic_lit is not None and r_topic_lit <= 60)
+            # Cutoff loss vs specialized rescue gain relative to single fused list @60
+            if r24_lit is None and in_fused60_lit:
+                totals[f"{bucket}_lost_fused60_to_24_lit"] += 1
+            if r24_eq is None and in_fused60_eq:
+                totals[f"{bucket}_lost_fused60_to_24_eq"] += 1
+            if r24_lit is not None and not in_fused60_lit:
+                totals[f"{bucket}_rescued_beyond_fused60_lit"] += 1
+            if r24_lit is None and in_union60_lit:
+                totals[f"{bucket}_lost_union60_to_24_lit"] += 1
+            if r24_eq is None and in_union60_eq:
+                totals[f"{bucket}_lost_union60_to_24_eq"] += 1
             if token_info and token_info.get("truncated_by_e5"):
                 totals[f"{bucket}_gold_truncated_e5"] += 1
 
@@ -607,17 +673,23 @@ def main() -> None:
                     "top24_channel": (
                         top24[r24_eq - 1].get("retrieval_channel") if r24_eq else None
                     ),
+                    "fused60_lit": r_fused60_lit,
+                    "fused60_eq": r_fused60_eq,
+                    "rrf2ch60_lit": r_rrf2ch60_lit,
+                    "rrf2ch60_eq": r_rrf2ch60_eq,
                     "bm25_lit": r_bm25_lit,
                     "bm25_eq": r_bm25_eq,
                     "sem_lit": r_sem_lit,
                     "sem_eq": r_sem_eq,
-                    "rrf_lit": r_rrf_lit,
-                    "rrf_eq": r_rrf_eq,
                     "topic_lit": r_topic_lit,
                     "topic_eq": r_topic_eq,
                     "source_named": source_named,
-                    "in_top60_lit": in_top60_lit,
-                    "in_top60_eq": in_top60_eq,
+                    "in_fused60_lit": in_fused60_lit,
+                    "in_fused60_eq": in_fused60_eq,
+                    "in_multichannel_union60_lit": in_union60_lit,
+                    "in_multichannel_union60_eq": in_union60_eq,
+                    "in_multichannel_union200_lit": in_union200_lit,
+                    "in_multichannel_union200_eq": in_union200_eq,
                     "gold_tokens": token_info,
                 }
             )
@@ -629,10 +701,10 @@ def main() -> None:
             if status != "OK-LIT" or (token_info and token_info.get("truncated_by_e5")):
                 print(
                     f"  [{status:6s}] {key:10s}.{ob_id:24s} "
-                    f"top24(L/E)={r24_lit}/{r24_eq} bm25={r_bm25_lit}/{r_bm25_eq} "
-                    f"sem={r_sem_lit}/{r_sem_eq} rrf={r_rrf_lit}/{r_rrf_eq} "
-                    f"topic={r_topic_lit}/{r_topic_eq} named={source_named} "
-                    f"tok={token_info}",
+                    f"top24(L/E)={r24_lit}/{r24_eq} fused60={r_fused60_lit}/{r_fused60_eq} "
+                    f"union60={in_union60_lit}/{in_union60_eq} bm25={r_bm25_lit}/{r_bm25_eq} "
+                    f"sem={r_sem_lit}/{r_sem_eq} topic={r_topic_lit}/{r_topic_eq} "
+                    f"named={source_named} tok={token_info}",
                     flush=True,
                 )
 
@@ -642,6 +714,9 @@ def main() -> None:
                 "key": key,
                 "retrieval_seconds": round(elapsed, 3),
                 "candidate_count": len(top24),
+                "fused60_unique_count": len(fused_60),
+                "multichannel_union60_unique_count": len(multichannel_union60),
+                "multichannel_union200_unique_count": len(multichannel_union200),
                 "channels": channels_count,
                 "obligations": ob_rows,
             }
@@ -652,6 +727,15 @@ def main() -> None:
         "sources": len(passages_full.by_source),
         "chunks": len(eligible),
         "corpus_e5_tokens": corpus_token_audit,
+        "pool_sizes": {
+            "fused60_max_unique": max(r["fused60_unique_count"] for r in rows_report),
+            "multichannel_union60_median_unique": round(
+                statistics.median(r["multichannel_union60_unique_count"] for r in rows_report), 1
+            ),
+            "multichannel_union60_max_unique": max(
+                r["multichannel_union60_unique_count"] for r in rows_report
+            ),
+        },
         "totals": dict(totals),
         "median_retrieval_seconds": round(
             statistics.median(r["retrieval_seconds"] for r in rows_report), 3

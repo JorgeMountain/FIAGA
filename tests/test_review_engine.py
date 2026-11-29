@@ -612,3 +612,82 @@ def test_long_inherited_pending_is_not_truncated_by_graph_output_schema():
     result = graph.invoke(graph_state(review=value), {"configurable": {"thread_id": "long"}})
     assert result["assessment"]["status"] == "needs_changes"
     assert value["pending"][0]["description"] in result["assessment"]["issues"][0]["description"]
+
+
+def test_review_graph_accepts_matching_convocatoria_and_blocks_mismatched_convocatoria():
+    req = inquiry(
+        title="Fechas del examen de admisión 2027-1",
+        description="¿Qué fechas indica la convocatoria 2027-1 para el examen de admisión?",
+    )
+    guide = support(
+        chunk_id="guia-2027:44:1-4",
+        source_id="guia-2027-1",
+        document_id="guia-2027-1",
+        title="Guía técnica para aspirantes nuevos 2027-1 - V4",
+        filename="guia_2027_1.pdf",
+        category="institutional_norm",
+        role="rule",
+        validity="current",
+        review_status="reviewed",
+        page=44,
+        line_start=1,
+        line_end=4,
+        quote=(
+            "Convocatoria 2027-1: el examen de admisión se efectuará el 26 y 27 de octubre de 2026."
+        ),
+    )
+    valid_review = review(
+        available_supports=[guide],
+        paragraphs=[
+            paragraph(
+                text=(
+                    "Para la convocatoria 2027-1, el examen de admisión está programado "
+                    "para el 26 y 27 de octubre de 2026."
+                ),
+                cited_chunk_ids=[guide["chunk_id"]],
+            )
+        ],
+    )
+    wrong_convocatoria_review = deepcopy(valid_review)
+    wrong_convocatoria_review["paragraphs"][0]["text"] = (
+        "Para la convocatoria 2026-1, el examen de admisión está programado "
+        "para el 26 y 27 de octubre de 2026."
+    )
+
+    ok_worker, ok_calls = engine(provider_result(status="passed", issues=[]))
+    ok_graph = build_review_graph(ok_worker, InMemorySaver())
+    ok_result = ok_graph.invoke(
+        graph_state(request=req, review=valid_review),
+        {"configurable": {"thread_id": "convocatoria-ok"}},
+    )
+    assert ok_result["assessment"]["status"] == "passed"
+    assert ok_result["assessment"]["issues"] == []
+    assert "__interrupt__" in ok_result
+    ok_payload = json.loads(ok_calls[0]["input"])
+    assert ok_payload["citation_context"]["years_in_request"] == ["2027"]
+
+    mismatch_issue = issue(
+        code="period_mismatch",
+        description=(
+            "El párrafo atribuye las fechas a la convocatoria 2026-1, pero S1 corresponde "
+            "exclusivamente a la convocatoria 2027-1."
+        ),
+        paragraph_index=0,
+    )
+    bad_worker, bad_calls = engine(
+        provider_result(status="needs_changes", issues=[mismatch_issue])
+    )
+    bad_graph = build_review_graph(bad_worker, InMemorySaver())
+    bad_result = bad_graph.invoke(
+        graph_state(request=req, review=wrong_convocatoria_review),
+        {"configurable": {"thread_id": "convocatoria-bad"}},
+    )
+    assert bad_result["assessment"]["status"] == "needs_changes"
+    assert bad_result["approval"] is None
+    assert "__interrupt__" not in bad_result
+    assert len(bad_calls) == 1
+    assert bad_result["assessment"]["issues"][0]["code"] == "period_mismatch"
+    assert "Guía técnica para aspirantes nuevos 2027-1 - V4" in (
+        bad_result["assessment"]["issues"][0]["description"]
+    )
+    assert "2026-1" in bad_result["assessment"]["issues"][0]["description"]

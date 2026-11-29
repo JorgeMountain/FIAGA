@@ -972,7 +972,9 @@ def retrieve(request, chunks, limit=24, *, index=None, semantic=None):
         located=located,
         protected_ids=snapshot.get("protected_ids") or set(),
     )
-    return _collapse_exact_duplicate_copies(rescued, passages=passages)
+    return _collapse_exact_duplicate_copies(
+        rescued, passages=passages, query=_calendar_scope_query(request)
+    )
 
 
 _REQUIREMENT_FILLER = frozenset({
@@ -981,16 +983,92 @@ _REQUIREMENT_FILLER = frozenset({
     "aclare", "aclarar", "describa", "describir", "diga", "decir", "saber",
     "conocer", "favor", "respecto", "sobre", "acerca", "relativo", "relacion",
 })
+_DATE_DEADLINE_QTY_REQUEST = re.compile(
+    r"\b(?:cu[aá]ndo|qu[eé]\s+fechas?|fechas?\s+(?:l[ií]mite|m[aá]xima|de\b)|"
+    r"plazos?|(?<!en\s)t[eé]rmino|venc[ea]\w*|vigencias?|duraci[oó]n|caduc\w*|"
+    r"cu[aá]nt[oa]s?|porcentajes?|horas?|d[ií]as?|mes(?:es)?|a[nñ]os?|semanas?|"
+    r"tarifas?|valor(?:es)?|costos?|montos?|m[ií]nim[oa]s?|m[aá]xim[oa]s?|"
+    r"anticipaci[oó]n|l[ií]mites?)\b",
+    re.IGNORECASE,
+)
+_DATA_ANSWER_SIGNAL = re.compile(
+    r"\d+(?:[.,]\d+)?\s*%|"
+    r"\$\s*\d|"
+    r"\bpor\s+ciento\b|"
+    r"\b\d+(?:\s*\(\d+\))?\s*(?:d[ií]as?|semanas?|mes(?:es)?|a[nñ]os?|horas?|minutos?|"
+    r"semestres?|per[ií]odos?|periodos?|cr[eé]ditos?|veces|pesos|smmlv|smlmv|uvt|"
+    r"salarios?|puntos?|libros?|ejemplares?|cupos?|asignaturas?|materias?|cursos?|"
+    r"intentos?|oportunidades?|estudiantes?|aspirantes?|faltas?|fallas?)\b|"
+    r"\(\d+\)\s*(?:d[ií]as?|semanas?|mes(?:es)?|a[nñ]os?|horas?|minutos?|semestres?|"
+    r"per[ií]odos?|periodos?|cr[eé]ditos?|%|veces|pesos|salarios?|puntos?)\b|"
+    r"\b(?:un[oa]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|"
+    r"trece|catorce|quince|veinte|treinta|cuarenta|cincuenta|sesenta|noventa|cien(?:to)?)\s+"
+    r"(?:d[ií]as?|semanas?|mes(?:es)?|a[nñ]os?|horas?|minutos?|semestres?|periodos?|"
+    r"per[ií]odos?|cr[eé]ditos?|veces|por\s+ciento|pesos|salarios?|puntos?|libros?|"
+    r"ejemplares?|cupos?|asignaturas?|materias?|cursos?)\b|"
+    r"\b(?:hasta|m[aá]ximo|m[ií]nimo|menos\s+de|m[aá]s\s+de|al\s+menos|entre|"
+    r"superior\s+a|inferior\s+a|igual\s+a|mayor\s+(?:o\s+igual\s+)?a|"
+    r"menor\s+(?:o\s+igual\s+)?a|plazo\s+de|t[eé]rmino\s+de|vigencia\s+de|"
+    r"duraci[oó]n\s+de|dentro\s+de(?:\s+los)?|cada|nota\s+de|promedio\s+de|escala\s+de)\s+"
+    r"(?:un[oa]?|\d+(?:[.,]\d+)?)\b|"
+    r"\b\d{1,2}\s+de\s+(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|"
+    r"septiembre|setiembre|octubre|noviembre|diciembre)\b|"
+    r"\b(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|"
+    r"octubre|noviembre|diciembre)\s+\d{1,2}\b|"
+    r"\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b|"
+    r"\b(?:el|los|del|al|hasta\s+el|desde\s+el|entre\s+el)\s+(?:d[ií]as?\s+)?\d{1,2}\b|"
+    r"\b(?:cada\s+(?:a[nñ]o|mes|semestre|per[ií]odo|periodo|d[ií]a|semana)|"
+    r"anual(?:mente)?|semestral(?:mente)?|mensual(?:mente)?|diari[oa](?:mente)?|"
+    r"al\s+(?:a[nñ]o|mes|semestre|inicio|comienzo|finalizar|vencer)|"
+    r"(?:primer[oa]?|segund[oa]?|tercer[oa]?|[uú]ltim[oa]?)\s+"
+    r"(?:d[ií]a|semana|mes|semestre|per[ií]odo|periodo|a[nñ]o)|"
+    r"antes\s+d(?:e|el)|despu[eé]s\s+d(?:e|el)|a\s+partir\s+d(?:e|el)|"
+    r"v[ií]spera|inmediat[oa](?:mente)?|permanente|indefinid[oa]|sin\s+l[ií]mite|"
+    r"calendario\s+acad[eé]mic[oa]|"
+    r"fechas?\s+(?:establecid|fijad|se[nñ]alad|programad|previst)\w*)\b",
+    re.IGNORECASE,
+)
+_SENTENCE_SPLIT = re.compile(r"(?<=[.!?;])\s+|\n+")
 
 
-def _requirement_covered(terms, unique, candidate_term_sets):
-    if not candidate_term_sets:
+def _requirement_needs_data(text: str) -> bool:
+    return bool(_DATE_DEADLINE_QTY_REQUEST.search(text))
+
+
+def _passage_has_data_signal(quote: str) -> bool:
+    return bool(_DATA_ANSWER_SIGNAL.search(quote))
+
+
+def _passage_data_windows(quote: str) -> list[tuple[set[str], bool]]:
+    parts = [part.strip() for part in _SENTENCE_SPLIT.split(str(quote or "")) if part.strip()]
+    if len(parts) <= 2:
+        joined = " ".join(parts)
+        return [(set(tokenize(_search_words(joined))), _passage_has_data_signal(joined))]
+    windows = []
+    for idx in range(len(parts) - 1):
+        pair = f"{parts[idx]} {parts[idx + 1]}"
+        windows.append((set(tokenize(_search_words(pair))), _passage_has_data_signal(pair)))
+    return windows
+
+
+def _passage_has_local_data_for_terms(windows, focus: set[str]) -> bool:
+    return any(has_data and bool(focus & wterms) for wterms, has_data in windows)
+
+
+def _requirement_covered(terms, unique, candidate_infos, *, needs_data=False):
+    focus = unique or terms
+    eligible_sets = [
+        rterms
+        for rterms, windows in candidate_infos
+        if not needs_data or _passage_has_local_data_for_terms(windows, focus)
+    ]
+    if not eligible_sets:
         return False
     if unique:
         needed = min(2, len(unique))
-        if max(len(unique & rterms) for rterms in candidate_term_sets) >= needed:
+        if max(len(unique & rterms) for rterms in eligible_sets) >= needed:
             return True
-    return max(len(terms & rterms) / len(terms) for rterms in candidate_term_sets) >= 0.6
+    return max(len(terms & rterms) / len(terms) for rterms in eligible_sets) >= 0.6
 
 
 def _semantic_batch(semantic, queries, eligible, *, limit=20):
@@ -1043,28 +1121,43 @@ def _rescue_uncovered_requirements(
             if (len(word) >= 3 or word.isdigit()) and word not in _REQUIREMENT_FILLER
         }
         if terms:
-            specs.append((str(item.get("id") or f"R{position}"), text, terms))
+            specs.append((
+                str(item.get("id") or f"R{position}"),
+                text,
+                terms,
+                _requirement_needs_data(text),
+            ))
     if len(specs) < 2:
         return current
 
     enriched = []
-    for i, (req_id, text, terms) in enumerate(specs):
-        other_terms = set().union(*(t for j, (_, _, t) in enumerate(specs) if j != i))
-        enriched.append((req_id, text, terms, terms - other_terms))
+    for i, (req_id, text, terms, needs_data) in enumerate(specs):
+        other_terms = set().union(*(t for j, (_, _, t, _) in enumerate(specs) if j != i))
+        enriched.append((req_id, text, terms, terms - other_terms, needs_data))
 
-    body_terms = {
-        row["chunk_id"]: set(tokenize(_search_words(row["quote"]))) for row in current
+    body_info = {
+        row["chunk_id"]: (
+            set(tokenize(_search_words(row["quote"]))),
+            _passage_data_windows(row["quote"]),
+        )
+        for row in current
     }
-    term_sets = list(body_terms.values())
+    info_list = list(body_info.values())
     uncovered = []
     covered_specs = []
     for spec in enriched:
-        req_id, text, terms, unique = spec
-        if _requirement_covered(terms, unique, term_sets):
+        req_id, text, terms, unique, needs_data = spec
+        if _requirement_covered(terms, unique, info_list, needs_data=needs_data):
             covered_specs.append(spec)
         else:
+            focus = unique or terms
             best_hits = max(
-                (len((unique or terms) & rterms) for rterms in term_sets), default=0
+                (
+                    len(focus & rterms)
+                    for rterms, windows in info_list
+                    if not needs_data or _passage_has_local_data_for_terms(windows, focus)
+                ),
+                default=0,
             )
             uncovered.append((best_hits, spec))
     if not uncovered:
@@ -1085,7 +1178,7 @@ def _rescue_uncovered_requirements(
     ).strip()
     anchor_tokens = tokenize(anchor_text) if anchor_text else []
     rescue_queries = []
-    for _, text, terms, _ in targets:
+    for _, text, terms, _, _ in targets:
         if len(terms) <= 4 and anchor_tokens:
             extra = [word for word in anchor_tokens if word not in terms][:8]
             rescue_queries.append(f"{text} {' '.join(extra)}".strip() if extra else text)
@@ -1098,7 +1191,7 @@ def _rescue_uncovered_requirements(
     current_seen = {row["chunk_id"] for row in current}
     per_requirement: list[list[dict[str, Any]]] = []
 
-    for (req_id, _, terms, unique), rescue_query, raw_semantic in zip(
+    for (req_id, _, terms, unique, needs_data), rescue_query, raw_semantic in zip(
         targets, rescue_queries, semantic_batches, strict=True
     ):
         lexical_hits = _rank(
@@ -1138,11 +1231,22 @@ def _rescue_uncovered_requirements(
                     fusion[cid] += 1 / (60 + rank_pos + 1)
                     counted.add(cid)
         focus = unique or terms
+        local_data_by_cid = (
+            {
+                cid: _passage_has_local_data_for_terms(
+                    _passage_data_windows(authorized[cid]["quote"]), focus
+                )
+                for cid in fusion
+            }
+            if needs_data
+            else {}
+        )
         chosen = []
         for cid in sorted(
             fusion,
             key=lambda key: (
                 _period_concordance(period_query, authorized[key]) < 0,
+                needs_data and not local_data_by_cid.get(key, False),
                 authorized[key]["source_id"] not in located,
                 -fusion[key],
                 key,
@@ -1150,6 +1254,8 @@ def _rescue_uncovered_requirements(
         ):
             row = authorized[cid]
             row_terms = set(tokenize(_search_words(row["quote"])))
+            if needs_data and not local_data_by_cid.get(cid, False) and cid not in semantic_top5:
+                continue
             if not (focus & row_terms) and cid not in semantic_top5:
                 continue
             chosen.append({
@@ -1186,14 +1292,14 @@ def _rescue_uncovered_requirements(
                     or old["source_id"] in named_ids
                 ):
                     continue
-                remaining_sets = [
-                    body_terms[item["chunk_id"]]
+                remaining_infos = [
+                    body_info[item["chunk_id"]]
                     for j, item in enumerate(result)
-                    if j != pos and item["chunk_id"] in body_terms
+                    if j != pos and item["chunk_id"] in body_info
                 ]
                 if any(
-                    not _requirement_covered(t, u, remaining_sets)
-                    for _, _, t, u in covered_specs
+                    not _requirement_covered(t, u, remaining_infos, needs_data=nd)
+                    for _, _, t, u, nd in covered_specs
                 ):
                     continue
                 removable.append((pos, old))
@@ -1209,13 +1315,41 @@ def _rescue_uncovered_requirements(
         result.append(row)
         seen.add(row["chunk_id"])
         counts[row["document_id"]] += 1
-        body_terms[row["chunk_id"]] = set(tokenize(_search_words(row["quote"])))
+        body_info[row["chunk_id"]] = (
+            set(tokenize(_search_words(row["quote"]))),
+            _passage_data_windows(row["quote"]),
+        )
         added += 1
     return result
 
 
 _EXACT_COPY_MIN_CHARS = 240
 _ANNEX_TITLE = re.compile(r"^\s*anexos?\b", re.IGNORECASE)
+_COPY_ACT_REF = re.compile(
+    r"\b(acuerdo|resolucion|decreto|ley|circular|oficio|acta|ordenanza|sentencia)\s+"
+    r"(?:(?:[a-z]+\s+){0,4}?)?(?:no\.?|nro\.?|num\.?|numero|#)?\s*(\d+(?:-[a-z0-9]+)*)\b"
+)
+_COPY_SCOPE_TOKENS = frozenset({
+    "pregrado", "posgrado", "postgrado", "maestria", "doctorado", "especializacion",
+    "tecnologia", "tecnologico", "presencial", "virtual", "distancia", "semipresencial",
+    "hibrido", "hibrida", "nuevos", "antiguos", "reingreso", "transferencia",
+    "extranjeros", "egresados", "docentes", "empleados", "extension",
+    "medellin", "regiones", "regional", "seccional", "uraba", "oriente", "suroeste",
+    "cauca", "magdalena", "occidente", "nordeste", "norte", "apartado", "carmen",
+    "andes", "caucasia", "amalfi", "yarumal", "sonson",
+    "ingenieria", "derecho", "medicina", "educacion", "artes", "ciencias", "economia",
+    "comunicaciones", "enfermeria", "odontologia", "salud", "agrarias",
+    "farmaceuticas", "exactas", "sociales", "humanas",
+})
+_COPY_GENERIC_TITLE_TOKENS = frozenset({
+    "anexo", "anexos", "norma", "normas", "copia", "copias", "pdf", "docx", "doc",
+    "archivo", "documento", "documentos", "actualizado", "actualizada", "vigente",
+    "con", "sin", "por", "cual", "expide", "adopta", "establece", "fija", "codigo",
+    "version", "enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
+    "agosto", "septiembre", "setiembre", "octubre", "noviembre", "diciembre",
+    "universidad", "antioquia", "udea", "facultad", "consejo", "superior", "academico",
+    "rectoria", "cdf", "no", "nro", "num", "numero",
+})
 
 
 def _exact_copy_key(row):
@@ -1242,9 +1376,96 @@ def _copy_provenance(row):
     }
 
 
-def _exact_copy_quality(row, *, source_counts):
+def _copy_metadata_signature(row):
+    raw_meta = " ".join(
+        str(row.get(key) or "")
+        for key in ("title", "filename", "historical_group", "document_date_text")
+    )
+    spaced = raw_meta.replace("+", " ").replace("_", " ")
+    plain_meta = _plain_lexical_text(spaced)
+    periods = frozenset(
+        _WHITESPACE_RE.sub("", value).replace("/", "-") for value in _PERIOD_RE.findall(spaced)
+    )
+    years = frozenset(_YEAR_RE.findall(spaced))
+    acts = frozenset(
+        (kind, num.lstrip("0") or "0") for kind, num in _COPY_ACT_REF.findall(plain_meta)
+    )
+    title_raw = f"{row.get('title') or ''} {row.get('filename') or ''}".replace("+", " ").replace(
+        "_", " "
+    )
+    title_tokens = frozenset(
+        tok
+        for tok in tokenize(_search_words(title_raw))
+        if tok.isalpha() and len(tok) >= 3 and tok not in _COPY_GENERIC_TITLE_TOKENS
+    )
+    scope_tokens = frozenset(
+        tok for tok in re.findall(r"[a-z]+", plain_meta) if tok in _COPY_SCOPE_TOKENS
+    )
+    doc_date = " ".join(_plain_lexical_text(str(row.get("document_date_text") or "")).split())
+    return periods, years, acts, title_tokens, scope_tokens, doc_date
+
+
+def _same_document_copy_compatible(first, second):
+    """True only when two sources are demonstrably copies of the same document & scope.
+
+    Never collapses distinct convocatorias/periods, different years/dates,
+    different case or academic scopes (e.g. pregrado vs posgrado, campus,
+    faculty), different validity statuses, conflicting numbered acts, or
+    unrelated documents sharing a boilerplate paragraph. Uncertain equivalence
+    keeps both citations.
+    """
+    if first.get("case_id") != second.get("case_id"):
+        return False
+    val_a = str(first.get("validity") or "").lower()
+    val_b = str(second.get("validity") or "").lower()
+    strict_validities = {"current", "repealed", "superseded", "historical"}
+    if val_a in strict_validities and val_b in strict_validities and val_a != val_b:
+        return False
+    periods_a, years_a, acts_a, tokens_a, scope_a, date_a = _copy_metadata_signature(first)
+    periods_b, years_b, acts_b, tokens_b, scope_b, date_b = _copy_metadata_signature(second)
+    sha_a, sha_b = first.get("sha256"), second.get("sha256")
+    same_sha = bool(sha_a and sha_b and sha_a == sha_b)
+    # Explicit periods (e.g. 2026-1 vs 2027-1, or 2027-1 vs undated) must match exactly.
+    if periods_a != periods_b:
+        return False
+    if date_a and date_b and date_a != date_b:
+        return False
+    if years_a != years_b:
+        if not (same_sha and (not years_a or not years_b)):
+            return False
+    if scope_a != scope_b:
+        if not (same_sha and (not scope_a or not scope_b)):
+            return False
+    # Conflicting or one-sided numbered acts mean distinct documents unless exact sha256.
+    if bool(acts_a) != bool(acts_b) and not same_sha:
+        return False
+    acts_by_kind_a = defaultdict(set)
+    for kind, num in acts_a:
+        acts_by_kind_a[kind].add(num)
+    acts_by_kind_b = defaultdict(set)
+    for kind, num in acts_b:
+        acts_by_kind_b[kind].add(num)
+    for kind in set(acts_by_kind_a) & set(acts_by_kind_b):
+        if acts_by_kind_a[kind].isdisjoint(acts_by_kind_b[kind]):
+            return False
+    # Positive evidence that both rows represent copies of the same document:
+    if same_sha:
+        return True
+    if acts_a and acts_b and not acts_a.isdisjoint(acts_b):
+        return True
+    if tokens_a and tokens_b:
+        shared = len(tokens_a & tokens_b)
+        union = len(tokens_a | tokens_b)
+        if shared >= 2 and shared / union >= 0.75:
+            return True
+    return False
+
+
+def _exact_copy_quality(row, *, source_counts, query=""):
     title = str(row.get("title") or row.get("filename") or "")
+    concordance = _period_concordance(query, row) if query else 0
     return (
+        concordance,
         row.get("method") == "native" and not row.get("needs_review"),
         row.get("method") == "native",
         row.get("validity") == "current",
@@ -1255,36 +1476,48 @@ def _exact_copy_quality(row, *, source_counts):
     )
 
 
-def _collapse_exact_duplicate_copies(rows, *, passages=None):
-    """Collapse only character-identical passages across duplicate documents.
+def _collapse_exact_duplicate_copies(rows, *, passages=None, query=""):
+    """Collapse only character-identical passages across provably equivalent copies.
 
-    Any textual difference (e.g. 'días hábiles' vs. 'días calendario') keeps
-    both passages separate. Explicitly requested copies are never collapsed.
-    Duplicate provenances are preserved in ``duplicate_exact_sources`` for audit.
+    Any textual difference (e.g. 'días hábiles' vs. 'días calendario') OR any
+    document/period/scope mismatch keeps both passages separate. Explicitly
+    requested copies are never collapsed. Duplicate provenances are preserved
+    in ``duplicate_exact_sources`` for audit.
     """
     source_counts = Counter(row.get("source_id") for row in rows)
     result = []
-    by_exact = {}
+    by_exact: dict[str, list[int]] = {}
     canonical_for = {}
     for row in rows:
         key = None if _is_explicitly_requested_copy(row) else _exact_copy_key(row)
-        if key is None or key not in by_exact:
+        matched_index = None
+        if key is not None and key in by_exact:
+            for candidate_idx in by_exact[key]:
+                existing = result[candidate_idx]
+                if existing.get("document_id") == row.get("document_id"):
+                    matched_index = candidate_idx
+                    break
+                if _same_document_copy_compatible(existing, row):
+                    matched_index = candidate_idx
+                    break
+        if matched_index is None:
             entry = dict(row)
             if key is not None:
-                by_exact[key] = len(result)
+                by_exact.setdefault(key, []).append(len(result))
             result.append(entry)
             continue
-        index = by_exact[key]
-        existing = result[index]
+        existing = result[matched_index]
         if existing.get("document_id") == row.get("document_id"):
             continue
-        if _exact_copy_quality(row, source_counts=source_counts) > _exact_copy_quality(
-            existing, source_counts=source_counts
+        if _exact_copy_quality(
+            row, source_counts=source_counts, query=query
+        ) > _exact_copy_quality(
+            existing, source_counts=source_counts, query=query
         ):
             prior_copies = list(existing.get("duplicate_exact_sources") or [])
             prior_copies.append(_copy_provenance(existing))
             canonical_for[existing.get("source_id")] = row.get("source_id")
-            result[index] = {**row, "duplicate_exact_sources": prior_copies}
+            result[matched_index] = {**row, "duplicate_exact_sources": prior_copies}
         else:
             canonical_for[row.get("source_id")] = existing.get("source_id")
             existing.setdefault("duplicate_exact_sources", []).append(_copy_provenance(row))
@@ -1307,7 +1540,11 @@ def _collapse_exact_duplicate_copies(rows, *, passages=None):
         if target_sid and not _is_explicitly_requested_copy(row):
             ckey = _exact_copy_key(row)
             match = target_by_quote.get(target_sid, {}).get(ckey) if ckey else None
-            if match is not None and match["chunk_id"] not in used_chunk_ids:
+            if (
+                match is not None
+                and match["chunk_id"] not in used_chunk_ids
+                and _same_document_copy_compatible(row, match)
+            ):
                 used_chunk_ids.discard(row["chunk_id"])
                 used_chunk_ids.add(match["chunk_id"])
                 copies = list(row.get("duplicate_exact_sources") or [])
@@ -1402,12 +1639,11 @@ def _retrieve(request, chunks, limit=24, *, index=None, semantic=None, snapshot=
         return baseline
     limit = min(24, limit)
     passages, index = capture["passages"], capture["index"]
-    baseline = _collapse_exact_duplicate_copies(baseline, passages=passages)
+    period_query = _calendar_scope_query(request)
+    baseline = _collapse_exact_duplicate_copies(
+        baseline, passages=passages, query=period_query
+    )
     seen = {row["chunk_id"] for row in baseline}
-    seen_exact = {
-        key for row in baseline
-        if not _is_explicitly_requested_copy(row) and (key := _exact_copy_key(row))
-    }
     named_ids = _named_scope_sources(request, [rows[0] for rows in passages.by_source.values()])
     if snapshot is not None:
         snapshot.update(
@@ -1421,13 +1657,23 @@ def _retrieve(request, chunks, limit=24, *, index=None, semantic=None, snapshot=
     bodies = ([row for row in _document_content(request, passages.rows, index=index,
                                                 passages=passages, named_ids=named_ids)
                if row["source_id"] in named_ids] if named_ids else [])
-    deduped_bodies = _collapse_exact_duplicate_copies(bodies, passages=passages)
+    deduped_bodies = _collapse_exact_duplicate_copies(
+        bodies, passages=passages, query=period_query
+    )
     missing_bodies = [
         row for row in deduped_bodies
         if row["chunk_id"] not in seen
         and (
             _is_explicitly_requested_copy(row)
-            or _exact_copy_key(row) not in seen_exact
+            or not (
+                (ckey := _exact_copy_key(row)) is not None
+                and any(
+                    not _is_explicitly_requested_copy(existing)
+                    and _exact_copy_key(existing) == ckey
+                    and _same_document_copy_compatible(existing, row)
+                    for existing in baseline
+                )
+            )
         )
     ][:2]
     proposals = []
@@ -1504,7 +1750,12 @@ def _retrieve(request, chunks, limit=24, *, index=None, semantic=None, snapshot=
         if added >= 4 or row["chunk_id"] in seen or counts[row["document_id"]] >= 8:
             continue
         exact_key = None if _is_explicitly_requested_copy(row) else _exact_copy_key(row)
-        if exact_key is not None and exact_key in seen_exact:
+        if exact_key is not None and any(
+            not _is_explicitly_requested_copy(existing)
+            and _exact_copy_key(existing) == exact_key
+            and _same_document_copy_compatible(existing, row)
+            for existing in result
+        ):
             continue
         if len(result) >= limit:
             removable = [(i, old) for i, old in enumerate(result)
@@ -1520,16 +1771,9 @@ def _retrieve(request, chunks, limit=24, *, index=None, semantic=None, snapshot=
                 pair[1].get("category") in HISTORICAL_CATEGORIES, pair[0]))
             result.pop(position)
             seen.remove(replaced["chunk_id"])
-            replaced_key = (
-                None if _is_explicitly_requested_copy(replaced) else _exact_copy_key(replaced)
-            )
-            if replaced_key is not None:
-                seen_exact.discard(replaced_key)
             counts[replaced["document_id"]] -= 1
         result.append(row)
         seen.add(row["chunk_id"])
-        if exact_key is not None:
-            seen_exact.add(exact_key)
         counts[row["document_id"]] += 1
         added += 1
     return result

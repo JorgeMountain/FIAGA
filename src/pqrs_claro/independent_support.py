@@ -365,6 +365,48 @@ def _capitalize_first(text):
     return text[0].upper() + text[1:] if text else text
 
 
+def _restore_stripped_scope(original, stripped_prefix, rewritten, primary_titles):
+    """Re-attach period or admission scope that lived only inside the stripped title."""
+    prefix_lower = stripped_prefix.casefold()
+    if "de admisión" in prefix_lower or "de admision" in prefix_lower:
+        rewritten = re.sub(
+            r"\b([Ee]l examen)"
+            r"(?=\s+(?:para|se|estaba|est[aá]|tendr|en|el|los|d[ií]as?|\d)|[.,;:]?$)",
+            r"\1 de admisión",
+            rewritten,
+        )
+    orig_periods = list(dict.fromkeys(_PERIOD_TOKEN.findall(stripped_prefix)))
+    present_periods = set(_PERIOD_TOKEN.findall(rewritten))
+    missing_periods = [p for p in orig_periods if p not in present_periods]
+    if len(missing_periods) > 2:
+        return original
+    if missing_periods:
+        body = rewritten.strip()
+        if body and body[0].isupper() and not body[:2].isupper():
+            body = body[0].lower() + body[1:]
+        if len(missing_periods) == 1:
+            rewritten = f"Para el período {missing_periods[0]}, {body}"
+        else:
+            rewritten = f"Para los períodos {missing_periods[0]} y {missing_periods[1]}, {body}"
+    else:
+        rewritten = _capitalize_first(rewritten)
+    # Self-check: never return a rewrite that alters any factual invariant.
+    orig_inv = _claim_invariants(original, primary_titles)
+    new_inv = _claim_invariants(rewritten, set())
+    p_periods, a_periods = orig_inv["periods"], new_inv["periods"]
+    if len(set(p_periods)) > 1 or len(set(a_periods)) > 1:
+        if p_periods != a_periods:
+            return original
+    elif set(p_periods) != set(a_periods):
+        return original
+    for key in ("numbers_dates", "negations", "modality", "authorities", "qualifiers"):
+        if orig_inv[key] != new_inv[key]:
+            return original
+    if not (orig_inv["topic"] <= new_inv["topic"]):
+        return original
+    return rewritten
+
+
 def _hypothesis_claim_for_verification(claim, primary_titles):
     """Remove only the primary OCR source's own title framing from a hypothesis.
 
@@ -383,7 +425,8 @@ def _hypothesis_claim_for_verification(claim, primary_titles):
         re.IGNORECASE,
     )
     if coord and _normalize_claim_text(coord[1]) in primary_titles:
-        return _capitalize_first(f"{coord[2]} {raw[coord.start(3) :]}")
+        rewritten = _capitalize_first(f"{coord[2]} {raw[coord.start(3) :]}")
+        return _restore_stripped_scope(claim, raw[: coord.start(2)], rewritten, primary_titles)
     appos = re.match(
         rf"^(?:la |el )?(.+?),\s*que\s+(?:{_COORDINATED_FRAME_VERBS})\s+"
         rf"({_GENERIC_DOC}(?:\s+de\s+admisi[oó]n)?{_PERIOD_MODIFIER}),\s+"
@@ -392,28 +435,38 @@ def _hypothesis_claim_for_verification(claim, primary_titles):
         re.IGNORECASE,
     )
     if appos and _normalize_claim_text(appos[1]) in primary_titles:
-        return _capitalize_first(f"{appos[2]} {raw[appos.start(3) :]}")
+        rewritten = _capitalize_first(f"{appos[2]} {raw[appos.start(3) :]}")
+        return _restore_stripped_scope(claim, raw[: appos.start(2)], rewritten, primary_titles)
     attributed = re.match(
         r"^(?:seg[uú]n|conforme a|de acuerdo con)\s+(?:la |el )?([^,]+),\s*",
         raw,
         re.IGNORECASE,
     )
     if attributed and _normalize_claim_text(attributed[1]) in primary_titles:
-        return _capitalize_first(raw[attributed.end() :])
+        return _restore_stripped_scope(
+            claim, attributed[0], raw[attributed.end() :], primary_titles
+        )
     verb_que = re.match(
         rf"^(?:la |el )?(.+?)\s+(?:{_ATTRIBUTION_VERBS})\s+que\s+",
         raw,
         re.IGNORECASE,
     )
     if verb_que and _normalize_claim_text(verb_que[1]) in primary_titles:
-        return _capitalize_first(raw[verb_que.end() :])
+        return _restore_stripped_scope(
+            claim, verb_que[0], raw[verb_que.end() :], primary_titles
+        )
     verb_direct = re.match(
         rf"^(?:la |el )?(.+?)\s+((?:{_ATTRIBUTION_VERBS}|{_SUBJECT_FRAMED_VERBS})\b)",
         raw,
         re.IGNORECASE,
     )
     if verb_direct and _normalize_claim_text(verb_direct[1]) in primary_titles:
-        return f"La normativa {raw[verb_direct.start(2) :]}"
+        return _restore_stripped_scope(
+            claim,
+            raw[: verb_direct.start(2)],
+            f"La normativa {raw[verb_direct.start(2) :]}",
+            primary_titles,
+        )
     return claim
 
 

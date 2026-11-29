@@ -874,3 +874,188 @@ def test_lexical_hit_that_is_also_top_semantic_is_never_evicted_for_semantic_fou
     ids = {row["chunk_id"] for row in selected}
     assert top_both["chunk_id"] in ids
     assert sem_extras[2]["chunk_id"] not in ids
+
+
+def test_exact_duplicate_collapse_preserves_requested_convocatoria_over_native_other_period():
+    shared_quote = (
+        "El aspirante deberá presentarse en el campus asignado treinta minutos antes de la hora "
+        "fijada con su documento de identidad original vigente, lápiz de mina negra número dos y "
+        "borrador de nata; no se permitirá el ingreso de teléfonos celulares, relojes inteligentes "
+        "ni calculadoras programables al aula de evaluación."
+    )
+    cal_2026_p6 = passage(
+        "cal-2026-1", 6, shared_quote,
+        title="Calendario de admisión 2026-1",
+        filename="calendario_2026_1.pdf",
+        method="native",
+        needs_review=False,
+    )
+    cal_2027_p4 = passage(
+        "cal-2027-1", 4, shared_quote,
+        title="Calendario de admisión 2027-1",
+        filename="calendario_2027_1.pdf",
+        method="ocr",
+        needs_review=True,
+    )
+    req = {
+        "title": "Reglas de ingreso al aula convocatoria 2027-1",
+        "description": (
+            "Para la convocatoria 2027-1, ¿qué elementos debe llevar el aspirante al aula "
+            "de evaluación y qué objetos están prohibidos?"
+        ),
+        "allowed_collection_ids": ["public"],
+    }
+    selected = retrieve(req, [cal_2026_p6, cal_2027_p4], limit=24)
+    assert [(row["source_id"], row["page"], row["method"]) for row in selected] == [
+        ("cal-2027-1", 4, "ocr"),
+        ("cal-2026-1", 6, "native"),
+    ]
+
+
+def test_exact_duplicate_collapse_keeps_both_when_scope_or_document_identity_uncertain():
+    shared_quote = (
+        "La inscripción únicamente queda formalizada una vez el aspirante realiza el pago de "
+        "los derechos de inscripción en los canales autorizados, diligencia el formulario "
+        "electrónico institucional y descarga la credencial oficial de citación dentro del "
+        "plazo publicado por la Dirección de Admisiones y Registro."
+    )
+    pregrado = passage(
+        "guia-pre-2027", 2, shared_quote,
+        title="Guía técnica para aspirantes nuevos pregrado 2027-1",
+        filename="guia_pregrado_2027_1.pdf",
+        method="ocr",
+        needs_review=True,
+    )
+    posgrado = passage(
+        "guia-pos-2027", 3, shared_quote,
+        title="Guía técnica para aspirantes nuevos posgrado 2027-1",
+        filename="guia_posgrado_2027_1.pdf",
+        method="native",
+        needs_review=False,
+    )
+    assert [row["source_id"] for row in _collapse_exact_duplicate_copies([posgrado, pregrado])] == [
+        "guia-pos-2027", "guia-pre-2027",
+    ]
+
+    numbered_act = passage(
+        "res-031", 1, shared_quote,
+        title="Resolución Académica 031 de 2026",
+        filename="resolucion_031_2026.pdf",
+        method="ocr",
+        needs_review=True,
+    )
+    unnumbered_guide = passage(
+        "guia-2026", 4, shared_quote,
+        title="Guía informativa de inscripción 2026",
+        filename="guia_informativa_2026.pdf",
+        method="native",
+        needs_review=False,
+    )
+    assert [
+        row["source_id"]
+        for row in _collapse_exact_duplicate_copies([unnumbered_guide, numbered_act])
+    ] == ["guia-2026", "res-031"]
+
+    manual = passage(
+        "manual-bienestar", 1, shared_quote,
+        title="Manual de Bienestar Universitario",
+        filename="manual_bienestar.pdf",
+        method="ocr",
+        needs_review=True,
+    )
+    boletin = passage(
+        "boletin-registro", 2, shared_quote,
+        title="Boletín de Registro Académico",
+        filename="boletin_registro.pdf",
+        method="native",
+        needs_review=False,
+    )
+    assert [row["source_id"] for row in _collapse_exact_duplicate_copies([boletin, manual])] == [
+        "boletin-registro", "manual-bienestar",
+    ]
+
+
+def test_requirement_rescue_keeps_date_search_open_when_candidate_only_mentions_topic_at_limit_24():
+    named_rule = passage(
+        "reglamento-practicas", 1,
+        "Reglamento de prácticas: la matrícula académica obligatoria y los créditos "
+        "aprobados del semestre vigente son requisito para iniciar prácticas profesionales.",
+        title="Reglamento de prácticas",
+    )
+    fillers = []
+    for i in range(25):
+        tag = (
+            f"alfa{chr(97 + i % 26)}{chr(97 + i // 26)} beta{chr(97 + i % 26)} "
+            f"gamma{chr(97 + i % 26)} delta{chr(97 + i % 26)} "
+            f"epsilon{chr(97 + i % 26)} zeta{chr(97 + i % 26)}"
+        )
+        if i == 0:
+            extra = " En el expediente 2026-0412 se menciona una póliza estudiantil."
+        elif i == 1:
+            extra = (
+                " Medellín, 12 de mayo de 2026. Primera nota sobre archivos internos. "
+                "Segunda nota sin plazos aplicables. En el trámite se menciona una póliza "
+                "estudiantil."
+            )
+        else:
+            extra = ""
+        fillers.append(
+            passage(
+                f"oficio-{i}", 1,
+                f"Concepto matrícula académica obligatoria créditos aprobados semestre vigente "
+                f"prácticas profesionales exige iniciar {tag}.{extra}",
+                title=f"Oficio {i}",
+                category="historical_response",
+                collection_id="archivo",
+            )
+        )
+    background = [
+        passage(
+            f"bg-{i}", 1,
+            "Informe anual de archivo general sobre póliza vehicular institucional "
+            f"que vence cada año y renovación de contratos en sede{chr(97 + i % 26)}"
+            f"{chr(97 + i // 26)}.",
+            title=f"Boletín {i}",
+        )
+        for i in range(25)
+    ]
+    guide_with_deadline = passage(
+        "guia-poliza", 2,
+        "Lineamientos operativos de bienestar y trámites administrativos generales "
+        "del campus universitario para los programas de pregrado y posgrado. "
+        "Se recuerda que la póliza estudiantil de prácticas vence cada doce meses "
+        "cuando no se radica el acta de inicio ante coordinación administrativa.",
+        title="Guía operativa",
+    )
+    req = {
+        "title": "Matrícula obligatoria en prácticas",
+        "description": (
+            "Según el Reglamento de prácticas, ¿qué exige la matrícula académica obligatoria "
+            "de créditos aprobados en el semestre vigente para iniciar prácticas profesionales "
+            "y cuándo vence la póliza estudiantil?"
+        ),
+        "allowed_collection_ids": ["public", "archivo"],
+        "request_requirements": [
+            {
+                "id": "R1",
+                "text": (
+                    "¿qué exige la matrícula académica obligatoria de créditos aprobados "
+                    "en el semestre vigente para iniciar prácticas profesionales"
+                ),
+            },
+            {"id": "R2", "text": "cuándo vence la póliza estudiantil?"},
+        ],
+    }
+    rows = [named_rule, *fillers, *background, guide_with_deadline]
+    without_rescue = _retrieve(req, rows, limit=24)
+    assert len(without_rescue) == 24
+    assert guide_with_deadline["chunk_id"] not in {row["chunk_id"] for row in without_rescue}
+
+    selected = retrieve(req, rows, limit=24)
+    assert len(selected) == 24
+    ids = {row["chunk_id"] for row in selected}
+    assert named_rule["chunk_id"] in ids
+    assert guide_with_deadline["chunk_id"] in ids
+    rescued = next(row for row in selected if row["chunk_id"] == guide_with_deadline["chunk_id"])
+    assert rescued["retrieval_channel"] == "requirement_rescue"
+    assert rescued["rescued_requirement_id"] == "R2"
