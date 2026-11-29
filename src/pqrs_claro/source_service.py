@@ -12,6 +12,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from .config import MAX_SOURCE_CONCURRENCY, Settings
 from .evidence_contract import apply_evidence_contract, catalog_audit, group_checks
 from .performance_metrics import operation, submit_context, track_case
+from .periods import normalize_period_token
 from .request_intent import classify_request_intent
 from .service import user_error
 from .source_assessment import OpenAISourceAssessor
@@ -103,7 +104,8 @@ def _sector_labels_signature(labels: dict | None) -> dict:
             str(topic).strip() for topic in (entry.get("topics") or []) if str(topic).strip()
         )
         issuer = str(entry.get("issuer") or "").strip() or None
-        period = str(entry.get("period") or "").strip() or None
+        raw_period = str(entry.get("period") or "").strip()
+        period = normalize_period_token(raw_period) if raw_period else None
         if topics or issuer or period:
             result[source_id] = {"topics": topics, "issuer": issuer, "period": period}
     return result

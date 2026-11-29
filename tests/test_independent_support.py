@@ -1287,3 +1287,82 @@ def test_independent_read_accepts_two_semester_ocr_calendar_title_for_matching_p
     assert rejected_contract["status"] == "needs_evidence"
     assert [m["reason_code"] for m in rejected_contract["missing"]] == ["transcription"]
     assert [s["source_id"] for s in rejected_contract["supports"]] == ["cal-ocr-dual"]
+
+
+@pytest.mark.parametrize(
+    ("ocr_title", "native_period"),
+    [
+        ("Guía de admisión 2027\u20132", "2027-2"),
+        ("Guía de admisión 2027\u20132", "2027\u20132"),
+        ("Guía de admisión 2027/2", "2027-2"),
+        ("Guía de admisión 2027 - 2", "2027\u20132"),
+    ],
+)
+def test_independent_read_unifies_en_dash_and_all_period_spellings(ocr_title, native_period):
+    req, (ocr, native) = example()
+    req["description"] = req["request_requirements"][0]["text"] = (
+        "¿En qué fecha se realizará el examen de admisión?"
+    )
+    ocr.update(
+        source_id="ocr-sem2",
+        document_id="ocr-sem2",
+        chunk_id="ocr-sem2:4:1:6",
+        page=4,
+        title=ocr_title,
+        filename="guia_sem2.pdf",
+        quote="El examen se realizará el 18 de octubre.",
+    )
+    native_sem2 = {
+        **native,
+        "source_id": "nat-sem2",
+        "document_id": "nat-sem2",
+        "chunk_id": "nat-sem2:2:1:6",
+        "page": 2,
+        "title": f"Calendario oficial {native_period}",
+        "filename": "calendario_sem2.pdf",
+        "quote": (
+            f"Para la convocatoria {native_period}, el examen de admisión "
+            "se efectuará el 18 de octubre."
+        ),
+    }
+    primary_claim = f"Conforme a la {ocr_title}, el examen se realizará el 18 de octubre."
+    primary = assessed(req, [ocr, native_sem2], primary_claim, selected=[ocr])
+    seen = []
+
+    def literal_reader(current, rows):
+        if "_claims_to_verify" not in current:
+            return primary
+        hyp = current["_claims_to_verify"][0]["claims"][0]["claim"]
+        seen.append(hyp)
+        return _confirmed(assessed(current, rows, hyp, selected=[rows[0]]))
+
+    verified = assess_with_independent_support(req, [ocr, native_sem2], literal_reader)
+    contracted = apply_evidence_contract(req, verified)
+    assert len(seen) == 1
+    assert "2027-2" in seen[0]
+    assert verified["independent_read_status"] == "supported"
+    assert contracted["status"] == "references_found"
+    assert [m for m in contracted["missing"] if m.get("blocks_approval")] == []
+    assert [(s["source_id"], s["page"], s["method"]) for s in contracted["supports"]] == [
+        ("nat-sem2", 2, "native")
+    ]
+
+    # Negative control: first semester with en-dash (2027–1) must stay needs_evidence.
+    native_sem1 = {
+        **native,
+        "source_id": "nat-sem1",
+        "document_id": "nat-sem1",
+        "chunk_id": "nat-sem1:2:1:6",
+        "page": 2,
+        "title": "Calendario oficial 2027\u20131",
+        "filename": "calendario_sem1.pdf",
+        "quote": (
+            "Para la convocatoria 2027\u20131, el examen de admisión se efectuará el 18 de octubre."
+        ),
+    }
+    rejected = assess_with_independent_support(req, [ocr, native_sem1], literal_reader)
+    rejected_contract = apply_evidence_contract(req, rejected)
+    assert rejected["independent_read_status"] == "insufficient"
+    assert rejected["independent_read_detail"]["failed_invariants"] == ["periods"]
+    assert rejected_contract["status"] == "needs_evidence"
+    assert [m["reason_code"] for m in rejected_contract["missing"]] == ["transcription"]

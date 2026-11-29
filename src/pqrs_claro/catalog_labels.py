@@ -4,6 +4,7 @@ import re
 import unicodedata
 
 from .models import DomainError
+from .periods import extract_periods, normalize_period_token
 
 ADMISSIONS_COLLECTION = "drive-admisiones-udea-2027-1"
 MAX_TOPICS = 16
@@ -28,8 +29,12 @@ def normalized_labels(topics, issuer, period):
         name = _label(topic)
         if name:
             unique.setdefault(name.casefold(), name)
-    return {"topics": [unique[key] for key in sorted(unique)],
-            "issuer": _label(issuer), "period": _label(period)}
+    raw_period = _label(period)
+    return {
+        "topics": [unique[key] for key in sorted(unique)],
+        "issuer": _label(issuer),
+        "period": normalize_period_token(raw_period) if raw_period else None,
+    }
 
 
 def admissions_labels(source, first_page, second_page):
@@ -52,9 +57,12 @@ def admissions_labels(source, first_page, second_page):
                 basis.append(f"{name}: «{match[0]}» en {place}.")
                 break
     period = None
-    periods = set(re.findall(r"\b(20\d\d)\s*[-–]\s*([12])\b", title))
+    periods = {
+        value for value in extract_periods(title)
+        if value.startswith("20") and value.endswith(("-1", "-2"))
+    }
     if len(periods) == 1:
-        period = "-".join(periods.pop())
+        period = next(iter(periods))
         basis.append(f"Período en el título: {title}.")
     # A contact address, recipient, folder or author mentioned in the body is not an issuer.
     issuer = None

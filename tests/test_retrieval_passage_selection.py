@@ -483,23 +483,28 @@ def test_exact_duplicate_copies_collapse_to_canonical_norm_and_preserve_provenan
         "realizado los talleres de inducción programados por la facultad y cumplido con "
         "los requisitos específicos definidos por el programa académico."
     )
+    shared_sha = "a" * 64
     annex_p5 = passage(
         "anexo10", 5, art11,
+        sha256=shared_sha,
         title="Anexo 10. Reglamento de prácticas Acuerdo 958 de 2020",
         validity="unknown", retrieval_channel="document_content",
     )
     norm_p5 = passage(
         "norma958", 5, art11,
+        sha256=shared_sha,
         title="NORMA. Acuerdo CdF 958 del 7 octubre de 2020. Reglamento de Prácticas",
         validity="unknown", retrieval_channel="document_content",
     )
     annex_p3 = passage(
         "anexo10", 3, art8,
+        sha256=shared_sha,
         title="Anexo 10. Reglamento de prácticas Acuerdo 958 de 2020",
         validity="unknown", retrieval_channel="semantic",
     )
     norm_p3 = passage(
         "norma958", 3, art8,
+        sha256=shared_sha,
         title="NORMA. Acuerdo CdF 958 del 7 octubre de 2020. Reglamento de Prácticas",
         validity="unknown", retrieval_channel="semantic",
     )
@@ -510,6 +515,16 @@ def test_exact_duplicate_copies_collapse_to_canonical_norm_and_preserve_provenan
     assert all(
         row["duplicate_exact_sources"][0]["source_id"] == "anexo10" for row in collapsed
     )
+
+    # Distinct files (different sha256 and document_id) must keep BOTH citations and
+    # only use canonical copy quality to order the norm ahead of the annex.
+    distinct_annex = {**annex_p5, "sha256": "b" * 64}
+    distinct_norm = {**norm_p5, "sha256": "c" * 64}
+    ordered = _collapse_exact_duplicate_copies(
+        [distinct_annex, distinct_norm],
+        passages=_PassageGroups([distinct_annex, distinct_norm]),
+    )
+    assert [row["source_id"] for row in ordered] == ["norma958", "anexo10"]
 
 
 def test_near_identical_passages_with_substantive_difference_are_never_collapsed():
@@ -1480,3 +1495,267 @@ def test_retrieval_preserves_distinct_council_issuers_and_uncertain_act_identity
     u_selected = retrieve(u_req, u_chunks, limit=24, sector_labels={})
     u_p2_ids = {row["source_id"] for row in u_selected if row["page"] == 2}
     assert u_p2_ids == {u1["id"], u2["id"]}
+
+
+def test_distinct_pdf_commissions_keep_both_p2_when_unlabeled_and_prioritize_after_labeling(
+    tmp_path,
+):
+    import pymupdf
+
+    from pqrs_claro.extraction import PDFExtractor
+    from pqrs_claro.source_library import SourceLibrary
+
+    def make_pdf(pages):
+        with pymupdf.open() as document:
+            for page_text in pages:
+                page = document.new_page()
+                page.insert_textbox((40, 40, 550, 760), page_text, fontsize=11)
+            return document.tobytes()
+
+    shared_p2 = (
+        "Artículo 9. Toda asignación docente semestral deberá quedar registrada en el sistema "
+        "académico institucional dentro de los cinco días hábiles previos al inicio de clases, "
+        "con indicación expresa de la dedicación horaria, la modalidad del curso y el aval "
+        "escrito de la coordinación curricular correspondiente."
+    )
+    assert len(shared_p2) > 240
+
+    lib = SourceLibrary(tmp_path / "data", PDFExtractor())
+    lib.save_collection({"id": "normas", "name": "Normas"})
+    s_hist = lib.add(
+        "acuerdo_031_historia.pdf",
+        make_pdf(
+            [
+                "Acuerdo 031 de 2027 sobre asignación docente.\n"
+                "Emitido por la Comisión de Historia.",
+                shared_p2,
+            ]
+        ),
+        title="Acuerdo 031 de 2027 sobre asignación docente",
+        category="institutional_norm",
+        origin="Oficial",
+        collection_id="normas",
+    )
+    s_bio = lib.add(
+        "acuerdo_031_biologia.pdf",
+        make_pdf(
+            [
+                "Acuerdo 031 de 2027 sobre asignación docente.\n"
+                "Emitido por la Comisión de Biología.",
+                shared_p2,
+            ]
+        ),
+        title="Acuerdo 031 de 2027 sobre asignación docente",
+        category="institutional_norm",
+        origin="Oficial",
+        collection_id="normas",
+    )
+    lib.review(s_bio["id"], reviewed_by="Equipo QA", review_note="Revisado.", validity="current")
+    lib.link_collections("case-docente", ["normas"])
+    _, chunks = lib.snapshot("case-docente")
+
+    req_hist = {
+        "id": "Q-HIST",
+        "title": "Asignación docente Comisión de Historia",
+        "description": (
+            "¿Cuál es la regla de asignación docente del Acuerdo 031 de 2027 "
+            "para la Comisión de Historia?"
+        ),
+        "allowed_collection_ids": ["normas"],
+    }
+    # 1) Unlabeled issuers: distinct files must conserve BOTH p. 2 citations.
+    unlabeled = retrieve(
+        req_hist, chunks, limit=24, sector_labels=lib.sector_labels("case-docente")
+    )
+    unlabeled_p2 = {row["source_id"] for row in unlabeled if row["page"] == 2}
+    assert unlabeled_p2 == {s_hist["id"], s_bio["id"]}
+
+    # 2) Label issuers and verify both directions prioritize the requested commission.
+    lib.update_sector_labels(
+        s_hist["id"], topics=["Docencia"], issuer="Comisión de Historia", period=None,
+        expected_revision=0,
+    )
+    lib.update_sector_labels(
+        s_bio["id"], topics=["Docencia"], issuer="Comisión de Biología", period=None,
+        expected_revision=0,
+    )
+    labels = lib.sector_labels("case-docente")
+    for query_text, expected_first, expected_second in [
+        ("Comisión de Historia", s_hist["id"], s_bio["id"]),
+        ("Comisión de Biología", s_bio["id"], s_hist["id"]),
+        ("Historia", s_hist["id"], s_bio["id"]),
+        ("Biología", s_bio["id"], s_hist["id"]),
+    ]:
+        req = {
+            "id": f"Q-{query_text}",
+            "title": f"Asignación docente {query_text}",
+            "description": (
+                f"Para {query_text}, ¿cuál es la regla de asignación docente "
+                "del Acuerdo 031 de 2027?"
+            ),
+            "allowed_collection_ids": ["normas"],
+        }
+        selected = retrieve(req, chunks, limit=24, sector_labels=labels)
+        p2_ids = [row["source_id"] for row in selected if row["page"] == 2]
+        assert p2_ids[:2] == [expected_first, expected_second]
+
+
+def test_bulletins_with_full_date_only_in_title_and_cover_preserve_and_order_requested_day(
+    tmp_path,
+):
+    import pymupdf
+
+    from pqrs_claro.extraction import PDFExtractor
+    from pqrs_claro.source_library import SourceLibrary
+
+    def make_pdf(pages):
+        with pymupdf.open() as document:
+            for page_text in pages:
+                page = document.new_page()
+                page.insert_textbox((40, 40, 550, 760), page_text, fontsize=11)
+            return document.tobytes()
+
+    shared_rule = (
+        "Regla operativa 4. Todo contrato de prestación de servicios profesionales que supere "
+        "cincuenta salarios mínimos mensuales vigentes requerirá estudio previo de conveniencia, "
+        "certificado de disponibilidad presupuestal vigente y verificación documental completa "
+        "antes de la suscripción formal del acta de inicio."
+    )
+    assert len(shared_rule) > 240
+
+    lib = SourceLibrary(tmp_path / "data-boletines", PDFExtractor())
+    lib.save_collection({"id": "contratacion", "name": "Contratación"})
+    s_may2 = lib.add(
+        "boletin_contratacion_2_mayo_2027.pdf",
+        make_pdf(
+            [
+                "Boletín de contratación del 2 de mayo de 2027.\n"
+                "Lineamientos vigentes emitidos el 2 de mayo de 2027.",
+                shared_rule,
+            ]
+        ),
+        title="Boletín de contratación del 2 de mayo de 2027",
+        category="institutional_norm",
+        origin="Oficial",
+        collection_id="contratacion",
+    )
+    s_may14 = lib.add(
+        "boletin_contratacion_14_mayo_2027.pdf",
+        make_pdf(
+            [
+                "Boletín de contratación del 14 de mayo de 2027.\n"
+                "Lineamientos vigentes emitidos el 14 de mayo de 2027.",
+                shared_rule,
+            ]
+        ),
+        title="Boletín de contratación del 14 de mayo de 2027",
+        category="institutional_norm",
+        origin="Oficial",
+        collection_id="contratacion",
+    )
+    lib.review(s_may2["id"], reviewed_by="Equipo QA", review_note="Revisado.", validity="current")
+    lib.link_collections("case-bol", ["contratacion"])
+    _, chunks = lib.snapshot("case-bol")
+    assert all(not row.get("document_date_text") for row in chunks)
+    labels = lib.sector_labels("case-bol")
+
+    for title, desc, expected_first, expected_second in [
+        (
+            "Regla de contratación del 14 de mayo de 2027",
+            "¿Qué regla operativa fija el boletín de contratación del 14 de mayo de 2027 "
+            "para los contratos de prestación de servicios?",
+            s_may14["id"],
+            s_may2["id"],
+        ),
+        (
+            "Boletín de contratación día 14",
+            "Según el boletín de contratación del día 14, ¿qué requisitos aplican "
+            "al contrato de prestación de servicios?",
+            s_may14["id"],
+            s_may2["id"],
+        ),
+        (
+            "Regla de contratación del 2 de mayo de 2027",
+            "¿Qué regla operativa fija el boletín de contratación del 2 de mayo de 2027 "
+            "para los contratos de prestación de servicios?",
+            s_may2["id"],
+            s_may14["id"],
+        ),
+    ]:
+        req = {
+            "id": f"Q-{expected_first[:6]}",
+            "title": title,
+            "description": desc,
+            "allowed_collection_ids": ["contratacion"],
+        }
+        selected = retrieve(req, chunks, limit=24, sector_labels=labels)
+        p2_ids = [row["source_id"] for row in selected if row["page"] == 2]
+        assert p2_ids[:2] == [expected_first, expected_second]
+
+
+def test_en_dash_period_titles_match_all_period_spellings_in_catalog_and_retrieval(tmp_path):
+    import pymupdf
+
+    from pqrs_claro.catalog_labels import normalized_labels
+    from pqrs_claro.extraction import PDFExtractor
+    from pqrs_claro.source_library import SourceLibrary
+
+    for spelling in ("2027-2", "2027\u20132", "2027/2", "2027 - 2"):
+        assert normalized_labels(["Admisiones"], "Admisiones", spelling)["period"] == "2027-2"
+
+    def make_pdf(pages):
+        with pymupdf.open() as document:
+            for page_text in pages:
+                page = document.new_page()
+                page.insert_textbox((40, 40, 550, 760), page_text, fontsize=11)
+            return document.tobytes()
+
+    shared_p2 = (
+        "Artículo 6. El examen de clasificación y la validación de requisitos académicos para el "
+        "calendario institucional se desarrollarán conforme al cronograma oficial publicado por "
+        "la dependencia encargada, exigiendo documento de identidad original vigente, inscripción "
+        "confirmada y credencial descargada con veinticuatro horas de anticipación."
+    )
+    assert len(shared_p2) > 240
+
+    lib = SourceLibrary(tmp_path / "data-period-dash", PDFExtractor())
+    lib.save_collection({"id": "admisiones", "name": "Admisiones"})
+    s_sem1 = lib.add(
+        "guia_2027_1.pdf",
+        make_pdf(["Guía de admisión 2027\u20131.\nPortada primer semestre.", shared_p2]),
+        title="Guía de admisión 2027\u20131",
+        category="institutional_norm",
+        origin="Oficial",
+        collection_id="admisiones",
+    )
+    s_sem2 = lib.add(
+        "guia_2027_2.pdf",
+        make_pdf(["Guía de admisión 2027\u20132.\nPortada segundo semestre.", shared_p2]),
+        title="Guía de admisión 2027\u20132",
+        category="institutional_norm",
+        origin="Oficial",
+        collection_id="admisiones",
+    )
+    lib.review(s_sem1["id"], reviewed_by="Equipo QA", review_note="Revisado.", validity="current")
+    updated = lib.update_sector_labels(
+        s_sem2["id"], topics=["Admisiones"], issuer="Admisiones", period="2027\u20132",
+        expected_revision=0,
+    )
+    assert updated["period"] == "2027-2"
+    lib.link_collections("case-dash", ["admisiones"])
+    _, chunks = lib.snapshot("case-dash")
+    labels = lib.sector_labels("case-dash")
+
+    for spelling in ("2027-2", "2027\u20132", "2027/2", "2027 - 2"):
+        req = {
+            "id": f"Q-{spelling}",
+            "title": f"Requisitos de examen de clasificación {spelling}",
+            "description": (
+                f"Para el período {spelling}, ¿qué exige la guía para el examen de "
+                "clasificación y validación de requisitos académicos?"
+            ),
+            "allowed_collection_ids": ["admisiones"],
+        }
+        selected = retrieve(req, chunks, limit=24, sector_labels=labels)
+        p2_ids = [row["source_id"] for row in selected if row["page"] == 2]
+        assert p2_ids[:2] == [s_sem2["id"], s_sem1["id"]]

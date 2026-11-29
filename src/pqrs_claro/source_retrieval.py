@@ -12,6 +12,7 @@ from collections import Counter, OrderedDict, defaultdict
 from functools import lru_cache
 from typing import Any
 
+from .periods import extract_periods as _extract_normalized_periods
 from .request_requirements import build_requirements
 from .source_context import _scope_quotes
 from .source_documents import (
@@ -352,13 +353,54 @@ def _eligible_chunks(request, chunks):
             and source_in_scope(request, row)]
 
 
-def _extract_normalized_periods(text: str) -> frozenset[str]:
+_SPANISH_MONTH_NUM = {
+    "enero": 1, "febrero": 2, "marzo": 3, "abril": 4,
+    "mayo": 5, "junio": 6, "julio": 7, "agosto": 8,
+    "septiembre": 9, "setiembre": 9, "octubre": 10, "noviembre": 11, "diciembre": 12,
+}
+_FULL_DATE_ES_RE = re.compile(
+    r"\b(\d{1,2})\s+de\s+(enero|febrero|marzo|abril|mayo|junio|julio|agosto|"
+    r"septiembre|setiembre|octubre|noviembre|diciembre)\s+(?:de|del)\s+((?:19|20|21)\d{2})\b"
+)
+_FULL_DATE_ISO_RE = re.compile(
+    r"(?<!\d)((?:19|20|21)\d{2})[-/.](\d{1,2})[-/.](\d{1,2})(?!\d)"
+)
+_FULL_DATE_DMY_RE = re.compile(
+    r"(?<!\d)(\d{1,2})[-/.](\d{1,2})[-/.]((?:19|20|21)\d{2})(?!\d)"
+)
+_DAY_MONTH_ES_RE = re.compile(
+    r"\b(\d{1,2})\s+de\s+(enero|febrero|marzo|abril|mayo|junio|julio|agosto|"
+    r"septiembre|setiembre|octubre|noviembre|diciembre)\b"
+)
+_EXPLICIT_DAY_RE = re.compile(r"\bdia\s+(\d{1,2})\b")
+
+
+def _extract_full_dates(text: str) -> frozenset[tuple[int, int, int]]:
     if not text:
         return frozenset()
-    return frozenset(
-        _WHITESPACE_RE.sub("", value).replace("/", "-")
-        for value in _PERIOD_RE.findall(str(text))
+    plain = _plain_lexical_text(str(text).replace("+", " ").replace("_", " "))
+    found: set[tuple[int, int, int]] = set()
+    for day_s, month_name, year_s in _FULL_DATE_ES_RE.findall(plain):
+        day, year = int(day_s), int(year_s)
+        if 1 <= day <= 31:
+            found.add((year, _SPANISH_MONTH_NUM[month_name], day))
+    for year_s, month_s, day_s in _FULL_DATE_ISO_RE.findall(plain):
+        year, month, day = int(year_s), int(month_s), int(day_s)
+        if 1 <= month <= 12 and 1 <= day <= 31:
+            found.add((year, month, day))
+    for day_s, month_s, year_s in _FULL_DATE_DMY_RE.findall(plain):
+        day, month, year = int(day_s), int(month_s), int(year_s)
+        if 1 <= month <= 12 and 1 <= day <= 31:
+            found.add((year, month, day))
+    return frozenset(found)
+
+
+def _row_explicit_dates(row) -> frozenset[tuple[int, int, int]]:
+    meta = " ".join(
+        str(row.get(key) or "")
+        for key in ("document_date_text", "title", "filename", "historical_group")
     )
+    return _extract_full_dates(meta)
 
 
 def _row_explicit_periods(row) -> frozenset[str]:
@@ -455,6 +497,7 @@ class _PassageGroups:
         self._source_periods = {}
         self._cover_periods = {}
         self._source_issuer = {}
+        self._source_dates = {}
         self._catalog_issuers = None
         # Only lexical rankings for bodies actually searched in this request.
         self.body_rankings = {}
@@ -524,6 +567,22 @@ class _PassageGroups:
                 cover = self.cover_periods(source_id)
                 self._source_periods[source_id] = cover if len(cover) == 1 else frozenset()
         return self._source_periods[source_id]
+
+    def source_dates(self, source_id):
+        if source_id not in self._source_dates:
+            group = self.by_source.get(source_id) or ()
+            explicit = _row_explicit_dates(group[0]) if group else frozenset()
+            if explicit:
+                self._source_dates[source_id] = explicit
+            else:
+                cover_dates = set()
+                for row in group:
+                    if row.get("page") == 1:
+                        cover_dates.update(_extract_full_dates(row.get("quote") or ""))
+                self._source_dates[source_id] = (
+                    frozenset(cover_dates) if len(cover_dates) == 1 else frozenset()
+                )
+        return self._source_dates[source_id]
 
     def following(self, anchor, limit):
         source = anchor["source_id"]
@@ -622,7 +681,7 @@ def _baseline(
     }
     counts: Counter[str] = Counter()
     seen: set[str] = set()
-    terms: list[tuple[set[str], frozenset[str], str]] = []
+    terms: list[tuple[set[str], frozenset[str], str, frozenset[tuple[int, int, int]]]] = []
 
     def add(row, deduplicate=True):
         document_id, chunk_id = str(row["document_id"]), str(row["chunk_id"])
@@ -635,17 +694,19 @@ def _baseline(
         words = set(tokenize(row["quote"]))
         row_periods = passages.source_periods(row["source_id"])
         row_issuer = passages.source_issuer(row["source_id"])
+        row_dates = passages.source_dates(row["source_id"])
         if deduplicate and any(
             prev_periods == row_periods
             and prev_issuer == row_issuer
+            and prev_dates == row_dates
             and len(words & previous) / max(1, len(words | previous)) >= .82
-            for previous, prev_periods, prev_issuer in terms
+            for previous, prev_periods, prev_issuer, prev_dates in terms
         ):
             return False
         selected.append(row)
         counts[document_id] += 1
         seen.add(chunk_id)
-        terms.append((words, row_periods, row_issuer))
+        terms.append((words, row_periods, row_issuer, row_dates))
         return True
 
     for row in general:
@@ -757,7 +818,12 @@ def _topic_passages(
                 if passages is not None
                 else _row_explicit_issuer(row)
             )
-            dedup_key = (normalized, period_key, issuer_key)
+            date_key = (
+                passages.source_dates(row["source_id"])
+                if passages is not None
+                else _row_explicit_dates(row)
+            )
+            dedup_key = (normalized, period_key, issuer_key, date_key)
             if dedup_key in seen:
                 continue
             seen.add(dedup_key)
@@ -778,6 +844,7 @@ def _topic_passages(
     ranked.sort(
         key=lambda row: (
             _period_concordance(period_query, originals[row["chunk_id"]], passages=passages),
+            _full_date_concordance(period_query, originals[row["chunk_id"]], passages=passages),
             _issuer_concordance(period_query, originals[row["chunk_id"]], passages=passages),
             row["score"],
             originals[row["chunk_id"]].get("category") not in HISTORICAL_CATEGORIES,
@@ -931,8 +998,9 @@ def _retrieve_base(
     general = _rank(request, eligible, index=index, statistics=statistics)
     period_query = _calendar_scope_query(request)
     has_period = bool(_query_period_scope(period_query)[0])
+    has_date = any(_query_date_scope(period_query))
     has_issuer = bool(_query_requested_issuers(period_query, passages=passages))
-    if general and (has_period or has_issuer):
+    if general and (has_period or has_date or has_issuer):
         # Only tie-break the top prefix (plus any equal-score tail) to keep retrieval fast.
         cut = min(len(general), 64)
         boundary = (general[cut - 1]["document_identity_rank"], general[cut - 1]["score"])
@@ -946,6 +1014,7 @@ def _retrieve_base(
                 -chunk["document_identity_rank"],
                 -chunk["score"],
                 -_period_concordance(period_query, chunk, passages=passages) if has_period else 0,
+                -_full_date_concordance(period_query, chunk, passages=passages) if has_date else 0,
                 -_issuer_concordance(period_query, chunk, passages=passages) if has_issuer else 0,
                 str(chunk["chunk_id"]),
             ),
@@ -1601,21 +1670,6 @@ _COPY_SCOPE_TOKENS = frozenset({
     "comunicaciones", "enfermeria", "odontologia", "salud", "agrarias",
     "farmaceuticas", "exactas", "sociales", "humanas",
 })
-_COPY_GENERIC_TITLE_TOKENS = frozenset({
-    "anexo", "anexos", "norma", "normas", "copia", "copias", "pdf", "docx", "doc",
-    "archivo", "documento", "documentos", "actualizado", "actualizada", "vigente",
-    "con", "sin", "por", "cual", "expide", "adopta", "establece", "fija", "codigo",
-    "version", "enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
-    "agosto", "septiembre", "setiembre", "octubre", "noviembre", "diciembre",
-    "universidad", "antioquia", "udea", "facultad", "consejo", "superior", "academico",
-    "rectoria", "cdf", "no", "nro", "num", "numero",
-})
-
-
-_ACT_TYPE_TOKENS = frozenset({
-    "acuerdo", "resolucion", "decreto", "ley", "circular", "oficio",
-    "acta", "ordenanza", "sentencia",
-})
 
 
 def _exact_copy_key(row):
@@ -1657,36 +1711,36 @@ def _copy_metadata_signature(row, *, passages=None):
             periods = periods | source_p
         cover_periods = passages.cover_periods(row["source_id"])
         issuer = passages.source_issuer(row["source_id"])
+        dates = passages.source_dates(row["source_id"])
     else:
         issuer = _row_explicit_issuer(row)
+        dates = _row_explicit_dates(row)
     years = frozenset(_YEAR_RE.findall(spaced))
     acts = frozenset(
         (kind, num.lstrip("0") or "0") for kind, num in _COPY_ACT_REF.findall(plain_meta)
-    )
-    title_raw = f"{row.get('title') or ''} {row.get('filename') or ''}".replace("+", " ").replace(
-        "_", " "
-    )
-    title_tokens = frozenset(
-        tok
-        for tok in tokenize(_search_words(title_raw))
-        if tok.isalpha() and len(tok) >= 3 and tok not in _COPY_GENERIC_TITLE_TOKENS
     )
     scope_tokens = frozenset(
         tok for tok in re.findall(r"[a-z]+", plain_meta) if tok in _COPY_SCOPE_TOKENS
     )
     doc_date = " ".join(_plain_lexical_text(str(row.get("document_date_text") or "")).split())
-    return periods, cover_periods, issuer, years, acts, title_tokens, scope_tokens, doc_date
+    return periods, cover_periods, issuer, dates, years, acts, scope_tokens, doc_date
 
 
 def _same_document_copy_compatible(first, second, *, passages=None):
-    """True only when two sources are demonstrably copies of the same document & scope.
+    """True only when FIAGA can prove both rows belong to the same document & scope.
 
-    Never collapses distinct convocatorias/periods (whether in metadata,
-    catalog sector labels, or cover page), distinct issuers/organs, different
-    years/dates, different case or academic scopes (e.g. pregrado vs posgrado,
-    campus, faculty), different validity statuses, conflicting numbered acts, or
-    unrelated documents sharing a boilerplate paragraph. Uncertain equivalence keeps both.
+    Sharing text, title, or an act number is never sufficient on its own to
+    discard a page from a distinct file: only an identical ``document_id`` or
+    byte-identical ``sha256`` (with compatible case, validity, period, issuer,
+    full date, scope, and act metadata) may collapse. Distinct files keep both
+    citations and are only ordered by concordance and quality.
     """
+    doc_a, doc_b = first.get("document_id"), second.get("document_id")
+    same_doc = bool(doc_a and doc_b and doc_a == doc_b)
+    sha_a, sha_b = first.get("sha256"), second.get("sha256")
+    same_sha = bool(sha_a and sha_b and sha_a == sha_b)
+    if not (same_doc or same_sha):
+        return False
     if first.get("case_id") != second.get("case_id"):
         return False
     val_a = str(first.get("validity") or "").lower()
@@ -1695,31 +1749,22 @@ def _same_document_copy_compatible(first, second, *, passages=None):
     if val_a in strict_validities and val_b in strict_validities and val_a != val_b:
         return False
     (
-        periods_a, cover_a, issuer_a, years_a, acts_a, tokens_a, scope_a, date_a,
+        periods_a, _cover_a, issuer_a, dates_a, years_a, acts_a, scope_a, date_a,
     ) = _copy_metadata_signature(first, passages=passages)
     (
-        periods_b, cover_b, issuer_b, years_b, acts_b, tokens_b, scope_b, date_b,
+        periods_b, _cover_b, issuer_b, dates_b, years_b, acts_b, scope_b, date_b,
     ) = _copy_metadata_signature(second, passages=passages)
-    sha_a, sha_b = first.get("sha256"), second.get("sha256")
-    same_sha = bool(sha_a and sha_b and sha_a == sha_b)
-    # Explicit or catalog/cover periods (e.g. 2026-1 vs 2027-1, or 2027-1 vs undated) must match.
     if periods_a != periods_b:
         return False
-    if cover_a != cover_b and not same_sha:
+    if issuer_a != issuer_b and issuer_a and issuer_b:
         return False
-    if issuer_a != issuer_b:
-        if not (same_sha and (not issuer_a or not issuer_b)):
-            return False
+    if dates_a != dates_b and dates_a and dates_b:
+        return False
     if date_a and date_b and date_a != date_b:
         return False
-    if years_a != years_b:
-        if not (same_sha and (not years_a or not years_b)):
-            return False
-    if scope_a != scope_b:
-        if not (same_sha and (not scope_a or not scope_b)):
-            return False
-    # Conflicting or one-sided numbered acts mean distinct documents unless exact sha256.
-    if bool(acts_a) != bool(acts_b) and not same_sha:
+    if years_a != years_b and years_a and years_b:
+        return False
+    if scope_a != scope_b and scope_a and scope_b:
         return False
     acts_by_kind_a = defaultdict(set)
     for kind, num in acts_a:
@@ -1730,34 +1775,17 @@ def _same_document_copy_compatible(first, second, *, passages=None):
     for kind in set(acts_by_kind_a) & set(acts_by_kind_b):
         if acts_by_kind_a[kind].isdisjoint(acts_by_kind_b[kind]):
             return False
-    # Positive evidence that both rows represent copies of the same document:
-    if same_sha:
-        return True
-    if acts_a and acts_b and not acts_a.isdisjoint(acts_b):
-        # Different organs issue independent numbered acts (e.g. Acuerdo 031 de 2027
-        # from Consejo Académico vs Consejo Superior). Require a shared confirmed
-        # issuer, exact expedition date, or substantive subject matter in the title.
-        subject_a = tokens_a - _ACT_TYPE_TOKENS
-        subject_b = tokens_b - _ACT_TYPE_TOKENS
-        return bool(
-            (issuer_a and issuer_a == issuer_b)
-            or (date_a and date_a == date_b)
-            or (subject_a & subject_b)
-        )
-    if tokens_a and tokens_b:
-        shared = len(tokens_a & tokens_b)
-        union = len(tokens_a | tokens_b)
-        if shared >= 2 and shared / union >= 0.75:
-            return True
-    return False
+    return True
 
 
 def _exact_copy_quality(row, *, source_counts, query="", passages=None):
     title = str(row.get("title") or row.get("filename") or "")
     period_conc = _period_concordance(query, row, passages=passages) if query else 0
+    date_conc = _full_date_concordance(query, row, passages=passages) if query else 0
     issuer_conc = _issuer_concordance(query, row, passages=passages) if query else 0
     return (
         period_conc,
+        date_conc,
         issuer_conc,
         row.get("method") == "native" and not row.get("needs_review"),
         row.get("method") == "native",
@@ -1770,12 +1798,12 @@ def _exact_copy_quality(row, *, source_counts, query="", passages=None):
 
 
 def _collapse_exact_duplicate_copies(rows, *, passages=None, query=""):
-    """Collapse only character-identical passages across provably equivalent copies.
+    """Collapse only proven same-document copies; order distinct-file duplicates safely.
 
-    Any textual difference (e.g. 'días hábiles' vs. 'días calendario') OR any
-    document/period/scope mismatch keeps both passages separate. Explicitly
-    requested copies are never collapsed. Duplicate provenances are preserved
-    in ``duplicate_exact_sources`` for audit.
+    A page from a distinct file (different ``document_id`` and ``sha256``) is
+    never discarded solely because it shares text, title, or an act number.
+    Character-identical passages across distinct files keep all citations and
+    are ordered in place so the best-matching/canonical source appears first.
     """
     source_counts = Counter(row.get("source_id") for row in rows)
     result = []
@@ -1814,42 +1842,67 @@ def _collapse_exact_duplicate_copies(rows, *, passages=None, query=""):
         else:
             canonical_for[row.get("source_id")] = existing.get("source_id")
             existing.setdefault("duplicate_exact_sources", []).append(_copy_provenance(row))
-    if not canonical_for or passages is None:
-        return result
-    # Unify remaining passages of a collapsed duplicate into the surviving canonical
-    # copy whenever an exact character-identical counterpart exists in that copy.
-    target_by_quote = {}
-    for target_sid in set(canonical_for.values()):
-        index_map = {}
-        for candidate in passages.by_source.get(target_sid, ()):
-            ckey = _exact_copy_key(candidate)
-            if ckey is not None and ckey not in index_map:
-                index_map[ckey] = candidate
-        target_by_quote[target_sid] = index_map
-    used_chunk_ids = {row["chunk_id"] for row in result}
-    unified = []
-    for row in result:
-        target_sid = canonical_for.get(row.get("source_id"))
-        if target_sid and not _is_explicitly_requested_copy(row):
-            ckey = _exact_copy_key(row)
-            match = target_by_quote.get(target_sid, {}).get(ckey) if ckey else None
-            if (
-                match is not None
-                and match["chunk_id"] not in used_chunk_ids
-                and _same_document_copy_compatible(row, match, passages=passages)
-            ):
-                used_chunk_ids.discard(row["chunk_id"])
-                used_chunk_ids.add(match["chunk_id"])
-                copies = list(row.get("duplicate_exact_sources") or [])
-                copies.append(_copy_provenance(row))
-                swapped = {
-                    **match,
-                    "retrieval_channel": row.get("retrieval_channel"),
-                    "duplicate_exact_sources": copies,
-                }
-                unified.append(swapped)
-                continue
-        unified.append(row)
+    if canonical_for and passages is not None:
+        # Unify remaining passages of a collapsed proven copy into the surviving
+        # canonical copy whenever an exact character-identical counterpart exists.
+        target_by_quote = {}
+        for target_sid in set(canonical_for.values()):
+            index_map = {}
+            for candidate in passages.by_source.get(target_sid, ()):
+                ckey = _exact_copy_key(candidate)
+                if ckey is not None and ckey not in index_map:
+                    index_map[ckey] = candidate
+            target_by_quote[target_sid] = index_map
+        used_chunk_ids = {row["chunk_id"] for row in result}
+        unified = []
+        for row in result:
+            target_sid = canonical_for.get(row.get("source_id"))
+            if target_sid and not _is_explicitly_requested_copy(row):
+                ckey = _exact_copy_key(row)
+                match = target_by_quote.get(target_sid, {}).get(ckey) if ckey else None
+                if (
+                    match is not None
+                    and match["chunk_id"] not in used_chunk_ids
+                    and _same_document_copy_compatible(row, match, passages=passages)
+                ):
+                    used_chunk_ids.discard(row["chunk_id"])
+                    used_chunk_ids.add(match["chunk_id"])
+                    copies = list(row.get("duplicate_exact_sources") or [])
+                    copies.append(_copy_provenance(row))
+                    swapped = {
+                        **match,
+                        "retrieval_channel": row.get("retrieval_channel"),
+                        "duplicate_exact_sources": copies,
+                    }
+                    unified.append(swapped)
+                    continue
+            unified.append(row)
+    else:
+        unified = result
+    # Order character-identical passages across distinct files by concordance and
+    # copy quality in place without dropping any distinct file's citation.
+    by_quote_positions: dict[str, list[int]] = defaultdict(list)
+    for idx, row in enumerate(unified):
+        ckey = _exact_copy_key(row)
+        if ckey is not None:
+            by_quote_positions[ckey].append(idx)
+    for positions in by_quote_positions.values():
+        if len(positions) < 2:
+            continue
+        group = [unified[pos] for pos in positions]
+        ordered = sorted(
+            group,
+            key=lambda item: (
+                item.get("retrieval_channel") in {"requested_passage", "document_identity"},
+                int(item.get("document_identity_rank") or 0),
+                *_exact_copy_quality(
+                    item, source_counts=source_counts, query=query, passages=passages
+                ),
+            ),
+            reverse=True,
+        )
+        for pos, item in zip(positions, ordered):
+            unified[pos] = item
     return unified
 
 
@@ -2111,9 +2164,7 @@ _EXPLICIT_DATE_CI = re.compile(
     re.IGNORECASE,
 )
 _WORD_RE = re.compile(r"\w+")
-_PERIOD_RE = re.compile(r"(?<!\d)(?:19|20|21)\d{2}\s*[-/]\s*[1-4](?![\d/-])")
 _YEAR_RE = re.compile(r"(?<!\d)(?:19|20|21)\d{2}(?!\d)")
-_WHITESPACE_RE = re.compile(r"\s+")
 _NAMED_MAIL_RE = re.compile(r"\b(?:correo|gmail|fwd|remision|notificacion)\b")
 
 
@@ -2232,8 +2283,7 @@ def _calendar_scope_query(request):
         shared = "\n".join(_scope_quotes(original))
     except (KeyError, TypeError, AttributeError):
         return query
-    periods = {re.sub(r"\s+", "", value).replace("/", "-") for value in re.findall(
-        r"(?<!\d)(?:19|20|21)\d{2}\s*[-/]\s*[1-4](?![\d/-])", shared)}
+    periods = _extract_normalized_periods(shared)
     return query + " " + next(iter(periods)) if len(periods) == 1 else query
 
 
@@ -2273,12 +2323,52 @@ def _is_standing_general_norm(row):
 
 @lru_cache(maxsize=256)
 def _query_period_scope(query: str):
-    requested = frozenset(
-        _WHITESPACE_RE.sub("", value).replace("/", "-") for value in _PERIOD_RE.findall(query)
-    )
+    requested = _extract_normalized_periods(query)
     requested_years = frozenset(_YEAR_RE.findall(query))
     requested_period_years = tuple(sorted({int(value[:4]) for value in requested}))
     return requested, requested_years, requested_period_years
+
+
+@lru_cache(maxsize=256)
+def _query_date_scope(query: str):
+    if not query:
+        return frozenset(), frozenset(), frozenset()
+    full_dates = _extract_full_dates(query)
+    if full_dates:
+        return full_dates, frozenset(), frozenset()
+    plain = _plain_lexical_text(str(query).replace("+", " ").replace("_", " "))
+    day_months = frozenset(
+        (_SPANISH_MONTH_NUM[month_name], int(day_s))
+        for day_s, month_name in _DAY_MONTH_ES_RE.findall(plain)
+        if 1 <= int(day_s) <= 31
+    )
+    if day_months:
+        return frozenset(), day_months, frozenset()
+    explicit_days = frozenset(
+        int(day_s) for day_s in _EXPLICIT_DAY_RE.findall(plain) if 1 <= int(day_s) <= 31
+    )
+    return frozenset(), frozenset(), explicit_days
+
+
+def _full_date_concordance(query: str, row, *, passages=None) -> int:
+    """Literal full-date or day hint from title/cover/document_date_text; never drops undated."""
+    q_full, q_dm, q_days = _query_date_scope(query)
+    if not (q_full or q_dm or q_days):
+        return 0
+    observed = (
+        passages.source_dates(row["source_id"])
+        if passages is not None and row.get("source_id") is not None
+        else _row_explicit_dates(row)
+    )
+    if not observed:
+        return 0
+    if q_full:
+        return 2 if q_full.intersection(observed) else -1
+    if q_dm:
+        obs_dm = {(month, day) for _, month, day in observed}
+        return 2 if q_dm.intersection(obs_dm) else -1
+    obs_days = {day for _, _, day in observed}
+    return 2 if q_days.intersection(obs_days) else -1
 
 
 def _period_concordance(query, row, *, passages=None):
@@ -2325,6 +2415,16 @@ def _period_concordance(query, row, *, passages=None):
     return 0
 
 
+_ISSUER_GENERIC_WORDS = frozenset({
+    "comision", "comite", "consejo", "departamento", "direccion", "facultad",
+    "escuela", "instituto", "oficina", "unidad", "dependencia", "secretaria",
+    "vicerrectoria", "rectoria", "decanatura", "grupo", "area", "division",
+    "coordinacion", "centro", "programa", "sede", "universidad", "nacional",
+    "institucional", "general", "academico", "academica", "superior",
+    "universitario", "universitaria", "registro", "admision", "admisiones",
+})
+
+
 @lru_cache(maxsize=256)
 def _query_known_issuers(query: str) -> tuple[str, frozenset[str]]:
     plain = _normalize_issuer(query)
@@ -2343,9 +2443,33 @@ def _query_requested_issuers(query: str, *, passages=None) -> frozenset[str]:
             item for item in known if not any(other != item and item in other for other in known)
         )
     found = set(known)
+    catalog_matched = False
     for issuer in catalog_issuers:
         if re.search(rf"\b{re.escape(issuer)}\b", plain):
             found.add(issuer)
+            catalog_matched = True
+    if not catalog_matched:
+        # Allow unambiguous short references to a labeled issuer (e.g. "Historia"
+        # for "Comisión de Historia") using tokens unique among catalog issuers.
+        plain_words = set(re.findall(r"[a-z]+", plain))
+        distinctive_by_issuer: dict[str, set[str]] = {}
+        word_counts: Counter[str] = Counter()
+        for issuer in catalog_issuers:
+            tokens = {
+                word
+                for word in re.findall(r"[a-z]+", issuer)
+                if len(word) >= 4
+                and word not in _STOPWORDS
+                and word not in _ISSUER_GENERIC_WORDS
+            }
+            if tokens:
+                distinctive_by_issuer[issuer] = tokens
+                for word in tokens:
+                    word_counts[word] += 1
+        for issuer, tokens in distinctive_by_issuer.items():
+            unique_tokens = {word for word in tokens if word_counts[word] == 1}
+            if unique_tokens and tokens <= plain_words:
+                found.add(issuer)
     if len(found) > 1:
         found = {
             item for item in found if not any(other != item and item in other for other in found)
@@ -2802,8 +2926,9 @@ def _baseline_document_content(request, eligible, *, index=None, passages=None,
     ranked = _rank_context(matches, topic, index, prepared)
     period_query = _calendar_scope_query(request)
     has_period = bool(_query_period_scope(period_query)[0])
+    has_date = any(_query_date_scope(period_query))
     has_issuer = bool(_query_requested_issuers(period_query, passages=passages))
-    if ranked and (has_period or has_issuer):
+    if ranked and (has_period or has_date or has_issuer):
         ranked.sort(
             key=lambda row: (
                 (
@@ -2811,6 +2936,13 @@ def _baseline_document_content(request, eligible, *, index=None, passages=None,
                         period_query, passages.by_id[row["chunk_id"]], passages=passages
                     )
                     if has_issuer
+                    else 0
+                ),
+                (
+                    -_full_date_concordance(
+                        period_query, passages.by_id[row["chunk_id"]], passages=passages
+                    )
+                    if has_date
                     else 0
                 ),
                 -row["score"],
@@ -2891,8 +3023,9 @@ def _document_content(request, eligible, *, index=None, passages=None, passage_r
     ranked = _rank_context(matches, topic, index, prepared)
     period_query = _calendar_scope_query(request)
     has_period = bool(_query_period_scope(period_query)[0])
+    has_date = any(_query_date_scope(period_query))
     has_issuer = bool(_query_requested_issuers(period_query, passages=passages))
-    if ranked and (has_period or has_issuer):
+    if ranked and (has_period or has_date or has_issuer):
         ranked.sort(
             key=lambda row: (
                 (
@@ -2900,6 +3033,13 @@ def _document_content(request, eligible, *, index=None, passages=None, passage_r
                         period_query, passages.by_id[row["chunk_id"]], passages=passages
                     )
                     if has_issuer
+                    else 0
+                ),
+                (
+                    -_full_date_concordance(
+                        period_query, passages.by_id[row["chunk_id"]], passages=passages
+                    )
+                    if has_date
                     else 0
                 ),
                 -row["score"],

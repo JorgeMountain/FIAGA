@@ -8,6 +8,12 @@ from copy import deepcopy
 
 from .models import DomainError
 from .performance_metrics import operation
+from .periods import (
+    PERIOD_RE,
+    PERIOD_SEP_CLASS,
+    extract_periods_list,
+    normalize_period_token,
+)
 from .request_intent import classify_request_intent
 from .source_documents import numbered_document_references
 from .source_retrieval import source_in_scope
@@ -165,12 +171,12 @@ _SUBJECT_FRAMED_VERBS = (
     r"prohíbe|prohibía|impide|impedía|exige|exigía|requiere|requería|obliga|obligaba|"
     r"regula|regulaba|aplica|aplicaba|incluye|incluía|excluye|excluía"
 )
-_PERIOD_TOKEN = re.compile(r"\b(?:19|20)\d{2}\s*[-/]\s*[1-4]\b")
+_PERIOD_TOKEN = PERIOD_RE
 _PERIOD_MODIFIER = (
     r"(?:\s+(?:(?:de|del|para|en)\s+)?"
     r"(?:(?:el|la)\s+)?(?:(?:per[ií]odo|semestre|convocatoria|proceso(?:\s+de\s+admisión)?)"
     r"(?:\s+académic[oa])?\s+)?"
-    r"(?:19|20)\d{2}\s*[-/]\s*[1-4])?"
+    rf"(?:19|20|21)\d{{2}}\s*{PERIOD_SEP_CLASS}\s*[1-4])?"
 )
 _GENERIC_DOC = (
     r"(?:la\s+(?:guía(?:\s+técnica)?|normativa|tabla|directriz)"
@@ -185,7 +191,8 @@ _PERIOD_CLAUSE = re.compile(
     r"\b(?:en|para|de|del)\s+"
     r"(?:(?:el|la)\s+)?(?:(?:periodo|semestre|convocatoria|proceso(?:\s+de\s+admisión)?)"
     r"(?:\s+académic[oa])?\s+)?"
-    r"((?:19|20)\d{2}\s*[-/]\s*[1-4])\b,?"
+    rf"((?:19|20|21)\d{{2}}\s*{PERIOD_SEP_CLASS}\s*[1-4])"
+    r"(?![\d/\-\u2010-\u2015\u2212]),?"
 )
 _POPULATION_LEVEL_QUALIFIERS = {
     "pregrado": "pregrado",
@@ -247,11 +254,11 @@ _EXCLUSIVE_SCOPE_MARKER = re.compile(
 
 
 def _normalize_period(value):
-    return re.sub(r"\s+", "", str(value)).replace("/", "-")
+    return normalize_period_token(value)
 
 
 def _extract_periods(text):
-    return [_normalize_period(value) for value in _PERIOD_TOKEN.findall(str(text or ""))]
+    return extract_periods_list(text)
 
 
 def _extract_scope_set(text, mapping):
@@ -627,6 +634,7 @@ def _claim_words(claim, source_titles, *, narrowed_periods=()):
             return ""
 
         text = _PERIOD_CLAUSE.sub(_extract_period, text)
+    text = PERIOD_RE.sub(lambda match: f"{match[1]}-{match[2]}", text)
     # Equivalencia acotada a una previsión (se efectuaría el 26). Fechas
     # anteriores, cancelaciones, cambios de sede o de sujeto conservan su léxico.
     text = re.sub(r"\ben(?=\s+(?:(?:el|los)\s+)?días?\s+\d)", "", text)
