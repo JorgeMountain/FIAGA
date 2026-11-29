@@ -182,10 +182,14 @@ _GENERIC_DOC = (
     r"(?:la\s+(?:guía(?:\s+técnica)?|normativa|tabla|directriz)"
     r"|el\s+(?:calendario|manual|instructivo|reglamento|cronograma|documento|procedimiento))"
 )
+_DOCUMENT_SUBJECT = _GENERIC_DOC + r"(?:\s+de\s+admisión)?" + _PERIOD_MODIFIER
 _GENERIC_FRAME = re.compile(
-    r"^(?:según\s+" + _GENERIC_DOC + r"(?:\s+de\s+admisión)?" + _PERIOD_MODIFIER + r",\s*"
-    r"|" + _GENERIC_DOC + r"(?:\s+de\s+admisión)?" + _PERIOD_MODIFIER
+    r"^(?:según\s+" + _DOCUMENT_SUBJECT + r",\s*|" + _DOCUMENT_SUBJECT
     + r"\s+(?:" + _ATTRIBUTION_VERBS + r")\s+(?:que\s+)?)"
+)
+_REPORTED_IN_PAST = re.compile(
+    r"^(" + _DOCUMENT_SUBJECT + r")\s+(?:consignó|indicó|señaló|estableció|fijó|dispuso|"
+    r"previó|contempló|definió|determinó|precisó|especificó|mencionó)(?=\s)"
 )
 _PERIOD_CLAUSE = re.compile(
     r"\b(?:en|para|de|del)\s+"
@@ -272,6 +276,10 @@ _SPANISH_MONTHS = frozenset({
     "enero", "febrero", "marzo", "abril", "mayo", "junio",
     "julio", "agosto", "septiembre", "setiembre", "octubre", "noviembre", "diciembre",
 })
+_DATE_THEN_EVENT = re.compile(
+    r"(\d{1,2}(?: (?:y|al) \d{1,2})? de (?:" + "|".join(sorted(_SPANISH_MONTHS)) +
+    r") de \d{4}) para ([^\d]+)"
+)
 _WRITTEN_NUMBERS = {
     "cero": "0", "dos": "2", "tres": "3", "cuatro": "4", "cinco": "5",
     "seis": "6", "siete": "7", "ocho": "8", "nueve": "9", "diez": "10",
@@ -668,6 +676,21 @@ def _claim_values(finding):
     return values
 
 
+def _reported_fact_words(claim, titles, *, narrowed_periods=()):
+    # Only a recognized document can introduce this reporting verb. Keep the event verb.
+    normalized, substitutions = _REPORTED_IN_PAST.subn(
+        r"\1 indica", _normalize_claim_text(claim), count=1
+    )
+    tokens, periods = _claim_words(normalized, titles, narrowed_periods=narrowed_periods)
+    words = " ".join(tokens)
+    # A single date may precede its event ("15 de mayo de 2025 para la visita").
+    # Keep word order within the date and the event, including all modifiers.
+    date_first = _DATE_THEN_EVENT.fullmatch(words)
+    if date_first:
+        words = f"{date_first[2]} {date_first[1]}"
+    return (words, periods), bool(substitutions)
+
+
 def _light_stem(word):
     if len(word) >= 6:
         return word[:6]
@@ -800,6 +823,15 @@ def _invariant_mismatches(
             overlap = len(p_topic & a_topic)
             if overlap / len(p_topic) < 0.6 or overlap / len(a_topic) < 0.5:
                 mismatches.append("topic_mismatch")
+    if mismatches == ["topic_mismatch"]:
+        primary_words, primary_reported = _reported_fact_words(
+            primary_claim, primary_titles, narrowed_periods=primary_narrowed_periods
+        )
+        alternate_words, alternate_reported = _reported_fact_words(
+            alternate_claim, alternate_titles
+        )
+        if (primary_reported or alternate_reported) and primary_words == alternate_words:
+            return []
     return mismatches
 
 

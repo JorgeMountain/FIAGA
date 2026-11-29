@@ -702,6 +702,60 @@ def test_structured_independent_verification_works_across_domains(
     assert result["secondary_source_checks"][0]["blocks_approval"] is False
 
 
+_EXAM_SCHEDULE_CLAIM = (
+    "El calendario de admisión para el semestre 2027-1 consignó el examen de admisión "
+    "para el 26 y el 27 de octubre de 2026."
+)
+
+
+@pytest.mark.parametrize(("primary_claim", "alternate_claim", "supported"), [
+    (_EXAM_SCHEDULE_CLAIM, "El examen de admisión para el semestre 2027-1 se efectuará "
+     "el 26 y el 27 de octubre de 2026.", True),
+    (_EXAM_SCHEDULE_CLAIM, "El calendario de la convocatoria 2027-1 señalaba el 26 y el 27 "
+     "de octubre de 2026 para el examen de admisión.", True),
+    (_EXAM_SCHEDULE_CLAIM, "La inscripción al examen de admisión para el semestre 2027-1 "
+     "se efectuará el 26 y el 27 de octubre de 2026.", False),
+    (_EXAM_SCHEDULE_CLAIM, "La publicación de resultados del examen de admisión para el "
+     "semestre 2027-1 se efectuará el 26 y el 27 de octubre de 2026.", False),
+    (_EXAM_SCHEDULE_CLAIM, "El examen de admisión para el semestre 2027-2 se efectuará "
+     "el 26 y el 27 de octubre de 2026.", False),
+    (_EXAM_SCHEDULE_CLAIM, "El examen de admisión para el semestre 2027-1 se efectuará "
+     "el 25 y el 27 de octubre de 2026.", False),
+    (
+        "El cronograma indicó la visita técnica para el 15 de mayo de 2025.",
+        "La visita técnica se realizará el 15 de mayo de 2025.", True,
+    ),
+    (
+        "El cronograma indicó la visita técnica para el 15 de mayo de 2025.",
+        "La visita técnica se realizó el 15 de mayo de 2025.", False,
+    ),
+])
+def test_reported_event_requires_independent_evidence_for_the_same_fact(
+    primary_claim, alternate_claim, supported
+):
+    req, (ocr, native) = example()
+    req["description"] = req["request_requirements"][0]["text"] = "¿Qué se programó y cuándo?"
+    ocr["quote"] = primary_claim
+    native["quote"] = alternate_claim
+    primary = assessed(req, [ocr, native], primary_claim)
+    alternate = _confirmed(assessed(req, [native], alternate_claim))
+
+    def read(current, rows):
+        return alternate if "_claims_to_verify" in current else primary
+
+    result = assess_with_independent_support(req, [ocr, native], read)
+    if supported:
+        assert result["independent_read_status"] == "supported"
+        assert result["sufficiency"]["coverage"][0]["citations"] == [
+            {"chunk_id": native["chunk_id"], "quote": native["quote"]}
+        ]
+        assert not result["missing"]
+        assert result["secondary_source_checks"][0]["blocks_approval"] is False
+    else:
+        assert result["independent_read_status"] == "insufficient"
+        assert result["missing"] == primary["missing"]
+
+
 @pytest.mark.parametrize(
     ("primary_claim", "alternate_claim", "expected_invariant"),
     [

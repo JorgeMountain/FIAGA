@@ -350,32 +350,35 @@ def test_legacy_saved_read_requires_new_context_and_coverage_policy(source_app, 
     assert second["status"] == "ready" and assessor.calls == {"P1": 2, "P2": 2}
 
 
-def test_saved_single_read_stays_visible_without_reusing_it_for_new_work(source_app, pdf_bytes):
+@pytest.mark.parametrize("previous_version", [10, 12, 14])
+def test_saved_reader_results_stay_visible_without_reusing_them_for_new_work(
+    source_app, pdf_bytes, monkeypatch, previous_version,
+):
     app, client, assessor, _ = source_app
     case = make_case(client, pdf_bytes)
     upload_source(client)
-    start_search(client, case)
-    first = wait_search(app, client, case["id"])
-    original = app.state.library.latest_run(case["id"])
-    original["reader_policy"].pop("independent_ocr_read")
-    original["reader_policy"]["reader_version"] = 10
-    app.state.library.save_run(original)
-    saved = app.state.sources.get(case["id"])
+    assessor.reader_cache_key = "same-reader"
+    with monkeypatch.context() as previous:
+        previous.setattr(source_service, "SOURCE_READER_POLICY_VERSION", previous_version)
+        start_search(client, case)
+        first = wait_search(app, client, case["id"])
+    if previous_version == 10:
+        # This field was introduced after v10.
+        original = app.state.library.latest_run(case["id"])
+        original["reader_policy"].pop("independent_ocr_read")
+        app.state.library.save_run(original)
+    saved = client.get(f"/api/cases/{case['id']}/sources").json()
     assert not saved["stale"] and saved["results"] == first["results"]
-    assert saved["id"] == first["id"] and saved["reader_policy"]["reader_version"] == 10
+    assert saved["id"] == first["id"]
+    assert saved["reader_policy"]["reader_version"] == previous_version
     assert assessor.calls == {"P1": 1, "P2": 1}
-    # A v12 independent-read run also remains visible when viewing saved results,
-    # without being reused as a checkpoint for a renewed search.
-    v12 = app.state.library.latest_run(case["id"])
-    v12["reader_policy"]["independent_ocr_read"] = True
-    v12["reader_policy"]["reader_version"] = 12
-    app.state.library.save_run(v12)
-    saved_v12 = app.state.sources.get(case["id"])
-    assert not saved_v12["stale"] and saved_v12["reader_policy"]["reader_version"] == 12
     start_search(client, case)
     renewed = wait_search(app, client, case["id"])
-    assert renewed["id"] != saved["id"] and renewed["reader_policy"]["independent_ocr_read"]
-    assert renewed["reader_policy"]["reader_version"] == 14
+    assert renewed["status"] == "ready" and renewed["id"] != saved["id"]
+    assert renewed["reader_policy"]["reader_version"] == 15
+    assert assessor.calls == {"P1": 2, "P2": 2}
+    assert start_search(client, case)["id"] == renewed["id"]
+    assert assessor.calls == {"P1": 2, "P2": 2}
 
 
 @pytest.mark.parametrize("budget_mb", [0, 1])
