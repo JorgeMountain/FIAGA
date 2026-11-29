@@ -1199,3 +1199,91 @@ def test_independent_read_accepts_matching_normalized_period_and_academic_level(
     assert [(s["source_id"], s["page"], s["method"]) for s in contracted["supports"]] == [
         ("fuente-nativa", 2, "native")
     ]
+
+
+@pytest.mark.parametrize(
+    "primary_claim",
+    [
+        (
+            "Conforme al Calendario académico 2026-2 y 2027-1, para el período 2027-1 "
+            "el examen de admisión se realizará el 26 de octubre de 2026."
+        ),
+        (
+            "Para el período 2027-1, el examen de admisión se realizará el 26 de octubre de 2026."
+        ),
+        (
+            "Conforme al Calendario académico 2026-2 y 2027-1, el examen de admisión "
+            "se realizará el 26 de octubre de 2026."
+        ),
+    ],
+)
+def test_independent_read_accepts_two_semester_ocr_calendar_title_for_matching_period(
+    primary_claim,
+):
+    req, (ocr, native) = example()
+    req["description"] = req["request_requirements"][0]["text"] = (
+        "¿Cuál es la fecha del examen de admisión para el período 2027-1?"
+    )
+    ocr.update(
+        source_id="cal-ocr-dual",
+        document_id="cal-ocr-dual",
+        chunk_id="cal-ocr-dual:4:1:6",
+        page=4,
+        title="Calendario académico 2026-2 y 2027-1",
+        filename="calendario_academico_2026_2_y_2027_1.pdf",
+        quote="Convocatoria 2027-1: el examen de admisión se realizará el 26 de octubre de 2026.",
+    )
+    native_2027 = {
+        **native,
+        "source_id": "guia-nativa-2027",
+        "document_id": "guia-nativa-2027",
+        "chunk_id": "guia-nativa-2027:2:1:6",
+        "page": 2,
+        "title": "Guía oficial de admisión 2027-1",
+        "filename": "guia_oficial_2027_1.pdf",
+        "quote": (
+            "Para el período 2027-1, el examen de admisión se efectuará el 26 de octubre de 2026."
+        ),
+    }
+    primary = assessed(req, [ocr, native_2027], primary_claim, selected=[ocr])
+    seen = []
+
+    def literal_reader(current, rows):
+        if "_claims_to_verify" not in current:
+            return primary
+        hyp = current["_claims_to_verify"][0]["claims"][0]["claim"]
+        seen.append(hyp)
+        return _confirmed(assessed(current, rows, hyp, selected=[rows[0]]))
+
+    verified = assess_with_independent_support(req, [ocr, native_2027], literal_reader)
+    contracted = apply_evidence_contract(req, verified)
+    assert len(seen) == 1
+    assert "2027-1" in seen[0]
+    assert "2026-2" not in seen[0]
+    assert verified["independent_read_status"] == "supported"
+    assert contracted["status"] == "references_found"
+    assert [m for m in contracted["missing"] if m.get("blocks_approval")] == []
+    assert [(s["source_id"], s["page"], s["method"]) for s in contracted["supports"]] == [
+        ("guia-nativa-2027", 2, "native")
+    ]
+
+    # Negative control: a native source attributing the same date only to 2026-2 stays pending.
+    native_2026_2 = {
+        **native,
+        "source_id": "guia-nativa-2026-2",
+        "document_id": "guia-nativa-2026-2",
+        "chunk_id": "guia-nativa-2026-2:2:1:6",
+        "page": 2,
+        "title": "Calendario oficial 2026-2",
+        "filename": "calendario_oficial_2026_2.pdf",
+        "quote": (
+            "Para el período 2026-2, el examen de admisión se efectuará el 26 de octubre de 2026."
+        ),
+    }
+    rejected = assess_with_independent_support(req, [ocr, native_2026_2], literal_reader)
+    rejected_contract = apply_evidence_contract(req, rejected)
+    assert rejected["independent_read_status"] == "insufficient"
+    assert rejected["independent_read_detail"]["failed_invariants"] == ["periods"]
+    assert rejected_contract["status"] == "needs_evidence"
+    assert [m["reason_code"] for m in rejected_contract["missing"]] == ["transcription"]
+    assert [s["source_id"] for s in rejected_contract["supports"]] == ["cal-ocr-dual"]

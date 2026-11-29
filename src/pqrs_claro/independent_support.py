@@ -379,7 +379,7 @@ def _strip_attribution_prefixes(text, source_titles):
     prefixes = []
     for _ in range(2):
         attributed = re.match(
-            r"^(?:según|conforme a|de acuerdo con)\s+(?:la |el )?([^,]+),\s*", text
+            r"^(?:según|conforme al?|de acuerdo con)\s+(?:la |el )?([^,]+),\s*", text
         )
         if attributed and attributed[1] in source_titles:
             prefixes.append(attributed[0])
@@ -435,7 +435,9 @@ def _capitalize_first(text):
     return text[0].upper() + text[1:] if text else text
 
 
-def _restore_stripped_scope(original, stripped_prefix, rewritten, primary_titles):
+def _restore_stripped_scope(
+    original, stripped_prefix, rewritten, primary_titles, *, narrowed_periods=()
+):
     """Re-attach period, admission, or level/modality scope from the stripped title."""
     prefix_lower = stripped_prefix.casefold()
     if "de admisión" in prefix_lower or "de admision" in prefix_lower:
@@ -447,7 +449,13 @@ def _restore_stripped_scope(original, stripped_prefix, rewritten, primary_titles
         )
     orig_periods = list(dict.fromkeys(_extract_periods(stripped_prefix)))
     present_periods = set(_extract_periods(rewritten))
-    missing_periods = [p for p in orig_periods if p not in present_periods]
+    if present_periods and present_periods <= set(orig_periods):
+        missing_periods = []
+    elif not present_periods and len(orig_periods) > 1 and narrowed_periods:
+        narrowed = [p for p in orig_periods if p in set(narrowed_periods)]
+        missing_periods = narrowed or orig_periods
+    else:
+        missing_periods = [p for p in orig_periods if p not in present_periods]
     if len(missing_periods) > 2:
         return original
     orig_scopes = []
@@ -485,7 +493,7 @@ def _restore_stripped_scope(original, stripped_prefix, rewritten, primary_titles
     else:
         rewritten = _capitalize_first(rewritten)
     # Self-check: never return a rewrite that alters any factual invariant.
-    orig_inv = _claim_invariants(original, primary_titles)
+    orig_inv = _claim_invariants(original, primary_titles, narrowed_periods=narrowed_periods)
     new_inv = _claim_invariants(rewritten, set())
     p_periods, a_periods = orig_inv["periods"], new_inv["periods"]
     if len(set(p_periods)) > 1 or len(set(a_periods)) > 1:
@@ -501,7 +509,7 @@ def _restore_stripped_scope(original, stripped_prefix, rewritten, primary_titles
     return rewritten
 
 
-def _hypothesis_claim_for_verification(claim, primary_titles):
+def _hypothesis_claim_for_verification(claim, primary_titles, *, narrowed_periods=()):
     """Remove only the primary OCR source's own title framing from a hypothesis.
 
     Only called after _native_candidates confirmed the user did not request a
@@ -520,7 +528,13 @@ def _hypothesis_claim_for_verification(claim, primary_titles):
     )
     if coord and _normalize_claim_text(coord[1]) in primary_titles:
         rewritten = _capitalize_first(f"{coord[2]} {raw[coord.start(3) :]}")
-        return _restore_stripped_scope(claim, raw[: coord.start(2)], rewritten, primary_titles)
+        return _restore_stripped_scope(
+            claim,
+            raw[: coord.start(2)],
+            rewritten,
+            primary_titles,
+            narrowed_periods=narrowed_periods,
+        )
     appos = re.match(
         rf"^(?:la |el )?(.+?),\s*que\s+(?:{_COORDINATED_FRAME_VERBS})\s+"
         rf"({_GENERIC_DOC}(?:\s+de\s+admisi[oó]n)?{_PERIOD_MODIFIER}),\s+"
@@ -530,15 +544,25 @@ def _hypothesis_claim_for_verification(claim, primary_titles):
     )
     if appos and _normalize_claim_text(appos[1]) in primary_titles:
         rewritten = _capitalize_first(f"{appos[2]} {raw[appos.start(3) :]}")
-        return _restore_stripped_scope(claim, raw[: appos.start(2)], rewritten, primary_titles)
+        return _restore_stripped_scope(
+            claim,
+            raw[: appos.start(2)],
+            rewritten,
+            primary_titles,
+            narrowed_periods=narrowed_periods,
+        )
     attributed = re.match(
-        r"^(?:seg[uú]n|conforme a|de acuerdo con)\s+(?:la |el )?([^,]+),\s*",
+        r"^(?:seg[uú]n|conforme al?|de acuerdo con)\s+(?:la |el )?([^,]+),\s*",
         raw,
         re.IGNORECASE,
     )
     if attributed and _normalize_claim_text(attributed[1]) in primary_titles:
         return _restore_stripped_scope(
-            claim, attributed[0], raw[attributed.end() :], primary_titles
+            claim,
+            attributed[0],
+            raw[attributed.end() :],
+            primary_titles,
+            narrowed_periods=narrowed_periods,
         )
     verb_que = re.match(
         rf"^(?:la |el )?(.+?)\s+(?:{_ATTRIBUTION_VERBS})\s+que\s+",
@@ -547,7 +571,11 @@ def _hypothesis_claim_for_verification(claim, primary_titles):
     )
     if verb_que and _normalize_claim_text(verb_que[1]) in primary_titles:
         return _restore_stripped_scope(
-            claim, verb_que[0], raw[verb_que.end() :], primary_titles
+            claim,
+            verb_que[0],
+            raw[verb_que.end() :],
+            primary_titles,
+            narrowed_periods=narrowed_periods,
         )
     verb_direct = re.match(
         rf"^(?:la |el )?(.+?)\s+((?:{_ATTRIBUTION_VERBS}|{_SUBJECT_FRAMED_VERBS})\b)",
@@ -560,11 +588,12 @@ def _hypothesis_claim_for_verification(claim, primary_titles):
             raw[: verb_direct.start(2)],
             f"La normativa {raw[verb_direct.start(2) :]}",
             primary_titles,
+            narrowed_periods=narrowed_periods,
         )
     return claim
 
 
-def _claim_words(claim, source_titles):
+def _claim_words(claim, source_titles, *, narrowed_periods=()):
     """Only normalize simple attribution and scheduling paraphrases.
 
     Keep the event, actor, periods, conditions, negation, time values and their
@@ -580,8 +609,15 @@ def _claim_words(claim, source_titles):
         )
     prefix_periods = _extract_periods(prefixes)
     body_periods = _extract_periods(text)
-    extracted_periods = list(prefix_periods)
-    if len(set(prefix_periods) | set(body_periods)) == 1:
+    if body_periods and set(body_periods) <= set(prefix_periods):
+        effective_prefix_periods = []
+    elif not body_periods and len(set(prefix_periods)) > 1 and narrowed_periods:
+        narrowed = [p for p in prefix_periods if p in set(narrowed_periods)]
+        effective_prefix_periods = narrowed or prefix_periods
+    else:
+        effective_prefix_periods = prefix_periods
+    extracted_periods = list(effective_prefix_periods)
+    if len(set(effective_prefix_periods) | set(body_periods)) == 1:
         def _extract_period(match):
             before = text[: match.start()].rstrip().rsplit(None, 1)
             prev_word = before[-1].strip(",.;:") if before else ""
@@ -616,7 +652,10 @@ def _claim_values(finding):
         assertions = []
         for index in check["coverage_indexes"]:
             row = sufficiency["coverage"][index]
-            assertions.append((row["use"], _claim_words(row["claim"], titles)))
+            narrowed = _row_narrowed_periods(row, finding)
+            assertions.append(
+                (row["use"], _claim_words(row["claim"], titles, narrowed_periods=narrowed))
+            )
         values[check["requirement_id"]] = sorted(assertions)
     return values
 
@@ -631,7 +670,7 @@ def _light_stem(word):
     return word
 
 
-def _claim_invariants(claim, source_titles):
+def _claim_invariants(claim, source_titles, *, narrowed_periods=()):
     """Extract domain-agnostic factual invariants from a claim."""
     normalized = _normalize_claim_text(claim)
     prefixes, body = _strip_attribution_prefixes(normalized, source_titles)
@@ -641,7 +680,15 @@ def _claim_invariants(claim, source_titles):
             "el examen de admisión",
             body,
         )
-    all_periods = _extract_periods(prefixes) + _extract_periods(body)
+    prefix_periods = _extract_periods(prefixes)
+    body_periods = _extract_periods(body)
+    if body_periods and set(body_periods) <= set(prefix_periods):
+        all_periods = body_periods
+    elif not body_periods and len(set(prefix_periods)) > 1 and narrowed_periods:
+        narrowed = [p for p in prefix_periods if p in set(narrowed_periods)]
+        all_periods = narrowed or prefix_periods
+    else:
+        all_periods = prefix_periods + body_periods
     plain_body = _strip_accents(body)
     body_without_periods = _PERIOD_TOKEN.sub(" ", plain_body)
 
@@ -712,8 +759,17 @@ def _claim_invariants(claim, source_titles):
     }
 
 
-def _invariant_mismatches(primary_claim, alternate_claim, primary_titles, alternate_titles):
-    left = _claim_invariants(primary_claim, primary_titles)
+def _invariant_mismatches(
+    primary_claim,
+    alternate_claim,
+    primary_titles,
+    alternate_titles,
+    *,
+    primary_narrowed_periods=(),
+):
+    left = _claim_invariants(
+        primary_claim, primary_titles, narrowed_periods=primary_narrowed_periods
+    )
     right = _claim_invariants(alternate_claim, alternate_titles)
     mismatches = []
 
@@ -752,16 +808,47 @@ def _cited_support_texts(rows, finding):
     return " ".join(quotes), " ".join(titles)
 
 
+def _row_narrowed_periods(row, finding):
+    quotes, titles = _cited_support_texts([row], finding)
+    title_periods = set(_extract_periods(titles))
+    if len(title_periods) <= 1:
+        return ()
+    quote_periods = _extract_periods(quotes)
+    if quote_periods and set(quote_periods) < title_periods:
+        return tuple(dict.fromkeys(quote_periods))
+    return ()
+
+
 def _native_evidence_scope_mismatches(primary_row, primary, alt_rows, alternate):
     """Ensure cited native evidence does not contradict primary period or population scope."""
     primary_titles = _support_titles(primary)
-    primary_inv = _claim_invariants(primary_row["claim"], primary_titles)
-    _, primary_cited_titles = _cited_support_texts([primary_row], primary)
+    narrowed_periods = _row_narrowed_periods(primary_row, primary)
+    primary_inv = _claim_invariants(
+        primary_row["claim"], primary_titles, narrowed_periods=narrowed_periods
+    )
+    primary_quotes, primary_cited_titles = _cited_support_texts([primary_row], primary)
     alt_quotes, alt_cited_titles = _cited_support_texts(alt_rows, alternate)
     alt_combined = f"{alt_quotes} {alt_cited_titles}"
     mismatches = []
 
-    req_periods = set(primary_inv["periods"]) | set(_extract_periods(primary_cited_titles))
+    claim_periods = set(primary_inv["periods"])
+    title_periods = set(_extract_periods(primary_cited_titles))
+    if claim_periods:
+        req_periods = (
+            claim_periods | title_periods
+            if len(title_periods) == 1 and title_periods.isdisjoint(claim_periods)
+            else claim_periods
+        )
+    else:
+        quote_periods_primary = set(_extract_periods(primary_quotes))
+        if quote_periods_primary:
+            req_periods = (
+                quote_periods_primary | title_periods
+                if len(title_periods) == 1 and title_periods.isdisjoint(quote_periods_primary)
+                else quote_periods_primary
+            )
+        else:
+            req_periods = title_periods
     if req_periods:
         quote_periods = set(_extract_periods(alt_quotes))
         all_alt_periods = set(_extract_periods(alt_combined))
@@ -838,7 +925,11 @@ def _verify_independent_hypotheses(primary, alternate):
                 }
             combined_alt = " ".join(row["claim"] for row in alt_rows)
             mismatches = _invariant_mismatches(
-                primary_row["claim"], combined_alt, primary_titles, alternate_titles
+                primary_row["claim"],
+                combined_alt,
+                primary_titles,
+                alternate_titles,
+                primary_narrowed_periods=_row_narrowed_periods(primary_row, primary),
             )
             for code in _native_evidence_scope_mismatches(
                 primary_row, primary, alt_rows, alternate
@@ -926,7 +1017,11 @@ def assess_with_independent_support(request, candidates, assess, *, check_scope=
             "claims": [
                 {
                     "claim": _hypothesis_claim_for_verification(
-                        sufficiency["coverage"][index]["claim"], primary_titles
+                        sufficiency["coverage"][index]["claim"],
+                        primary_titles,
+                        narrowed_periods=_row_narrowed_periods(
+                            sufficiency["coverage"][index], primary
+                        ),
                     ),
                     "use": sufficiency["coverage"][index]["use"],
                 }

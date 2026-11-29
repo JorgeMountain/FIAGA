@@ -799,3 +799,178 @@ def test_parallel_requests_publish_in_order_and_retry_only_failure(
         assert support["source_id"] == source.json()["id"]
         assert support["quote"].strip() == text
         assert any(item["description"] == missing for item in finding["missing"])
+
+
+def test_sector_label_swap_invalidates_saved_search_while_identical_save_reuses_run(tmp_path):
+    shared_p2 = (
+        "El aspirante deberá presentarse en el campus asignado treinta minutos antes de la hora "
+        "fijada con su documento de identidad original vigente, lápiz de mina negra número dos y "
+        "borrador de nata; no se permitirá el ingreso de teléfonos celulares, relojes inteligentes "
+        "ni calculadoras programables al aula de evaluación."
+    )
+
+    def make_pdf(pages):
+        with pymupdf.open() as document:
+            for page_text in pages:
+                page = document.new_page()
+                page.insert_textbox((40, 40, 550, 760), page_text, fontsize=11)
+            return document.tobytes()
+
+    class Single2027Identifier:
+        def identify(self, pages):
+            return Identification(
+                subject="Reglas de ingreso al aula convocatoria 2027-1",
+                requests=[
+                    Request(
+                        id="P1",
+                        label="1",
+                        title="Reglas de ingreso al aula convocatoria 2027-1",
+                        description=(
+                            "Para la convocatoria 2027-1, ¿qué elementos debe llevar el aspirante "
+                            "al aula de evaluación y qué objetos están prohibidos?"
+                        ),
+                        source_refs=[
+                            SourceRef(
+                                page=1,
+                                line_start=1,
+                                line_end=1,
+                                quote=source_quote(pages, 1, 1, 1),
+                            )
+                        ],
+                    )
+                ],
+            )
+
+    class TopPage2Assessor:
+        def __init__(self):
+            self.calls = 0
+
+        def assess(self, request, candidates):
+            self.calls += 1
+            chosen = next((c for c in candidates if c.get("page") == 2), candidates[0])
+            return dict(
+                request_id=request["id"],
+                status="references_found",
+                summary=f"Cita {chosen['source_id']} p.{chosen['page']}.",
+                supports=[{**chosen, "reason": "Pasaje principal 2027-1.", "role": "rule"}],
+                missing=[],
+                warnings=[],
+            )
+
+    assessor = TopPage2Assessor()
+    settings = Settings(data_dir=tmp_path / "data", api_key="test-not-real", model="test-model")
+    app = create_app(
+        settings,
+        extractor=PDFExtractor(),
+        identifier=Single2027Identifier(),
+        source_assessor=assessor,
+    )
+    with TestClient(app) as client:
+        lib = app.state.library
+        lib.save_collection({"id": "admisiones", "name": "Admisiones"})
+        src_a = lib.add(
+            "calendario_admision.pdf",
+            make_pdf(["Portada edición A del calendario institucional.", shared_p2]),
+            title="Calendario de admisión",
+            category="institutional_norm",
+            origin="Oficial",
+            collection_id="admisiones",
+        )
+        src_b = lib.add(
+            "calendario_admision.pdf",
+            make_pdf(["Portada edición B del calendario institucional.", shared_p2]),
+            title="Calendario de admisión",
+            category="institutional_norm",
+            origin="Oficial",
+            collection_id="admisiones",
+        )
+        assert client.put(
+            f"/api/sources/{src_a['id']}/sector",
+            json={
+                "topics": ["Admisiones"],
+                "issuer": "Admisiones",
+                "period": "2027-1",
+                "expected_revision": 0,
+            },
+        ).status_code == 200
+        assert client.put(
+            f"/api/sources/{src_b['id']}/sector",
+            json={
+                "topics": ["Admisiones"],
+                "issuer": "Admisiones",
+                "period": "2026-1",
+                "expected_revision": 0,
+            },
+        ).status_code == 200
+
+        petition = make_pdf(["Para la convocatoria 2027-1, informe las reglas de ingreso."])
+        created = client.post(
+            "/api/cases",
+            files={"file": ("peticion.pdf", petition, "application/pdf")},
+        ).json()
+        case_id = created["id"]
+        assert client.post(f"/api/cases/{case_id}/analyze").status_code == 202
+        analyzed = wait_case(client, case_id)
+        case = client.post(
+            f"/api/cases/{case_id}/confirm", json={"version": analyzed["version"]}
+        ).json()
+
+        # 1) First search cites A (labeled 2027-1).
+        start_search(client, case)
+        first = wait_search(app, client, case_id)
+        assert first["status"] == "ready"
+        assert first["stale"] is False
+        assert first["results"][0]["supports"][0]["source_id"] == src_a["id"]
+        assert first["results"][0]["supports"][0]["page"] == 2
+        assert assessor.calls == 1
+
+        # 2) Saving an identical label keeps the saved run fresh and reuses it.
+        assert client.put(
+            f"/api/sources/{src_a['id']}/sector",
+            json={
+                "topics": ["Admisiones"],
+                "issuer": "Admisiones",
+                "period": "2027-1",
+                "expected_revision": 1,
+            },
+        ).status_code == 200
+        after_noop = client.get(f"/api/cases/{case_id}/sources").json()
+        assert after_noop["status"] == "ready"
+        assert after_noop["stale"] is False
+        start_search(client, case)
+        reused = wait_search(app, client, case_id)
+        assert reused["id"] == first["id"]
+        assert reused["stale"] is False
+        assert assessor.calls == 1
+
+        # 3) Swapping periods marks the saved run stale and the next search cites B.
+        assert client.put(
+            f"/api/sources/{src_a['id']}/sector",
+            json={
+                "topics": ["Admisiones"],
+                "issuer": "Admisiones",
+                "period": "2026-1",
+                "expected_revision": 1,
+            },
+        ).status_code == 200
+        assert client.put(
+            f"/api/sources/{src_b['id']}/sector",
+            json={
+                "topics": ["Admisiones"],
+                "issuer": "Admisiones",
+                "period": "2027-1",
+                "expected_revision": 1,
+            },
+        ).status_code == 200
+        after_swap = client.get(f"/api/cases/{case_id}/sources").json()
+        assert after_swap["status"] == "stale"
+        assert after_swap["stale"] is True
+
+        start_search(client, case)
+        second = wait_search(app, client, case_id)
+        assert second["id"] != first["id"]
+        assert second["status"] == "ready"
+        assert second["stale"] is False
+        assert second["results"][0]["supports"][0]["source_id"] == src_b["id"]
+        assert second["results"][0]["supports"][0]["page"] == 2
+        assert assessor.calls == 2

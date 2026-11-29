@@ -1342,3 +1342,141 @@ def test_requirement_rescue_ignores_nearby_price_when_searching_deadline_at_limi
     contracted = apply_evidence_contract(req, finding_pending)
     assert contracted["status"] == "needs_evidence"
     assert any(m.get("blocks_approval") for m in contracted["missing"])
+
+
+def test_retrieval_preserves_distinct_council_issuers_and_uncertain_act_identity(tmp_path):
+    import pymupdf
+
+    from pqrs_claro.extraction import PDFExtractor
+    from pqrs_claro.source_library import SourceLibrary
+
+    def make_pdf(pages):
+        with pymupdf.open() as document:
+            for page_text in pages:
+                page = document.new_page()
+                page.insert_textbox((40, 40, 550, 760), page_text, fontsize=11)
+            return document.tobytes()
+
+    shared_rule = (
+        "Artículo 14. La regla general establece que toda solicitud de homologación de asignaturas "
+        "cursadas en programas externos deberá radicarse dentro de los primeros diez días hábiles "
+        "del semestre académico con certificado oficial de calificaciones, contenido programático "
+        "detallado y concepto previo del comité curricular correspondiente."
+    )
+    assert len(shared_rule) > 240
+
+    for idx, (include_issuer_in_cover, fname_acad, fname_sup) in enumerate([
+        (True, "acuerdo_031_2027_acad.pdf", "acuerdo_031_2027_sup.pdf"),
+        (False, "acuerdo_031_version_extendida.pdf", "a.pdf"),
+    ]):
+        lib = SourceLibrary(tmp_path / f"data-{idx}", PDFExtractor())
+        lib.save_collection({"id": "normas", "name": "Normas"})
+        p1_acad = (
+            "Acuerdo 031 de 2027 expedido por el Consejo Académico."
+            if include_issuer_in_cover
+            else "Acuerdo 031 de 2027. Disposiciones generales sobre trámites."
+        )
+        p1_sup = (
+            "Acuerdo 031 de 2027 expedido por el Consejo Superior."
+            if include_issuer_in_cover
+            else "Acuerdo 031 de 2027. Disposiciones generales sobre trámites."
+        )
+        s_acad = lib.add(
+            fname_acad,
+            make_pdf([p1_acad, shared_rule]),
+            title="Acuerdo 031 de 2027",
+            category="institutional_norm",
+            origin="Oficial",
+            collection_id="normas",
+        )
+        s_sup = lib.add(
+            fname_sup,
+            make_pdf([p1_sup, shared_rule]),
+            title="Acuerdo 031 de 2027",
+            category="institutional_norm",
+            origin="Oficial",
+            collection_id="normas",
+        )
+        lib.update_sector_labels(
+            s_acad["id"],
+            topics=["Normativa"],
+            issuer="Consejo Académico",
+            period=None,
+            expected_revision=0,
+        )
+        lib.update_sector_labels(
+            s_sup["id"],
+            topics=["Normativa"],
+            issuer="Consejo Superior",
+            period=None,
+            expected_revision=0,
+        )
+        # Mark Consejo Superior as reviewed to confirm quality tie-breaks never erase Académico.
+        lib.review(
+            s_sup["id"], reviewed_by="Equipo QA", review_note="Revisado.", validity="current"
+        )
+        lib.link_collections(f"case-{idx}", ["normas"])
+        _, chunks = lib.snapshot(f"case-{idx}")
+        labels = lib.sector_labels(f"case-{idx}")
+        issuer_of = {s_acad["id"]: "Consejo Académico", s_sup["id"]: "Consejo Superior"}
+
+        for target_council, target_source, other_source in [
+            ("Consejo Académico", s_acad, s_sup),
+            ("Consejo Superior", s_sup, s_acad),
+        ]:
+            for req in [
+                {
+                    "id": f"Q-bare-{idx}-{target_council}",
+                    "title": f"Regla del {target_council}",
+                    "description": f"¿Qué regla estableció el {target_council}?",
+                    "allowed_collection_ids": ["normas"],
+                },
+                {
+                    "id": f"Q-named-{idx}-{target_council}",
+                    "title": f"Regla de homologación del {target_council}",
+                    "description": (
+                        f"¿Qué regla de homologación estableció el {target_council} "
+                        "en el Acuerdo 031 de 2027?"
+                    ),
+                    "allowed_collection_ids": ["normas"],
+                },
+            ]:
+                selected = retrieve(req, chunks, limit=24, sector_labels=labels)
+                p2_rows = [row for row in selected if row["page"] == 2]
+                p2_ids = [row["source_id"] for row in p2_rows]
+                assert target_source["id"] in p2_ids
+                assert other_source["id"] in p2_ids
+                assert issuer_of[p2_rows[0]["source_id"]] == target_council
+                target_p2 = next(r for r in p2_rows if r["source_id"] == target_source["id"])
+                assert "homologación de asignaturas" in target_p2["quote"]
+
+    # Uncertain identity: two distinct unlabeled "Acuerdo 031 de 2027" PDFs must keep both p. 2.
+    lib_uncertain = SourceLibrary(tmp_path / "data-uncertain", PDFExtractor())
+    lib_uncertain.save_collection({"id": "normas", "name": "Normas"})
+    u1 = lib_uncertain.add(
+        "acuerdo_031_a.pdf",
+        make_pdf(["Acuerdo 031 de 2027. Portada ejemplar A.", shared_rule]),
+        title="Acuerdo 031 de 2027",
+        category="institutional_norm",
+        origin="Oficial",
+        collection_id="normas",
+    )
+    u2 = lib_uncertain.add(
+        "acuerdo_031_b.pdf",
+        make_pdf(["Acuerdo 031 de 2027. Portada ejemplar B.", shared_rule]),
+        title="Acuerdo 031 de 2027",
+        category="institutional_norm",
+        origin="Oficial",
+        collection_id="normas",
+    )
+    lib_uncertain.link_collections("case-uncertain", ["normas"])
+    _, u_chunks = lib_uncertain.snapshot("case-uncertain")
+    u_req = {
+        "id": "Q-uncertain",
+        "title": "Regla del Acuerdo 031 de 2027",
+        "description": "¿Qué regla estableció el Acuerdo 031 de 2027?",
+        "allowed_collection_ids": ["normas"],
+    }
+    u_selected = retrieve(u_req, u_chunks, limit=24, sector_labels={})
+    u_p2_ids = {row["source_id"] for row in u_selected if row["page"] == 2}
+    assert u_p2_ids == {u1["id"], u2["id"]}
