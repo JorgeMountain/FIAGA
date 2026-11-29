@@ -30,19 +30,63 @@ _DOCUMENT_NUMBER = r"\d+(?:-[a-zA-Z0-9]+)*"
 _NUMBERED_TAIL = (rf"{_NUMBER_PREFIX}(?P<number>{_DOCUMENT_NUMBER})"
                   r"(?:\s+(?:de|del)\s+(?:ano\s+)?(?P<year>(?:19|20)\d{2}))?\b")
 _NON_DOCUMENT_LABELS = frozenset({
-    "articulo", "pagina", "linea", "seccion", "numeral", "inciso", "ano", "dia",
-    "capitulo", "parrafo", "punto", "peticion", "solicitud", "documento", "archivo",
-    "ejemplar", "copia", "del", "de", "la", "el",
+    "articulo", "articulos", "pagina", "paginas", "linea", "lineas",
+    "seccion", "secciones", "numeral", "numerales", "inciso", "incisos",
+    "ano", "anos", "dia", "dias", "mes", "meses",
+    "capitulo", "capitulos", "parrafo", "parrafos", "paragrafo", "paragrafos",
+    "punto", "puntos", "hecho", "hechos", "pregunta", "preguntas",
+    "peticion", "peticiones", "solicitud", "solicitudes",
+    "documento", "documentos", "archivo", "archivos",
+    "ejemplar", "ejemplares", "copia", "copias",
+    "prueba", "pruebas", "etapa", "etapas",
+    "convocatoria", "periodo", "semestre",
+    "del", "de", "la", "el",
 })
 
 
-@lru_cache(maxsize=4096)
+_DOCUMENT_KIND_SET = frozenset(_DOCUMENT_KINDS.split("|"))
+_COMBINING_MARKS = dict.fromkeys(
+    code for code in range(0x110000) if unicodedata.combining(chr(code))
+)
+_COMMON_MARKS = re.compile("[" + "".join(
+    chr(code) for code in range(0x300, 0x370) if code in _COMBINING_MARKS
+) + "]")
+_NON_ASCII_RUNS = re.compile(r"[^\x00-\x7f]+")
+_EMAIL_NAME_RE = re.compile(r"\b(?:gmail|fwd|correo de|correo electronico)\b")
+_EMAIL_GMAIL_RE = re.compile(r"gmail\s*[-:]|https?://mail\.google\.com/")
+_EMAIL_TO_RE = re.compile(r"(?m)^\s*(?:para|to):")
+_EMAIL_FROM_RE = re.compile(r"\b\d+ mensajes?\b|(?m:^\s*(?:de|from):)")
+_NAMED_MAIL_RE = re.compile(r"\b(?:gmail|fwd|correo|notificacion|remision)\b")
+_NAMED_QUOTE_MAIL_RE = re.compile(
+    r"gmail\s*[-:]|https?://mail\.google\.com/|(?m:^\s*(?:para|to):)"
+)
+_UNSET = object()
+
+
+def _strip_run_marks(match: re.Match[str]) -> str:
+    return match[0].translate(_COMBINING_MARKS)
+
+
+def _plain_uncached(text: str) -> str:
+    normalized = unicodedata.normalize("NFKD", text.casefold())
+    if normalized.isascii():
+        return normalized
+    plain = _COMMON_MARKS.sub("", normalized)
+    return plain if plain.isascii() else _NON_ASCII_RUNS.sub(_strip_run_marks, plain)
+
+
+@lru_cache(maxsize=32768)
+def _plain_short(text: str) -> str:
+    return _plain_uncached(text)
+
+
 def _plain(text: str) -> str:
-    return "".join(
-        character
-        for character in unicodedata.normalize("NFKD", text.casefold())
-        if not unicodedata.combining(character)
-    )
+    return _plain_short(text) if len(text) <= 256 else _plain_uncached(text)
+
+
+@lru_cache(maxsize=64)
+def _kind_word_re(kinds: str) -> re.Pattern[str]:
+    return re.compile(rf"\b{kinds}s?(?![a-z])")
 
 
 def requested_document(request: dict[str, Any]) -> str | None:
@@ -57,14 +101,16 @@ def _explicit_numbered_objects(text):
               r"firmada|firmadas|autentica|certificada|disponible)\s+)*"
               r"(?:(?:de|del)\s+)?(?:(?:el|la|los|las)\s+)?")
     plain = _plain(text)
-    found = _object_matches(prefix + r"(?P<kind>[a-z][a-z-]{2,35})" + _NUMBERED_TAIL, plain)
+    found = _object_matches(
+        prefix + r"(?P<kind>[a-z][a-z-]{1,34}[a-z])" + _NUMBERED_TAIL, plain
+    )
     if found:
         # One delivery command can coordinate several objects. Stop at a new
         # informational mandate so its object is not mistaken for another copy.
         copy_part = re.split(r"\b(?:y|e)\s+(?:explique[n]?|informe[n]?|indique[n]?|"
                              r"describa[n]?|compare[n]?|aclare[n]?)\b", plain, maxsplit=1)[0]
         coordinated = (r"(?:\b(?:y|e)|,)\s+(?:(?:de|del)\s+)?(?:(?:el|la|los|las)\s+)?"
-                       r"(?P<kind>[a-z][a-z-]{2,35})" + _NUMBERED_TAIL)
+                       r"(?P<kind>[a-z][a-z-]{1,34}[a-z])" + _NUMBERED_TAIL)
         found.extend(_object_matches(coordinated, copy_part))
     return found
 
@@ -100,7 +146,7 @@ def _named_objects(text):
     # A capitalized denomination followed by its own number is an explicit
     # name, even when a new document class is absent from the legacy vocabulary.
     # Structural page/article numbers are not documentary identities.
-    open_pattern = (r"\b(?P<kind>[A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚÑáéíóúñ-]{2,35})"
+    open_pattern = (r"\b(?P<kind>[A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚÑáéíóúñ-]{1,34}[A-Za-zÁÉÍÓÚÑáéíóúñ])"
                     + _NUMBERED_TAIL)
     result = {}
     for value in [*_object_matches(pattern, _plain(text)),
@@ -376,35 +422,41 @@ def requested_certification(request: dict[str, Any]) -> bool:
     return classify_request_intent(request)["certification_requested"]
 
 
-def document_matches(request: dict[str, Any], source: dict[str, Any], kind: str) -> bool:
+def document_matches(
+    request: dict[str, Any],
+    source: dict[str, Any],
+    kind: str,
+    *,
+    document_number: Any = _UNSET,
+) -> bool:
     """Comprueba indicios de identidad; no certifica autenticidad ni integridad del archivo."""
     if kind == "documento":
         return False
     name = _plain(f"{source.get('title', '')} {source.get('filename', '')}").replace("_", " ")
     kinds = "(?:oficio|respuesta)" if kind == "respuesta" else kind
-    if kind != "correo" and not re.search(rf"\b{kinds}s?(?![a-z])", name):
-        return False
-    quote = _plain(str(source.get("quote") or ""))
-    email = bool(
-        re.search(r"\b(?:gmail|fwd|correo de|correo electronico)\b", name)
-        or re.search(r"gmail\s*[-:]|https?://mail\.google\.com/", quote)
-        or (
-            re.search(r"(?m)^\s*(?:para|to):", quote)
-            and re.search(r"\b\d+ mensajes?\b|(?m:^\s*(?:de|from):)", quote)
-        )
-    )
     if kind == "correo":
+        quote = _plain(str(source.get("quote") or ""))
+        email = bool(
+            _EMAIL_NAME_RE.search(name)
+            or _EMAIL_GMAIL_RE.search(quote)
+            or (_EMAIL_TO_RE.search(quote) and _EMAIL_FROM_RE.search(quote))
+        )
         if not email:
             return False
         # El oficio mencionado precisa qué correo se pidió; no convierte su adjunto en localizado.
-        number = requested_document_number(request, "oficio")
+        number = (
+            requested_document_number(request, "oficio")
+            if document_number is _UNSET
+            else document_number
+        )
         return not number or bool(re.search(rf"(?<!\d){re.escape(number)}(?!\d)", quote))
-    if email:
+    if not _kind_word_re(kinds).search(name) or _EMAIL_NAME_RE.search(name):
         return False
-    kinds = "(?:oficio|respuesta)" if kind == "respuesta" else kind
-    if not re.search(rf"\b{kinds}s?(?![a-z])", name):
-        return False
-    number = requested_document_number(request, kind)
+    number = (
+        requested_document_number(request, kind)
+        if document_number is _UNSET
+        else document_number
+    )
     if number:
         # El número central identifica el oficio institucional 21360001-1436-2024.
         parts = number.split("-")
@@ -412,6 +464,11 @@ def document_matches(request: dict[str, Any], source: dict[str, Any], kind: str)
                parts[-2] if len(parts) > 1 and len(parts[-1]) == 4 else parts[-1])
         if not re.search(rf"(?<![a-z0-9]){re.escape(key)}(?![a-z0-9])", name):
             return False
+    quote = _plain(str(source.get("quote") or ""))
+    if _EMAIL_GMAIL_RE.search(quote) or (
+        _EMAIL_TO_RE.search(quote) and _EMAIL_FROM_RE.search(quote)
+    ):
+        return False
     header = _document_header(source, kinds)
     if header and number and not re.search(
         rf"(?<![a-z0-9]){re.escape(number)}(?![a-z0-9-])", header.group()
@@ -436,39 +493,57 @@ def named_document_candidates(text: str, candidates: list[dict[str, Any]]) -> li
     references = [reference.split(" ", 1) for reference in numbered_document_references(text)]
     if not references:
         return []
+    parsed_refs = []
+    for kind, number in references:
+        parts = number.split("-")
+        year = parts[-1] if len(parts) > 1 and len(parts[-1]) == 4 else None
+        key = number if re.search(r"[a-z]", number) else parts[-2] if year else parts[-1]
+        kinds = r"(?:oficio|respuesta)" if kind in {"oficio", "respuesta"} else kind
+        parsed_refs.append((
+            kind in _DOCUMENT_KIND_SET and kind not in NORM_DOCUMENT_KINDS,
+            year,
+            re.compile(rf"\b{kinds}s?\b"),
+            re.compile(rf"(?<![a-z0-9]){re.escape(key)}(?![a-z0-9])"),
+            re.compile(rf"(?<!\d){re.escape(key)}[- ](\d{{4}})(?!\d)"),
+        ))
+    allowed_categories = {
+        "historical_response", "historical_attachment", "case_evidence",
+        "national_norm", "institutional_norm",
+    }
+    norm_categories = {"national_norm", "institutional_norm"}
+    metadata_matches: dict[tuple[Any, str, str], bool] = {}
     located = []
     for source in candidates:
-        if source.get("category") not in {
-            "historical_response", "historical_attachment", "case_evidence",
-            "national_norm", "institutional_norm",
-        }:
+        category = source.get("category")
+        if category not in allowed_categories:
             continue
-        name = _plain(
-            f"{source.get('filename') or ''} {source.get('title') or ''}"
-        ).replace("_", " ")
-        if re.search(r"\b(?:gmail|fwd|correo|notificacion|remision)\b", name):
+        filename = source.get("filename") or ""
+        title = source.get("title") or ""
+        cache_key = (category, filename, title)
+        matched = metadata_matches.get(cache_key)
+        if matched is None:
+            name = _plain(f"{filename} {title}").replace("_", " ")
+            if _NAMED_MAIL_RE.search(name):
+                matched = False
+            else:
+                is_norm = category in norm_categories
+                matched = False
+                for non_norm_kind, year, kind_re, key_re, year_re in parsed_refs:
+                    if is_norm and non_norm_kind:
+                        continue
+                    if not kind_re.search(name) or not key_re.search(name):
+                        continue
+                    # No equiparar el mismo número de oficio de años diferentes.
+                    named_years = year_re.findall(name)
+                    if year and named_years and year not in named_years:
+                        continue
+                    matched = True
+                    break
+            metadata_matches[cache_key] = matched
+        if not matched:
             continue
-        for kind, number in references:
-            if (source.get("category") in {"national_norm", "institutional_norm"}
-                    and kind in _DOCUMENT_KINDS.split("|") and kind not in NORM_DOCUMENT_KINDS):
-                continue
-            parts = number.split("-")
-            year = parts[-1] if len(parts) > 1 and len(parts[-1]) == 4 else None
-            key = number if re.search(r"[a-z]", number) else parts[-2] if year else parts[-1]
-            kinds = r"(?:oficio|respuesta)" if kind in {"oficio", "respuesta"} else kind
-            if not re.search(rf"\b{kinds}s?\b", name):
-                continue
-            if not re.search(rf"(?<![a-z0-9]){re.escape(key)}(?![a-z0-9])", name):
-                continue
-            # No equiparar el mismo número de oficio de años diferentes.
-            named_years = re.findall(rf"(?<!\d){re.escape(key)}[- ](\d{{4}})(?!\d)", name)
-            if year and named_years and year not in named_years:
-                continue
-            quote = _plain(str(source.get("quote") or ""))
-            if re.search(
-                r"gmail\s*[-:]|https?://mail\.google\.com/|(?m:^\s*(?:para|to):)", quote
-            ):
-                break
-            located.append(source)
-            break
+        quote = _plain(str(source.get("quote") or ""))
+        if _NAMED_QUOTE_MAIL_RE.search(quote):
+            continue
+        located.append(source)
     return located

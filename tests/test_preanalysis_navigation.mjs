@@ -197,6 +197,30 @@ test('el ingreso nuevo mantiene el inicio explícito después de la confirmació
   h.component.leave();
 });
 
+test('permite guardar y continuar con una alerta revisada y sin observación',async()=>{
+  const record=savedRecord({approval:null});
+  record.checks.requester.state='attention';
+  const h=harness({record});
+  await h.component.show(h.value);
+  assert.match(h.checks,/Observación \(opcional\)/);
+  h.root.events.input({target:{hasAttribute:key=>key==='data-pre-confirm',checked:true,dataset:{}}});
+  await h.click('data-pre-start');
+  assert.equal(h.started.length,0);
+
+  h.root.events.input({target:{hasAttribute:()=>false,checked:true,dataset:{preAck:'requester'}}});
+  await h.click('data-pre-back');
+  const draft=h.calls.find(call=>call.url.endsWith('/draft'));
+  assert.deepEqual(draft.body.acknowledged,['requester']);
+  assert.deepEqual(draft.body.notes,{});
+  assert.equal(h.backCount,1);
+  await h.click('data-pre-start');
+  const start=h.calls.find(call=>call.url.endsWith('/start'));
+  assert.deepEqual(start.body.acknowledged,['requester']);
+  assert.deepEqual(start.body.notes,{});
+  assert.deepEqual(h.started,['demo-case']);
+  h.component.leave();
+});
+
 test('un expediente cerrado tampoco ejecuta verificaciones aunque aún no tenga identificación',async()=>{
   const h=harness();h.value.management.state='closed';
   await h.component.show(h.value);

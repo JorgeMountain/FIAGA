@@ -30,7 +30,11 @@ from .source_graph import build_source_graph
 from .source_library import digest
 from .source_retrieval import RetrievalIndex, retrieve
 from .source_semantic import SemanticIndex
-from .source_service import INTERACTIVE_SEMANTIC_BUDGET_SECONDS, retrieval_signature
+from .source_service import (
+    INTERACTIVE_SEMANTIC_BUDGET_SECONDS,
+    _sector_labels_signature,
+    retrieval_signature,
+)
 from .workflow import build_graph
 
 
@@ -196,6 +200,7 @@ class PoolDrafts:
                 with self.library.lock:
                     collections = self.library.linked_collections(case_id)
                     sources, chunks = self.library.snapshot(case_id)
+                    sector_labels = self.library.sector_labels(case_id)
                     catalog = self.sources.catalog(case_id)
                     applications = (self.sources.verifications.active_applications(case, sources)
                                     if self.sources.verifications else [])
@@ -218,7 +223,13 @@ class PoolDrafts:
 
             def locate(request, _):
                 with retrieval_lock:
-                    return retrieve(request, chunks, index=lexical, semantic=semantic)
+                    return retrieve(
+                        request,
+                        chunks,
+                        index=lexical,
+                        semantic=semantic,
+                        sector_labels=sector_labels,
+                    )
 
             read_saver, draft_saver = [stack.enter_context(SqliteSaver.from_conn_string(str(
                 self.settings.data_dir / filename)))
@@ -227,8 +238,18 @@ class PoolDrafts:
                 locate, assessor, read_saver, check_scope=lambda: self._require_scope(
                     case_id, collections), independent_ocr_read=self.settings.independent_ocr_read)
             draft_graph = build_draft_graph(writer, draft_saver)
-            catalog_key = digest([self.sources.reader_policy(), sources, catalog, collections,
-                                  retrieval_signature(self.settings.data_dir), semantic.warning])
+            labels_sig = _sector_labels_signature(sector_labels)
+            catalog_parts = [
+                self.sources.reader_policy(),
+                sources,
+                catalog,
+                collections,
+                retrieval_signature(self.settings.data_dir),
+                semantic.warning,
+            ]
+            if labels_sig:
+                catalog_parts.append(labels_sig)
+            catalog_key = digest(catalog_parts)
 
             def respond(request):
                 with progress_step("sources", request["id"]) as source_output:

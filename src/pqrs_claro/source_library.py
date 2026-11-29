@@ -5,6 +5,7 @@ import json
 import sqlite3
 import textwrap
 import threading
+import unicodedata
 import zipfile
 from collections import Counter
 from contextlib import contextmanager
@@ -18,6 +19,7 @@ import pymupdf
 from .catalog_labels import ADMISSIONS_COLLECTION, admissions_labels, normalized_labels
 from .image_ocr import IMAGE_FORMATS, normalized_image_png
 from .models import DomainError
+from .periods import normalize_period_token
 from .storage import Conflict, now, write_original
 
 CATEGORIES = {"national_norm", "institutional_norm", "case_evidence", "previous_response"}
@@ -319,6 +321,13 @@ class SourceLibrary:
             ).fetchall()
         return [{**json.loads(body), "is_latest": bool(latest)} for body, latest in rows]
 
+    @staticmethod
+    def _canonical_period(value):
+        if value is None:
+            return None
+        collapsed = " ".join(unicodedata.normalize("NFC", str(value)).split())
+        return normalize_period_token(collapsed) if collapsed else None
+
     def sector_labels(self, case_id):
         """Only version IDs and labels the case can currently read; no pages or chunks."""
         with self.connect() as conn:
@@ -327,20 +336,31 @@ class SourceLibrary:
                 "CROSS JOIN sources s ON s.id=t.source_id "
                 f"WHERE {_VISIBLE_SOURCE}", {"case_id": case_id},
             ).fetchall()
-        return {sid: {"topics": json.loads(topics), "issuer": issuer, "period": period}
-                for sid, topics, issuer, period in rows}
+        return {
+            sid: {
+                "topics": json.loads(topics),
+                "issuer": issuer,
+                "period": self._canonical_period(period),
+            }
+            for sid, topics, issuer, period in rows
+        }
 
     def catalog_sources(self, case_id=None, *, topic=None, issuer=None, period=None):
         """An empty filter value selects documents whose corresponding field is unknown."""
         filters = []
-        params = {"case_id": case_id, "topic": topic, "issuer": issuer, "period": period}
+        params = {"case_id": case_id, "topic": topic, "issuer": issuer}
         if topic is not None:
             filters.append("EXISTS(SELECT 1 FROM json_each(t.topics) WHERE value=:topic)"
                            if topic else "COALESCE(json_array_length(t.topics),0)=0")
         if issuer is not None:
             filters.append("COALESCE(t.issuer,'')=:issuer")
+        wanted_period = None
         if period is not None:
-            filters.append("COALESCE(t.period,'')=:period")
+            wanted_period = self._canonical_period(period)
+            if wanted_period is None:
+                filters.append("COALESCE(TRIM(t.period),'')=''")
+            else:
+                filters.append("COALESCE(TRIM(t.period),'')!=''")
         with self.connect() as conn:
             rows = conn.execute(
                 "SELECT s.body,s.version=(SELECT max(v.version) FROM sources v "
@@ -349,12 +369,24 @@ class SourceLibrary:
                 f"WHERE {_VISIBLE_SOURCE}" + "".join(f" AND ({expr})" for expr in filters)
                 + " ORDER BY s.rowid DESC", params,
             ).fetchall()
-        return [{**json.loads(body), "is_latest": bool(latest),
-                 "sector": {"topics": json.loads(topics or "[]"), "issuer": unit, "period": term}}
-                for body, latest, topics, unit, term in rows]
+        results = []
+        for body, latest, topics, unit, term in rows:
+            canonical_term = self._canonical_period(term)
+            if wanted_period is not None and canonical_term != wanted_period:
+                continue
+            results.append({
+                **json.loads(body),
+                "is_latest": bool(latest),
+                "sector": {
+                    "topics": json.loads(topics or "[]"),
+                    "issuer": unit,
+                    "period": canonical_term,
+                },
+            })
+        return results
 
-    @staticmethod
-    def _sector_record(conn, source_id, case_id):
+    @classmethod
+    def _sector_record(cls, conn, source_id, case_id):
         row = conn.execute(
             "SELECT t.topics,t.issuer,t.period,t.revision,t.basis FROM sources s "
             "LEFT JOIN source_sector_labels t ON t.source_id=s.id "
@@ -362,8 +394,13 @@ class SourceLibrary:
         ).fetchone()
         if row is None:
             raise KeyError("Fuente no encontrada en este expediente.")
-        return {"topics": json.loads(row[0] or "[]"), "issuer": row[1], "period": row[2],
-                "revision": row[3] or 0, "basis": row[4] or ""}
+        return {
+            "topics": json.loads(row[0] or "[]"),
+            "issuer": row[1],
+            "period": cls._canonical_period(row[2]),
+            "revision": row[3] or 0,
+            "basis": row[4] or "",
+        }
 
     def sector_record(self, source_id, case_id=None):
         with self.connect() as conn:

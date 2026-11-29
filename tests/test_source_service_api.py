@@ -364,9 +364,18 @@ def test_saved_single_read_stays_visible_without_reusing_it_for_new_work(source_
     assert not saved["stale"] and saved["results"] == first["results"]
     assert saved["id"] == first["id"] and saved["reader_policy"]["reader_version"] == 10
     assert assessor.calls == {"P1": 1, "P2": 1}
+    # A v12 independent-read run also remains visible when viewing saved results,
+    # without being reused as a checkpoint for a renewed search.
+    v12 = app.state.library.latest_run(case["id"])
+    v12["reader_policy"]["independent_ocr_read"] = True
+    v12["reader_policy"]["reader_version"] = 12
+    app.state.library.save_run(v12)
+    saved_v12 = app.state.sources.get(case["id"])
+    assert not saved_v12["stale"] and saved_v12["reader_policy"]["reader_version"] == 12
     start_search(client, case)
     renewed = wait_search(app, client, case["id"])
     assert renewed["id"] != saved["id"] and renewed["reader_policy"]["independent_ocr_read"]
+    assert renewed["reader_policy"]["reader_version"] == 14
 
 
 @pytest.mark.parametrize("budget_mb", [0, 1])
@@ -790,3 +799,260 @@ def test_parallel_requests_publish_in_order_and_retry_only_failure(
         assert support["source_id"] == source.json()["id"]
         assert support["quote"].strip() == text
         assert any(item["description"] == missing for item in finding["missing"])
+
+
+def test_sector_label_swap_invalidates_saved_search_while_identical_save_reuses_run(tmp_path):
+    shared_p2 = (
+        "El aspirante deberá presentarse en el campus asignado treinta minutos antes de la hora "
+        "fijada con su documento de identidad original vigente, lápiz de mina negra número dos y "
+        "borrador de nata; no se permitirá el ingreso de teléfonos celulares, relojes inteligentes "
+        "ni calculadoras programables al aula de evaluación."
+    )
+
+    def make_pdf(pages):
+        with pymupdf.open() as document:
+            for page_text in pages:
+                page = document.new_page()
+                page.insert_textbox((40, 40, 550, 760), page_text, fontsize=11)
+            return document.tobytes()
+
+    class Single2027Identifier:
+        def identify(self, pages):
+            return Identification(
+                subject="Reglas de ingreso al aula convocatoria 2027-1",
+                requests=[
+                    Request(
+                        id="P1",
+                        label="1",
+                        title="Reglas de ingreso al aula convocatoria 2027-1",
+                        description=(
+                            "Para la convocatoria 2027-1, ¿qué elementos debe llevar el aspirante "
+                            "al aula de evaluación y qué objetos están prohibidos?"
+                        ),
+                        source_refs=[
+                            SourceRef(
+                                page=1,
+                                line_start=1,
+                                line_end=1,
+                                quote=source_quote(pages, 1, 1, 1),
+                            )
+                        ],
+                    )
+                ],
+            )
+
+    class TopPage2Assessor:
+        def __init__(self):
+            self.calls = 0
+
+        def assess(self, request, candidates):
+            self.calls += 1
+            chosen = next((c for c in candidates if c.get("page") == 2), candidates[0])
+            return dict(
+                request_id=request["id"],
+                status="references_found",
+                summary=f"Cita {chosen['source_id']} p.{chosen['page']}.",
+                supports=[{**chosen, "reason": "Pasaje principal 2027-1.", "role": "rule"}],
+                missing=[],
+                warnings=[],
+            )
+
+    assessor = TopPage2Assessor()
+    settings = Settings(data_dir=tmp_path / "data", api_key="test-not-real", model="test-model")
+    app = create_app(
+        settings,
+        extractor=PDFExtractor(),
+        identifier=Single2027Identifier(),
+        source_assessor=assessor,
+    )
+    with TestClient(app) as client:
+        lib = app.state.library
+        lib.save_collection({"id": "admisiones", "name": "Admisiones"})
+        src_a = lib.add(
+            "calendario_admision.pdf",
+            make_pdf(["Portada edición A del calendario institucional.", shared_p2]),
+            title="Calendario de admisión",
+            category="institutional_norm",
+            origin="Oficial",
+            collection_id="admisiones",
+        )
+        src_b = lib.add(
+            "calendario_admision.pdf",
+            make_pdf(["Portada edición B del calendario institucional.", shared_p2]),
+            title="Calendario de admisión",
+            category="institutional_norm",
+            origin="Oficial",
+            collection_id="admisiones",
+        )
+        assert client.put(
+            f"/api/sources/{src_a['id']}/sector",
+            json={
+                "topics": ["Admisiones"],
+                "issuer": "Admisiones",
+                "period": "2027-1",
+                "expected_revision": 0,
+            },
+        ).status_code == 200
+        assert client.put(
+            f"/api/sources/{src_b['id']}/sector",
+            json={
+                "topics": ["Admisiones"],
+                "issuer": "Admisiones",
+                "period": "2026-1",
+                "expected_revision": 0,
+            },
+        ).status_code == 200
+
+        petition = make_pdf(["Para la convocatoria 2027-1, informe las reglas de ingreso."])
+        created = client.post(
+            "/api/cases",
+            files={"file": ("peticion.pdf", petition, "application/pdf")},
+        ).json()
+        case_id = created["id"]
+        assert client.post(f"/api/cases/{case_id}/analyze").status_code == 202
+        analyzed = wait_case(client, case_id)
+        case = client.post(
+            f"/api/cases/{case_id}/confirm", json={"version": analyzed["version"]}
+        ).json()
+
+        # 1) First search cites A (labeled 2027-1).
+        start_search(client, case)
+        first = wait_search(app, client, case_id)
+        assert first["status"] == "ready"
+        assert first["stale"] is False
+        assert first["results"][0]["supports"][0]["source_id"] == src_a["id"]
+        assert first["results"][0]["supports"][0]["page"] == 2
+        assert assessor.calls == 1
+
+        # 2) Saving an identical label keeps the saved run fresh and reuses it.
+        assert client.put(
+            f"/api/sources/{src_a['id']}/sector",
+            json={
+                "topics": ["Admisiones"],
+                "issuer": "Admisiones",
+                "period": "2027-1",
+                "expected_revision": 1,
+            },
+        ).status_code == 200
+        after_noop = client.get(f"/api/cases/{case_id}/sources").json()
+        assert after_noop["status"] == "ready"
+        assert after_noop["stale"] is False
+        start_search(client, case)
+        reused = wait_search(app, client, case_id)
+        assert reused["id"] == first["id"]
+        assert reused["stale"] is False
+        assert assessor.calls == 1
+
+        # 3) Swapping periods marks the saved run stale and the next search cites B.
+        assert client.put(
+            f"/api/sources/{src_a['id']}/sector",
+            json={
+                "topics": ["Admisiones"],
+                "issuer": "Admisiones",
+                "period": "2026-1",
+                "expected_revision": 1,
+            },
+        ).status_code == 200
+        assert client.put(
+            f"/api/sources/{src_b['id']}/sector",
+            json={
+                "topics": ["Admisiones"],
+                "issuer": "Admisiones",
+                "period": "2027-1",
+                "expected_revision": 1,
+            },
+        ).status_code == 200
+        after_swap = client.get(f"/api/cases/{case_id}/sources").json()
+        assert after_swap["status"] == "stale"
+        assert after_swap["stale"] is True
+
+        start_search(client, case)
+        second = wait_search(app, client, case_id)
+        assert second["id"] != first["id"]
+        assert second["status"] == "ready"
+        assert second["stale"] is False
+        assert second["results"][0]["supports"][0]["source_id"] == src_b["id"]
+        assert second["results"][0]["supports"][0]["page"] == 2
+        assert assessor.calls == 2
+
+
+def test_catalog_period_filter_matches_legacy_and_canonical_spellings_empty_and_free_text(
+    source_app,
+):
+    app, client, _, _ = source_app
+    legacy = upload_source(
+        client, title="Guía antigua 2027/2", content="Contenido guía antigua 2027/2."
+    )
+    assert legacy.status_code == 201
+    legacy_id = legacy.json()["id"]
+    modern = upload_source(
+        client, title="Guía nueva 2027-2", content="Contenido guía nueva 2027-2."
+    )
+    assert modern.status_code == 201
+    modern_id = modern.json()["id"]
+    free_text = upload_source(
+        client, title="Reglamento permanente", content="Contenido de vigencia permanente."
+    )
+    assert free_text.status_code == 201
+    free_text_id = free_text.json()["id"]
+    unregistered = upload_source(
+        client, title="Acta sin período", content="Contenido sin período asignado."
+    )
+    assert unregistered.status_code == 201
+    unregistered_id = unregistered.json()["id"]
+
+    # Simulate a pre-existing legacy DB row stored verbatim as '2027/2'.
+    with app.state.library.connect() as conn:
+        conn.execute(
+            "INSERT INTO source_sector_labels(source_id,topics,issuer,period,revision,basis) "
+            "VALUES (?,?,?,?,?,?)",
+            (legacy_id, '["Admisiones"]', "Admisiones", "2027/2", 1, "Registro previo."),
+        )
+
+    assert client.put(
+        f"/api/sources/{modern_id}/sector",
+        json={
+            "topics": ["Admisiones"],
+            "issuer": "Admisiones",
+            "period": "2027-2",
+            "expected_revision": 0,
+        },
+    ).status_code == 200
+    assert client.put(
+        f"/api/sources/{free_text_id}/sector",
+        json={
+            "topics": ["Normativa"],
+            "issuer": "Consejo Superior",
+            "period": "Vigencia permanente",
+            "expected_revision": 0,
+        },
+    ).status_code == 200
+
+    # Filtering by any equivalent spelling must return BOTH the legacy '2027/2' and '2027-2' rows.
+    for query_period in ("2027/2", "2027\u20132", "2027 - 2", "2027-2"):
+        res = client.get("/api/sources", params={"period": query_period})
+        assert res.status_code == 200
+        rows = res.json()["sources"]
+        assert {row["id"] for row in rows} == {legacy_id, modern_id}
+        assert all(row["sector"]["period"] == "2027-2" for row in rows)
+
+    # Catalog listing with labels exposes one canonical period ('2027-2') for both sources.
+    all_rows = client.get("/api/sources", params={"with_labels": True}).json()["sources"]
+    by_id = {row["id"]: row for row in all_rows}
+    assert by_id[legacy_id]["sector"]["period"] == "2027-2"
+    assert by_id[modern_id]["sector"]["period"] == "2027-2"
+    assert by_id[free_text_id]["sector"]["period"] == "Vigencia permanente"
+    assert by_id[unregistered_id]["sector"]["period"] is None
+    assert client.get(
+        f"/api/sources/{legacy_id}", params={"with_labels": True}
+    ).json()["sector"]["period"] == "2027-2"
+
+    # Empty period ('Sin registrar') returns only the unregistered source.
+    empty_rows = client.get("/api/sources", params={"period": ""}).json()["sources"]
+    assert [row["id"] for row in empty_rows] == [unregistered_id]
+
+    # Free-text period filter continues to match verbatim.
+    free_rows = client.get(
+        "/api/sources", params={"period": "Vigencia permanente"}
+    ).json()["sources"]
+    assert [row["id"] for row in free_rows] == [free_text_id]

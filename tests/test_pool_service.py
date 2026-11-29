@@ -1,14 +1,21 @@
+import json
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
+from urllib.parse import unquote
 
+import pymupdf
 import pytest
+from docx import Document
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from test_office_renderer import fake_pdf
 
+from pqrs_claro.config import Settings
 from pqrs_claro.management import ManagementStore
 from pqrs_claro.pool_api import pool_router
 from pqrs_claro.pool_service import PoolService
 from pqrs_claro.storage import CaseStore, Conflict
+from pqrs_claro.unified_app import create_unified_app
 
 
 @pytest.fixture
@@ -30,6 +37,98 @@ def snapshot(*gaps):
 def task(request_id, department, manager=None):
     return dict(request_id=request_id, department=department,
                 instruction="Aportar el documento solicitado", manager_id=manager)
+
+
+def test_final_downloads_share_approved_content_and_descriptive_name(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "pqrs_claro.pool_service.pdf_capabilities", lambda: {"pdf_available": True}
+    )
+    monkeypatch.setattr("pqrs_claro.office_renderer.convert_word", fake_pdf)
+    app = create_unified_app(Settings(data_dir=tmp_path, api_key=""))
+    pool = app.state.pool
+    case = pool.store.create(
+        "recepcion.pdf", b"pdf",
+        receipt={
+            "workflow": "fiaga",
+            "reference": "PQRS/2027-1",
+            "subject": 'Admisión: "calendario"',
+        },
+    )
+    case_id = case["id"]
+    word_url = f"/api/cases/{case_id}/pool/document.docx"
+    pdf_url = f"/api/cases/{case_id}/pool/document.pdf"
+    approved_text = "La convocatoria de admisión abre el 2 de febrero."
+    pool.enroll(case_id)
+    initial = pool.import_admin_review(case_id, "admin", 1, {**snapshot(""), "text": approved_text})
+    final = pool.publish(case_id, "admin", initial["revision"], [])
+
+    with TestClient(app) as client:
+        for url in (word_url, pdf_url):
+            assert client.get(url).status_code == 409
+        approved = pool.approve(case_id, "admin", final["revision"])
+        assert approved["document_url"] == word_url
+        assert approved["document_pdf_url"] == pdf_url
+        word, pdf = client.get(word_url), client.get(pdf_url)
+        for response, suffix in ((word, ".docx"), (pdf, ".pdf")):
+            assert response.status_code == 200, response.text
+            disposition = response.headers["Content-Disposition"]
+            assert disposition.startswith("attachment; filename*=utf-8''")
+            assert unquote(disposition.split("''", 1)[1]) == (
+                "Respuesta - PQRS 2027-1 - Admisión calendario" + suffix
+            )
+        assert pdf.headers["Content-Type"] == "application/pdf"
+        assert [p.text for p in Document(BytesIO(word.content)).paragraphs] == [approved_text]
+        with pymupdf.open(stream=pdf.content, filetype="pdf") as document:
+            assert document[0].get_text().strip() == approved_text
+
+
+def test_fiaga_admin_can_trash_and_restore_without_losing_work(tmp_path):
+    app = create_unified_app(Settings(data_dir=tmp_path, api_key=""))
+    pool = app.state.pool
+    case = pool.store.create("prueba.pdf", b"original", receipt={"workflow": "fiaga"})
+    case_id = case["id"]
+    pool.enroll(case_id)
+    initial = pool.import_admin_review(case_id, "admin", 1, snapshot(""))
+    final = pool.publish(case_id, "admin", initial["revision"], [])
+    approved = pool.approve(case_id, "admin", final["revision"])
+    management = {**app.state.management.default(case), "revision": 3}
+    with pool.store.connect() as db:
+        db.execute("INSERT INTO case_management VALUES (?,?)", (case_id, json.dumps(management)))
+    path = f"/api/cases/{case_id}"
+    pool_path = path + "/pool"
+    trash_list = "/api/pool?deleted=true&actor_id=admin"
+    with TestClient(app) as client:
+        item = client.get("/api/pool").json()["items"][0]
+        body = dict(
+            actor_id="admin", confirmed=True, pool_revision=item["revision"],
+            version=item["version"], lifecycle_revision=item["lifecycle_revision"],
+            management_revision=item["management_revision"],
+        )
+        assert body["management_revision"] == 3
+        assert client.get("/api/pool?deleted=true&actor_id=gestor-1").status_code == 409
+        for changes in ({"actor_id": "gestor-1"}, {"pool_revision": item["revision"] - 1}):
+            assert client.request(
+                "DELETE", pool_path + "/trash", json={**body, **changes}
+            ).status_code == 409
+        jobs = app.state.pool_jobs
+        active = (case_id, "integration", item["revision"])
+        jobs.active.add(active)
+        try:
+            assert client.request("DELETE", pool_path + "/trash", json=body).status_code == 409
+        finally:
+            jobs.active.remove(active)
+        moved = client.request("DELETE", pool_path + "/trash", json=body)
+        assert moved.status_code == 200
+        assert client.get("/api/pool").json()["items"] == []
+        assert client.get(pool_path).status_code == 409
+        trash = client.get(trash_list).json()["items"][0]
+        assert trash["case_id"] == case_id and trash["deleted_at"]
+        assert client.post(pool_path + "/restore", json=body).status_code == 409
+        retry = {**body, "lifecycle_revision": trash["lifecycle_revision"]}
+        assert client.post(pool_path + "/restore", json=retry).status_code == 200
+        assert client.get(trash_list).json()["items"] == []
+        assert client.get(pool_path).json() == approved
+        assert client.get(path + "/original").content == b"original"
 
 
 def test_queue_turns_revision_attachments_and_targeted_return(setup_pool):

@@ -59,3 +59,17 @@ def test_answer_key_metadata_cannot_enter_or_change_reader_requests(harness, inp
 
     assert actual == expected
     assert "ORACLE-ANSWER-DO-NOT-SEND" not in json.dumps(actual)
+
+
+def test_export_baseline_ref_pins_exact_commit_and_isolates_module(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    profiler = importlib.import_module("profile_full_library_retrieval")
+
+    package_dir, commit = profiler.export_baseline_ref("HEAD", tmp_path)
+
+    assert len(commit) == 40
+    assert (package_dir / "source_retrieval.py").is_file()
+    meta = json.loads((package_dir.parents[1] / "baseline-commit.json").read_text(encoding="utf-8"))
+    assert meta == {"ref": "HEAD", "commit": commit}
+    exported = profiler.baseline_module("source_retrieval", package_dir)
+    assert Path(exported.__file__).resolve() == (package_dir / "source_retrieval.py").resolve()

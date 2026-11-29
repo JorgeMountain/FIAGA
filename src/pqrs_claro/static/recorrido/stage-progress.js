@@ -7,7 +7,7 @@ const checkKeys=['requester','respect','integrity'];
 const validType=value=>Boolean(typeNames[value]&&value!=='undetermined');
 
 // Counts describe saved work, never elapsed time or a presumed human approval.
-export function stageProgress({stage,title,message='',count=null,total=null,running=false,completed=[],stageComplete=false,warning=false,historical=false}){
+export function stageProgress({stage,title,message='',count=null,total=null,running=false,sweepWhileRunning=false,completed=[],stageComplete=false,warning=false,historical=false}){
   const known=Number.isInteger(total)&&total>0&&Number.isInteger(count)&&count>=0;
   const value=known?Math.min(count,total):null;
   const description=[title,message].filter(Boolean).join(' · ');
@@ -17,7 +17,8 @@ export function stageProgress({stage,title,message='',count=null,total=null,runn
     <div class="redaction-segments" role="progressbar" aria-label="Avance de ${stages[stage]}" aria-valuetext="${esc(description)}"${known&&!historical?` aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${value}"`:''}>${stages.map((name,index)=>{
       const active=index===stage,done=active?stageComplete:Boolean(completed[index]);
       const fill=done?1:active?fraction:0;
-      return `<span class="workflow-segment stage-${index}${active?' current':''}${done?' complete':''}${active&&running&&!known?' indeterminate':''}" style="--stage-fill:${Math.round(fill*100)}%" aria-hidden="true"><i></i></span>`;
+      const sweeping=active&&running&&(!known||sweepWhileRunning);
+      return `<span class="workflow-segment stage-${index}${active?' current':''}${done?' complete':''}${sweeping?' indeterminate':''}" style="--stage-fill:${Math.round(fill*100)}%" aria-hidden="true"><i></i></span>`;
     }).join('')}</div>
     <span class="redaction-count" aria-hidden="true">${known?`${value}/${total}`:Number.isInteger(total)&&total>0?`…/${total}`:'…'}</span>
   </section>`;

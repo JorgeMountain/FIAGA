@@ -284,6 +284,11 @@ def create_app(
     @app.get("/api/cases/{case_id}/pool/document.docx")
     def pool_document(case_id: str):
         return approved_document(pool.get(case_id), settings.data_dir)
+
+    @app.get("/api/cases/{case_id}/pool/document.pdf")
+    def pool_document_pdf(case_id: str):
+        return approved_document(pool.get(case_id), settings.data_dir, pdf=True)
+
     app.state.preanalysis = preanalysis
     app.include_router(preanalysis_router(preanalysis))
     app.state.library, app.state.sources = library, sources_service

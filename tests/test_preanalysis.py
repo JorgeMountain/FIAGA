@@ -178,7 +178,8 @@ def test_another_owner_stale_revision_and_changed_original_cannot_start(managed)
     assert app.state.management.get(cid)["started_at"] is None
 
 
-def test_warnings_and_provider_failure_need_specific_human_review(managed):
+@pytest.mark.parametrize("notes", [{}, {"requester": " Sí "}])
+def test_warnings_and_provider_failure_need_specific_human_review(managed, notes):
     app, client, cid, _, identifier, _, _ = managed
 
     class Unavailable:
@@ -192,7 +193,7 @@ def test_warnings_and_provider_failure_need_specific_human_review(managed):
     assert all(c["state"] == "unverified" for c in record["checks"].values())
     assert "Untrusted" not in str(record)
     prefix = f"/api/cases/{cid}"
-    for patch in ({"acknowledged": []}, {"notes": {}}, {"notes": {"requester": "x"}}):
+    for patch in ({"acknowledged": []}, {"notes": {"requester": "x" * 1501}}):
         assert (
             client.post(
                 prefix + "/preanalysis/start", json={**approval(record), **patch}
@@ -200,9 +201,13 @@ def test_warnings_and_provider_failure_need_specific_human_review(managed):
             == 422
         )
     assert identifier.calls == 0
-    assert client.post(prefix + "/preanalysis/start", json=approval(record)).status_code == 200
+    body = {**approval(record), "notes": notes}
+    assert client.post(prefix + "/preanalysis/start", json=body).status_code == 200
     wait_ready(client, cid)
     assert identifier.calls == 1
+    assert app.state.preanalysis.saved(cid)["approval"]["notes"] == {
+        key: value.strip() for key, value in notes.items()
+    }
 
 
 def test_ocr_failure_is_not_missing_data_and_cannot_be_bypassed(managed):

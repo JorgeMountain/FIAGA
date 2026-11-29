@@ -454,10 +454,45 @@ def _identity_tokens(text):
     )
 
 
+def _identity_token_matches(expected, observed):
+    if expected == observed:
+        return True
+    # Only regular Spanish trailing -s singular/plural variation on alphabetic
+    # words inside multi-word names; accents, digits and codes remain exact.
+    longer, shorter = (
+        (expected, observed) if len(expected) >= len(observed) else (observed, expected)
+    )
+    return (
+        len(shorter) >= 5
+        and len(longer) == len(shorter) + 1
+        and longer.endswith("s")
+        and longer[:-1] == shorter
+        and shorter.isalpha()
+        and shorter[-1] in "aeiouáéíóú"
+    )
+
+
+def _identity_tokens_match(needle, window):
+    if len(needle) != len(window):
+        return False
+    if needle == window:
+        return True
+    if len(needle) < 2:
+        return False
+    return all(
+        _identity_token_matches(expected, observed)
+        for expected, observed in zip(needle, window, strict=True)
+    )
+
+
 def _contains_identity(name, text):
     needle, haystack = _identity_tokens(name), _identity_tokens(text)
-    return bool(needle) and any(
-        haystack[i : i + len(needle)] == needle for i in range(len(haystack) - len(needle) + 1)
+    if not needle:
+        return False
+    size = len(needle)
+    return any(
+        _identity_tokens_match(needle, haystack[i : i + size])
+        for i in range(len(haystack) - size + 1)
     )
 
 
@@ -560,7 +595,7 @@ def _detail_evidence_quote(text, span, detail, member_index):
         return quote
     identity = _identity_tokens(detail["members"][member_index - 1]["quote"])
     if (len(identity) <= 1 or identity[0] not in {"el", "la", "los", "las"}
-            or _identity_tokens(quote) != identity[1:]):
+            or not _identity_tokens_match(identity[1:], _identity_tokens(quote))):
         return quote
     # A reviewer may select the complete name except its leading article. Read
     # only the immediately preceding token; do not remove articles from names,
@@ -569,7 +604,7 @@ def _detail_evidence_quote(text, span, detail, member_index):
     if article.casefold() != identity[0]:
         return quote  # Punctuation after the article is not contiguous identity.
     expanded, _, _ = _word_quote(text, span["word_start"] - 1, span["word_end"])
-    return expanded if _identity_tokens(expanded) == identity else quote
+    return expanded if _identity_tokens_match(identity, _identity_tokens(expanded)) else quote
 
 
 def materialize_planner_units(proposals, request, index, aliases):

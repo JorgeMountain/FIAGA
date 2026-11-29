@@ -13,7 +13,12 @@ from pqrs_claro.evidence_contract import apply_evidence_contract
 from pqrs_claro.independent_support import assess_with_independent_support
 from pqrs_claro.models import DomainError
 from pqrs_claro.review_service import ReviewService
-from pqrs_claro.source_assessment import OpenAISourceAssessor, _SourceSelection
+from pqrs_claro.source_assessment import (
+    OpenAISourceAssessor,
+    _IndependentLocatedSourceSelection,
+    _LocatedSourceSelection,
+    _SourceSelection,
+)
 from pqrs_claro.source_graph import build_source_graph
 
 
@@ -447,6 +452,8 @@ def test_source_reader_receives_hypotheses_separate_from_citable_passages():
     assert alternate["candidates"] == initial["candidates"]
     assert "confirmar o refutar" in calls[1]["instructions"]
     assert "fórmula genérica" in calls[1]["instructions"]
+    assert calls[0]["text_format"] is _LocatedSourceSelection
+    assert calls[1]["text_format"] is _IndependentLocatedSourceSelection
 
 
 @pytest.mark.parametrize(
@@ -592,3 +599,770 @@ def test_conflicting_native_sources_remain_auditable_with_separate_ocr_control()
     assert [(c["source_id"], c["quote"]) for c in conflict["citations"]] == [
         (s["source_id"], s["quote"]) for s in native
     ]
+    assert result["independent_read_reason"] == "alternate_missing"
+
+
+def _confirmed(finding, *, indexes=(0,), requirement_id="R1", hypothesis_index=0):
+    return {
+        **finding,
+        "independent_verifications": [
+            {
+                "requirement_id": requirement_id,
+                "hypothesis_index": hypothesis_index,
+                "status": "confirmed",
+                "coverage_indexes": list(indexes),
+                "explanation": "Los pasajes nativos acreditan el mismo contenido.",
+            }
+        ],
+    }
+
+
+def test_independent_read_passes_all_authorized_native_candidates_even_when_one_was_cited():
+    req, (ocr, native_p44) = example()
+    native_p3 = {
+        **native_p44,
+        "chunk_id": "guia:3:1:10",
+        "page": 3,
+        "quote": "Calendario de admisión 2027-1: Examen de admisión 26 y 27 de octubre de 2026.",
+    }
+    calls = []
+
+    def read(current, rows):
+        calls.append([r["chunk_id"] for r in rows])
+        if "_claims_to_verify" not in current:
+            return assessed(current, rows, selected=[ocr, native_p44])
+        return _confirmed(assessed(current, rows, selected=[native_p3, native_p44]))
+
+    result = assess_with_independent_support(req, [ocr, native_p3, native_p44], read)
+    assert calls == [
+        [ocr["chunk_id"], native_p3["chunk_id"], native_p44["chunk_id"]],
+        [native_p3["chunk_id"], native_p44["chunk_id"]],
+    ]
+    assert result["independent_read_status"] == "supported"
+    assert not result["missing"]
+
+
+@pytest.mark.parametrize(
+    ("ocr_title", "native_title", "question", "primary_claim", "alternate_claim"),
+    [
+        (
+            "Resolución Académica 00031 · 2026/08/14 · código 35233367",
+            "Guía técnica para aspirantes nuevos 2027-1 - V4",
+            "Indicar qué fechas establecía el calendario de la convocatoria 2027-1 para "
+            "presentar el examen de admisión.",
+            "El calendario de admisión 2027-1 señala el 26 y el 27 de octubre de 2026 "
+            "para el examen.",
+            "La Guía técnica para aspirantes nuevos 2027-1 - V4 señala que el examen de "
+            "admisión se efectuará el 26 y el 27 de octubre de 2026.",
+        ),
+        (
+            "Resolución 012 · 2025/02/10 · código 551",
+            "Manual de Matrículas",
+            "¿De cuánto es el descuento en la matrícula por certificado electoral?",
+            "La Resolución 012 establece un descuento del 10% en el valor de la matrícula "
+            "por presentar certificado electoral.",
+            "El Manual de Matrículas indica que el descuento en la matrícula por certificado "
+            "electoral corresponde al 10%.",
+        ),
+        (
+            "Acuerdo 088 · 2024/05/01 · código 120",
+            "Reglamento Estudiantil",
+            "¿Cuál es el plazo para solicitar revisión de calificaciones?",
+            "El Acuerdo 088 fija un plazo de cinco días hábiles para solicitar revisión "
+            "de calificaciones.",
+            "Según el Reglamento Estudiantil, la solicitud de revisión de calificaciones "
+            "debe presentarse en 5 días hábiles.",
+        ),
+        (
+            "Circular 09 · 2023/08/11 · código 400",
+            "Reglamento de Bibliotecas",
+            "¿Cuántos libros se pueden retirar en préstamo externo?",
+            "La Circular 09 permite retirar hasta 3 libros en préstamo externo.",
+            "En préstamo externo se pueden retirar hasta tres libros.",
+        ),
+    ],
+)
+def test_structured_independent_verification_works_across_domains(
+    ocr_title, native_title, question, primary_claim, alternate_claim
+):
+    req, (ocr, native) = example()
+    req["description"] = req["request_requirements"][0]["text"] = question
+    ocr.update(title=ocr_title, quote=primary_claim)
+    native.update(title=native_title, quote=alternate_claim)
+    primary = assessed(req, [ocr, native], primary_claim)
+    secondary = _confirmed(assessed(req, [native], alternate_claim))
+
+    def read(current, rows):
+        return secondary if "_claims_to_verify" in current else primary
+
+    result = assess_with_independent_support(req, [ocr, native], read)
+    assert result["independent_read_status"] == "supported"
+    assert result["status"] == "references_found" and not result["missing"]
+    assert [s["source_id"] for s in result["supports"]] == [native["source_id"]]
+    assert result["secondary_source_checks"][0]["blocks_approval"] is False
+
+
+@pytest.mark.parametrize(
+    ("primary_claim", "alternate_claim", "expected_invariant"),
+    [
+        (
+            "El calendario de admisión 2027-1 señala el 26 y el 27 de octubre de 2026 "
+            "para el examen.",
+            "El examen de admisión 2027-1 se efectuará el 26 y el 27 de noviembre de 2026.",
+            "numbers_dates",
+        ),
+        (
+            "La tarifa de matrícula tiene un descuento del 10% por certificado electoral.",
+            "La tarifa de matrícula tiene un descuento del 15% por certificado electoral.",
+            "numbers_dates",
+        ),
+        (
+            "La tarifa de matrícula tiene un descuento del 10% por certificado electoral.",
+            "La tarifa de matrícula tiene un recargo del 10% por certificado electoral.",
+            "qualifiers",
+        ),
+        (
+            "El plazo para solicitar revisión de calificaciones es de 5 días hábiles.",
+            "El plazo para solicitar revisión de calificaciones es de 5 días calendario.",
+            "qualifiers",
+        ),
+        (
+            "El calendario de admisión 2027-1 señala el 26 y el 27 de octubre de 2026 "
+            "para el examen.",
+            "Para 2027-1, el examen de admisión virtual se efectuará el 26 y el 27 de "
+            "octubre de 2026.",
+            "qualifiers",
+        ),
+        (
+            "El reglamento permite retirar hasta 3 libros en préstamo externo.",
+            "El reglamento no permite retirar hasta 3 libros en préstamo externo.",
+            "negations",
+        ),
+        (
+            "Para la convocatoria 2027-1, el examen de admisión se efectuará el 26 y 27 "
+            "de octubre de 2026.",
+            "Para la convocatoria 2027-1, el examen de admisión se realizó el 26 y 27 "
+            "de octubre de 2026.",
+            "modality",
+        ),
+        (
+            "Para la convocatoria 2027-1, el examen de admisión se efectuará el 26 y 27 "
+            "de octubre de 2026.",
+            "Para la convocatoria 2027-1, el examen de admisión se reprogramó para el 26 "
+            "y 27 de octubre de 2026.",
+            "modality",
+        ),
+        (
+            "Para la convocatoria 2027-1, el examen de admisión se efectuará el 26 y 27 "
+            "de octubre de 2026.",
+            "El examen de admisión se efectuará el 26 y 27 de octubre de 2026.",
+            "periods",
+        ),
+        (
+            "Los admitidos de 2026-2 pueden reservar cupo para 2027-1.",
+            "Los admitidos de 2027-1 pueden reservar cupo para 2026-2.",
+            "periods",
+        ),
+        (
+            "Para la convocatoria 2027-1, el examen de admisión se efectuará el 26 y 27 "
+            "de octubre de 2026.",
+            "El Consejo Académico dispuso que para 2027-1 el examen de admisión se "
+            "efectuará el 26 y 27 de octubre de 2026.",
+            "authorities",
+        ),
+        (
+            "El examen se realizaría el 26 y 27 de octubre de 2026.",
+            "La inscripción se realizaría el 26 y 27 de octubre de 2026.",
+            "topic_mismatch",
+        ),
+    ],
+)
+def test_deterministic_invariants_reject_false_confirmations_and_record_reason(
+    primary_claim, alternate_claim, expected_invariant
+):
+    req, (ocr, native) = example()
+    req["description"] = req["request_requirements"][0]["text"] = "Consulta institucional."
+    ocr["quote"] = primary_claim
+    native["quote"] = alternate_claim
+    primary = assessed(req, [ocr, native], primary_claim)
+    secondary = _confirmed(assessed(req, [native], alternate_claim))
+
+    def read(current, rows):
+        return secondary if "_claims_to_verify" in current else primary
+
+    result = assess_with_independent_support(req, [ocr, native], read)
+    assert result["independent_read_status"] == "insufficient"
+    assert result["independent_read_reason"] == "invariant_mismatch"
+    assert expected_invariant in result["independent_read_detail"]["failed_invariants"]
+    assert result["missing"] == primary["missing"]
+    assert not result.get("secondary_source_checks")
+
+
+def test_unconfirmed_hypothesis_and_provider_error_record_explicit_reasons():
+    req, (ocr, native) = example()
+    primary = assessed(req, [ocr, native])
+    unconfirmed = {
+        **assessed(req, [native]),
+        "independent_verifications": [
+            {
+                "requirement_id": "R1",
+                "hypothesis_index": 0,
+                "status": "unsupported",
+                "coverage_indexes": [],
+                "explanation": "Falta el período exacto en el pasaje.",
+            }
+        ],
+    }
+
+    result = assess_with_independent_support(
+        req, [ocr, native], lambda c, r: unconfirmed if "_claims_to_verify" in c else primary
+    )
+    assert result["independent_read_status"] == "insufficient"
+    assert result["independent_read_reason"] == "unconfirmed_hypothesis"
+    assert result["independent_read_detail"]["status"] == "unsupported"
+
+    def failing(current, rows):
+        if "_claims_to_verify" in current:
+            raise DomainError("Tiempo agotado.")
+        return primary
+
+    errored = assess_with_independent_support(req, [ocr, native], failing)
+    assert errored["independent_read_status"] == "error"
+    assert errored["independent_read_reason"] == "provider_error"
+
+
+def test_openai_assessor_materializes_and_repairs_hypothesis_verifications():
+    request, (_, native) = example()
+    hypotheses = [
+        {
+            "requirement_id": "R1",
+            "claims": [
+                {
+                    "claim": "El calendario de admisión 2027-1 señala el 26 y el 27 de octubre "
+                    "de 2026 para el examen.",
+                    "use": "attributed_content",
+                }
+            ],
+        }
+    ]
+    base_selection = {
+        "status": "references_found",
+        "summary": "La guía confirma las fechas.",
+        "warnings": [],
+        "missing": [],
+        "supports": [{"chunk_id": "C1", "reason": "Fechas del examen.", "role": "rule"}],
+        "declared_checks": [],
+        "coverage_complete": True,
+        "coverage": [
+            {
+                "aspect": "Fechas del examen",
+                "claim": "La Guía 2027-1 señala que el examen de admisión se efectuará el 26 "
+                "y el 27 de octubre de 2026.",
+                "use": "attributed_content",
+                "explanation": "Consta en el pasaje nativo.",
+                "citations": [{"chunk_id": "C1", "line_start": 1, "line_end": 1}],
+                "application": {
+                    "status": "not_requested",
+                    "uncertainty_indexes": [],
+                    "explanation": "Solo se consulta la fecha publicada.",
+                },
+            }
+        ],
+        "requirement_checks": [
+            {
+                "requirement_id": "R1",
+                "status": "supported",
+                "coverage_indexes": [0],
+                "missing_indexes": [],
+                "explanation": "Respaldado por la guía.",
+            }
+        ],
+        "uncertainties": [],
+    }
+    responses = [
+        _IndependentLocatedSourceSelection.model_validate(
+            {**base_selection, "hypothesis_verifications": []}
+        ),
+        _IndependentLocatedSourceSelection.model_validate(
+            {
+                **base_selection,
+                "hypothesis_verifications": [
+                    {
+                        "requirement_id": "R1",
+                        "hypothesis_index": 0,
+                        "status": "confirmed",
+                        "coverage_indexes": [0],
+                        "explanation": "Coinciden evento, período y fechas.",
+                    }
+                ],
+            }
+        ),
+    ]
+    calls = []
+
+    def parse(**kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(status="completed", output_parsed=responses[len(calls) - 1])
+
+    reader = OpenAISourceAssessor("test-not-real", "test-model")
+    reader.client.close()
+    reader.client = SimpleNamespace(responses=SimpleNamespace(parse=parse))
+    result = reader.assess({**request, "_claims_to_verify": hypotheses}, [native])
+    assert len(calls) == 2
+    assert "citation_repair" in json.loads(calls[1]["input"])
+    assert result["independent_verifications"] == [
+        {
+            "requirement_id": "R1",
+            "hypothesis_index": 0,
+            "status": "confirmed",
+            "coverage_indexes": [0],
+            "explanation": "Coinciden evento, período y fechas.",
+        }
+    ]
+
+
+def test_independent_read_strips_primary_ocr_title_framing_while_keeping_period_and_invariants():
+    req, (ocr, native) = example()
+    req["description"] = req["request_requirements"][0]["text"] = (
+        "Indicar qué fechas establecía el calendario de la convocatoria 2027-1 "
+        "para presentar el examen de admisión."
+    )
+    ocr.update(
+        title="Resolución Académica 00031 · 2026/08/14 · código 35233367",
+        quote="ARTICULO 1. Calendario de admisión semestre 2027-1: Examen 26 y 27 de octubre.",
+    )
+    native.update(
+        title="Guía técnica para aspirantes nuevos 2027-1 - V4",
+        quote="El examen de admisión se efectuará el 26 y el 27 de octubre de 2026.",
+    )
+    primary_claim = (
+        "La Resolución Académica 00031 presenta el calendario de admisión para el semestre "
+        "2027-1 y señala que el examen de admisión tendría lugar el 26 y 27 de octubre de 2026."
+    )
+    alternate_claim = (
+        "Según la Guía técnica para aspirantes nuevos 2027-1 - V4, el examen de admisión "
+        "se efectuará el 26 y el 27 de octubre de 2026."
+    )
+    primary = assessed(req, [ocr, native], primary_claim)
+    secondary = _confirmed(assessed(req, [native], alternate_claim))
+    seen_hypotheses = []
+
+    def read(current, rows):
+        if "_claims_to_verify" in current:
+            seen_hypotheses.append(current["_claims_to_verify"])
+            return secondary
+        return primary
+
+    result = assess_with_independent_support(req, [ocr, native], read)
+    assert len(seen_hypotheses) == 1
+    sent_claim = seen_hypotheses[0][0]["claims"][0]["claim"]
+    assert "Resolución Académica 00031" not in sent_claim
+    assert "2027-1" in sent_claim
+    assert "26 y 27 de octubre de 2026" in sent_claim
+    assert result["independent_read_status"] == "supported"
+    assert result["status"] == "references_found" and not result["missing"]
+    assert [s["source_id"] for s in result["supports"]] == [native["source_id"]]
+
+
+def test_independent_read_never_strips_non_support_authority_from_hypothesis():
+    req, (ocr, native) = example()
+    req["description"] = req["request_requirements"][0]["text"] = "Consulta sobre examen 2027-1."
+    ocr.update(title="Anexo escaneado", quote="El Consejo Académico fijó el 26 de octubre.")
+    native.update(
+        title="Guía técnica 2027-1",
+        quote="El examen de admisión para 2027-1 será el 26 de octubre de 2026.",
+    )
+    primary_claim = (
+        "El Consejo Académico señaló que el examen de admisión 2027-1 "
+        "será el 26 de octubre de 2026."
+    )
+    alternate_claim = "El examen de admisión 2027-1 será el 26 de octubre de 2026."
+    primary = assessed(req, [ocr, native], primary_claim)
+    secondary = _confirmed(assessed(req, [native], alternate_claim))
+    seen = []
+
+    def read(current, rows):
+        if "_claims_to_verify" in current:
+            seen.append(current["_claims_to_verify"][0]["claims"][0]["claim"])
+            return secondary
+        return primary
+
+    result = assess_with_independent_support(req, [ocr, native], read)
+    assert seen == [primary_claim]
+    assert result["independent_read_status"] == "insufficient"
+    assert result["independent_read_reason"] == "invariant_mismatch"
+    assert "authorities" in result["independent_read_detail"]["failed_invariants"]
+
+
+def test_independent_read_preserves_period_from_stripped_ocr_title_through_full_contract():
+    req, (ocr, native) = example()
+    req["description"] = req["request_requirements"][0]["text"] = (
+        "¿Qué fecha indica la convocatoria 2027-1 para el examen?"
+    )
+    ocr.update(
+        source_id="guia-ocr-2027",
+        document_id="guia-ocr-2027",
+        chunk_id="guia-ocr-2027:4:1:6",
+        page=4,
+        title="Guía de admisión 2027-1",
+        filename="guia_admision_2027_1.pdf",
+        quote="Convocatoria 2027-1: el examen de admisión se realizará el 26 de octubre.",
+    )
+    native.update(
+        source_id="res-nativa-2027",
+        document_id="res-nativa-2027",
+        chunk_id="res-nativa-2027:2:1:6",
+        page=2,
+        title="Calendario oficial 2027-1",
+        filename="calendario_oficial_2027_1.pdf",
+        quote="Para la convocatoria 2027-1, el examen de admisión se efectuará el 26 de octubre.",
+    )
+    primary_claim = (
+        "Conforme a la Guía de admisión 2027-1, el examen se realizará el 26 de octubre."
+    )
+    primary = assessed(req, [ocr, native], primary_claim, selected=[ocr])
+    seen_hypotheses = []
+
+    def read_matching_period(current, rows):
+        if "_claims_to_verify" not in current:
+            return primary
+        hyp = current["_claims_to_verify"][0]["claims"][0]["claim"]
+        seen_hypotheses.append(hyp)
+        return _confirmed(assessed(current, rows, hyp, selected=[native]))
+
+    verified = assess_with_independent_support(req, [ocr, native], read_matching_period)
+    contracted = apply_evidence_contract(req, verified)
+    assert len(seen_hypotheses) == 1
+    assert "Guía de admisión 2027-1" not in seen_hypotheses[0]
+    assert "2027-1" in seen_hypotheses[0]
+    assert "examen de admisión" in seen_hypotheses[0]
+    assert verified["independent_read_status"] == "supported"
+    assert contracted["status"] == "references_found"
+    assert [m for m in contracted["missing"] if m.get("blocks_approval")] == []
+    assert [(s["source_id"], s["page"], s["method"]) for s in contracted["supports"]] == [
+        ("res-nativa-2027", 2, "native")
+    ]
+
+    # Negative control: if the native source backs a different convocatoria (2026-1),
+    # verification must reject it and keep the OCR transcription gate open.
+    wrong_period_native = {
+        **native,
+        "source_id": "res-nativa-2026",
+        "document_id": "res-nativa-2026",
+        "chunk_id": "res-nativa-2026:2:1:6",
+        "title": "Calendario oficial 2026-1",
+        "quote": (
+            "Para la convocatoria 2026-1, el examen de admisión se efectuará el 26 de octubre."
+        ),
+    }
+
+    def read_wrong_period(current, rows):
+        if "_claims_to_verify" not in current:
+            return primary
+        wrong_claim = "Para el período 2026-1, el examen de admisión se realizará el 26 de octubre."
+        return _confirmed(assessed(current, rows, wrong_claim, selected=[wrong_period_native]))
+
+    rejected = assess_with_independent_support(req, [ocr, wrong_period_native], read_wrong_period)
+    rejected_contract = apply_evidence_contract(req, rejected)
+    assert rejected["independent_read_status"] == "insufficient"
+    assert "periods" in rejected["independent_read_detail"]["failed_invariants"]
+    assert rejected_contract["status"] == "needs_evidence"
+    assert [m["reason_code"] for m in rejected_contract["missing"]] == ["transcription"]
+
+
+@pytest.mark.parametrize(
+    ("ocr_title", "native_title", "native_quote", "expected_invariant"),
+    [
+        (
+            "Guía de admisión 2027/1",
+            "Calendario oficial 2026-1",
+            "Para la convocatoria 2026-1, el examen de admisión se realizará el 26 de octubre.",
+            "periods",
+        ),
+        (
+            "Guía de admisión 2027 - 1",
+            "Calendario oficial 2026-1",
+            "Para la convocatoria 2026-1, el examen de admisión se realizará el 26 de octubre.",
+            "periods",
+        ),
+        (
+            "Guía de admisión de posgrado 2027-1",
+            "Calendario oficial de pregrado 2027-1",
+            "Para la convocatoria 2027-1, el examen de admisión se realizará el 26 de octubre "
+            "únicamente para pregrado.",
+            "qualifiers",
+        ),
+    ],
+)
+def test_independent_read_rejects_period_spelling_and_academic_level_mismatches(
+    ocr_title, native_title, native_quote, expected_invariant
+):
+    req, (ocr, native) = example()
+    req["description"] = req["request_requirements"][0]["text"] = (
+        "¿En qué fecha se realizará el examen de admisión?"
+    )
+    ocr.update(
+        source_id="guia-ocr",
+        document_id="guia-ocr",
+        chunk_id="guia-ocr:4:1:6",
+        page=4,
+        title=ocr_title,
+        filename="guia_ocr.pdf",
+        quote="El examen se realizará el 26 de octubre.",
+    )
+    native.update(
+        source_id="fuente-nativa",
+        document_id="fuente-nativa",
+        chunk_id="fuente-nativa:2:1:6",
+        page=2,
+        title=native_title,
+        filename="fuente_nativa.pdf",
+        quote=native_quote,
+    )
+    primary_claim = f"Conforme a la {ocr_title}, el examen se realizará el 26 de octubre."
+    primary = assessed(req, [ocr, native], primary_claim, selected=[ocr])
+    seen = []
+
+    def literal_reader(current, rows):
+        if "_claims_to_verify" not in current:
+            return primary
+        hyp = current["_claims_to_verify"][0]["claims"][0]["claim"]
+        seen.append(hyp)
+        return _confirmed(assessed(current, rows, hyp, selected=[native]))
+
+    verified = assess_with_independent_support(req, [ocr, native], literal_reader)
+    contracted = apply_evidence_contract(req, verified)
+    assert len(seen) == 1
+    assert "2027-1" in seen[0]
+    if "posgrado" in ocr_title.casefold():
+        assert "posgrado" in seen[0].casefold()
+    assert verified["independent_read_status"] == "insufficient"
+    assert expected_invariant in verified["independent_read_detail"]["failed_invariants"]
+    assert contracted["status"] == "needs_evidence"
+    assert [s["source_id"] for s in contracted["supports"]] == ["guia-ocr"]
+    assert [m["reason_code"] for m in contracted["missing"]] == ["transcription"]
+
+
+@pytest.mark.parametrize(
+    "ocr_title",
+    [
+        "Guía de admisión de posgrado 2027-1",
+        "Guía de admisión de posgrado 2027/1",
+        "Guía de admisión de posgrado 2027 - 1",
+    ],
+)
+def test_independent_read_accepts_matching_normalized_period_and_academic_level(ocr_title):
+    req, (ocr, native) = example()
+    req["description"] = req["request_requirements"][0]["text"] = (
+        "¿En qué fecha se realizará el examen de admisión?"
+    )
+    ocr.update(
+        source_id="guia-ocr",
+        document_id="guia-ocr",
+        chunk_id="guia-ocr:4:1:6",
+        page=4,
+        title=ocr_title,
+        filename="guia_ocr.pdf",
+        quote="El examen se realizará el 26 de octubre.",
+    )
+    native.update(
+        source_id="fuente-nativa",
+        document_id="fuente-nativa",
+        chunk_id="fuente-nativa:2:1:6",
+        page=2,
+        title="Calendario oficial de posgrado 2027-1",
+        filename="calendario_posgrado_2027_1.pdf",
+        quote=(
+            "Para la convocatoria 2027-1 de posgrado, el examen de admisión se efectuará "
+            "el 26 de octubre."
+        ),
+    )
+    primary_claim = f"Conforme a la {ocr_title}, el examen se realizará el 26 de octubre."
+    primary = assessed(req, [ocr, native], primary_claim, selected=[ocr])
+    seen = []
+
+    def literal_reader(current, rows):
+        if "_claims_to_verify" not in current:
+            return primary
+        hyp = current["_claims_to_verify"][0]["claims"][0]["claim"]
+        seen.append(hyp)
+        return _confirmed(assessed(current, rows, hyp, selected=[native]))
+
+    verified = assess_with_independent_support(req, [ocr, native], literal_reader)
+    contracted = apply_evidence_contract(req, verified)
+    assert len(seen) == 1
+    assert "2027-1" in seen[0]
+    assert "posgrado" in seen[0].casefold()
+    assert verified["independent_read_status"] == "supported"
+    assert contracted["status"] == "references_found"
+    assert [m for m in contracted["missing"] if m.get("blocks_approval")] == []
+    assert [(s["source_id"], s["page"], s["method"]) for s in contracted["supports"]] == [
+        ("fuente-nativa", 2, "native")
+    ]
+
+
+@pytest.mark.parametrize(
+    "primary_claim",
+    [
+        (
+            "Conforme al Calendario académico 2026-2 y 2027-1, para el período 2027-1 "
+            "el examen de admisión se realizará el 26 de octubre de 2026."
+        ),
+        (
+            "Para el período 2027-1, el examen de admisión se realizará el 26 de octubre de 2026."
+        ),
+        (
+            "Conforme al Calendario académico 2026-2 y 2027-1, el examen de admisión "
+            "se realizará el 26 de octubre de 2026."
+        ),
+    ],
+)
+def test_independent_read_accepts_two_semester_ocr_calendar_title_for_matching_period(
+    primary_claim,
+):
+    req, (ocr, native) = example()
+    req["description"] = req["request_requirements"][0]["text"] = (
+        "¿Cuál es la fecha del examen de admisión para el período 2027-1?"
+    )
+    ocr.update(
+        source_id="cal-ocr-dual",
+        document_id="cal-ocr-dual",
+        chunk_id="cal-ocr-dual:4:1:6",
+        page=4,
+        title="Calendario académico 2026-2 y 2027-1",
+        filename="calendario_academico_2026_2_y_2027_1.pdf",
+        quote="Convocatoria 2027-1: el examen de admisión se realizará el 26 de octubre de 2026.",
+    )
+    native_2027 = {
+        **native,
+        "source_id": "guia-nativa-2027",
+        "document_id": "guia-nativa-2027",
+        "chunk_id": "guia-nativa-2027:2:1:6",
+        "page": 2,
+        "title": "Guía oficial de admisión 2027-1",
+        "filename": "guia_oficial_2027_1.pdf",
+        "quote": (
+            "Para el período 2027-1, el examen de admisión se efectuará el 26 de octubre de 2026."
+        ),
+    }
+    primary = assessed(req, [ocr, native_2027], primary_claim, selected=[ocr])
+    seen = []
+
+    def literal_reader(current, rows):
+        if "_claims_to_verify" not in current:
+            return primary
+        hyp = current["_claims_to_verify"][0]["claims"][0]["claim"]
+        seen.append(hyp)
+        return _confirmed(assessed(current, rows, hyp, selected=[rows[0]]))
+
+    verified = assess_with_independent_support(req, [ocr, native_2027], literal_reader)
+    contracted = apply_evidence_contract(req, verified)
+    assert len(seen) == 1
+    assert "2027-1" in seen[0]
+    assert "2026-2" not in seen[0]
+    assert verified["independent_read_status"] == "supported"
+    assert contracted["status"] == "references_found"
+    assert [m for m in contracted["missing"] if m.get("blocks_approval")] == []
+    assert [(s["source_id"], s["page"], s["method"]) for s in contracted["supports"]] == [
+        ("guia-nativa-2027", 2, "native")
+    ]
+
+    # Negative control: a native source attributing the same date only to 2026-2 stays pending.
+    native_2026_2 = {
+        **native,
+        "source_id": "guia-nativa-2026-2",
+        "document_id": "guia-nativa-2026-2",
+        "chunk_id": "guia-nativa-2026-2:2:1:6",
+        "page": 2,
+        "title": "Calendario oficial 2026-2",
+        "filename": "calendario_oficial_2026_2.pdf",
+        "quote": (
+            "Para el período 2026-2, el examen de admisión se efectuará el 26 de octubre de 2026."
+        ),
+    }
+    rejected = assess_with_independent_support(req, [ocr, native_2026_2], literal_reader)
+    rejected_contract = apply_evidence_contract(req, rejected)
+    assert rejected["independent_read_status"] == "insufficient"
+    assert rejected["independent_read_detail"]["failed_invariants"] == ["periods"]
+    assert rejected_contract["status"] == "needs_evidence"
+    assert [m["reason_code"] for m in rejected_contract["missing"]] == ["transcription"]
+    assert [s["source_id"] for s in rejected_contract["supports"]] == ["cal-ocr-dual"]
+
+
+@pytest.mark.parametrize(
+    ("ocr_title", "native_period"),
+    [
+        ("Guía de admisión 2027\u20132", "2027-2"),
+        ("Guía de admisión 2027\u20132", "2027\u20132"),
+        ("Guía de admisión 2027/2", "2027-2"),
+        ("Guía de admisión 2027 - 2", "2027\u20132"),
+    ],
+)
+def test_independent_read_unifies_en_dash_and_all_period_spellings(ocr_title, native_period):
+    req, (ocr, native) = example()
+    req["description"] = req["request_requirements"][0]["text"] = (
+        "¿En qué fecha se realizará el examen de admisión?"
+    )
+    ocr.update(
+        source_id="ocr-sem2",
+        document_id="ocr-sem2",
+        chunk_id="ocr-sem2:4:1:6",
+        page=4,
+        title=ocr_title,
+        filename="guia_sem2.pdf",
+        quote="El examen se realizará el 18 de octubre.",
+    )
+    native_sem2 = {
+        **native,
+        "source_id": "nat-sem2",
+        "document_id": "nat-sem2",
+        "chunk_id": "nat-sem2:2:1:6",
+        "page": 2,
+        "title": f"Calendario oficial {native_period}",
+        "filename": "calendario_sem2.pdf",
+        "quote": (
+            f"Para la convocatoria {native_period}, el examen de admisión "
+            "se efectuará el 18 de octubre."
+        ),
+    }
+    primary_claim = f"Conforme a la {ocr_title}, el examen se realizará el 18 de octubre."
+    primary = assessed(req, [ocr, native_sem2], primary_claim, selected=[ocr])
+    seen = []
+
+    def literal_reader(current, rows):
+        if "_claims_to_verify" not in current:
+            return primary
+        hyp = current["_claims_to_verify"][0]["claims"][0]["claim"]
+        seen.append(hyp)
+        return _confirmed(assessed(current, rows, hyp, selected=[rows[0]]))
+
+    verified = assess_with_independent_support(req, [ocr, native_sem2], literal_reader)
+    contracted = apply_evidence_contract(req, verified)
+    assert len(seen) == 1
+    assert "2027-2" in seen[0]
+    assert verified["independent_read_status"] == "supported"
+    assert contracted["status"] == "references_found"
+    assert [m for m in contracted["missing"] if m.get("blocks_approval")] == []
+    assert [(s["source_id"], s["page"], s["method"]) for s in contracted["supports"]] == [
+        ("nat-sem2", 2, "native")
+    ]
+
+    # Negative control: first semester with en-dash (2027–1) must stay needs_evidence.
+    native_sem1 = {
+        **native,
+        "source_id": "nat-sem1",
+        "document_id": "nat-sem1",
+        "chunk_id": "nat-sem1:2:1:6",
+        "page": 2,
+        "title": "Calendario oficial 2027\u20131",
+        "filename": "calendario_sem1.pdf",
+        "quote": (
+            "Para la convocatoria 2027\u20131, el examen de admisión se efectuará el 18 de octubre."
+        ),
+    }
+    rejected = assess_with_independent_support(req, [ocr, native_sem1], literal_reader)
+    rejected_contract = apply_evidence_contract(req, rejected)
+    assert rejected["independent_read_status"] == "insufficient"
+    assert rejected["independent_read_detail"]["failed_invariants"] == ["periods"]
+    assert rejected_contract["status"] == "needs_evidence"
+    assert [m["reason_code"] for m in rejected_contract["missing"]] == ["transcription"]

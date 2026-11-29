@@ -9,6 +9,7 @@
 .expediente-workspace .text-button,.expediente-heading .text-button{font-size:15px;font-weight:400;border:0;background:transparent;padding:0;color:var(--work-green);text-underline-offset:3px}
 .expediente-back{display:inline-flex;align-items:center;gap:12px;margin-bottom:12px;color:var(--color-muted)!important}
 .expediente-heading h1{font-size:32px;font-weight:700;letter-spacing:-.6px;line-height:1.2;margin:0 0 5px}
+.expediente-heading > h1:focus { outline: none; }
 .expediente-subtitle{font-size:19px;color:var(--muted);margin:0}
 .expediente-meta{display:flex;align-items:center;gap:22px;min-height:40px;margin:12px 0 12px;font-size:15px;flex-wrap:wrap}
 .expediente-file{display:flex;align-items:center;gap:14px;min-width:0;overflow-wrap:anywhere}.expediente-file>svg{width:26px;height:26px}

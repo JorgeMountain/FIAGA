@@ -21,9 +21,12 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 
 from profile_full_library_retrieval import (
+    BASELINE,
     COMMON,
     ROOT,
     baseline_module,
+    export_baseline_ref,
+    git_head_info,
     load_full_library,
     prepare_runtime,
 )
@@ -124,14 +127,30 @@ def source_catalog(scope):
 
 
 def run_retrieval(
-    output, chunks, terms, scope, manifest, saved, content, rubric, only, baseline_results=None
+    output,
+    chunks,
+    terms,
+    scope,
+    manifest,
+    saved,
+    content,
+    rubric,
+    only,
+    baseline_results=None,
+    *,
+    baseline_path=BASELINE,
+    baseline_meta=None,
 ):
     from pqrs_claro import source_retrieval as candidate
     from pqrs_claro import source_semantic
 
-    baseline = baseline_module("source_retrieval")
+    baseline = baseline_module("source_retrieval", baseline_path)
     baseline_index, semantic, setup = prepare_runtime(
-        chunks, terms, COMMON / "profile", semantic_module=source_semantic
+        chunks,
+        terms,
+        COMMON / "profile",
+        semantic_module=source_semantic,
+        baseline_path=baseline_path,
     )
     candidate_index = candidate.RetrievalIndex(chunks, prepared_terms=terms)
     requests = fixture_requests(content, scope, saved)
@@ -225,10 +244,12 @@ def run_retrieval(
             "corpus_sha256": manifest["corpus_sha256"],
             "sources": manifest["source_count"],
             "chunks": len(chunks),
+            "baseline": baseline_meta or {"path": str(baseline_path)},
+            "candidate_git": git_head_info(),
             "setup": setup,
             "rows": rows,
             "method": (
-                "Same sealed corpus and questions; master results/timings reused from the "
+                "Same sealed corpus and questions; baseline results/timings reused from the "
                 "previous run. Candidate timed independently with a prepared semantic index."
                 if baseline_results is not None else
                 "Alternating order within one process; prepared semantic cache and model shared, "
@@ -238,7 +259,9 @@ def run_retrieval(
     )
 
 
-def run_reader(output, chunks, terms, scope, manifest, only):
+def run_reader(
+    output, chunks, terms, scope, manifest, only, *, baseline_path=BASELINE, baseline_meta=None
+):
     from pqrs_claro import source_retrieval, source_semantic
     from pqrs_claro.config import Settings
     from pqrs_claro.evidence_contract import apply_evidence_contract, catalog_audit, group_checks
@@ -277,9 +300,13 @@ def run_reader(output, chunks, terms, scope, manifest, only):
         for variant in ["master", "candidate"] if number % 2 == 0 else ["candidate", "master"]:
             jobs.append((row, variant))
     assert len(jobs) <= 32, "Bounded A/B round: maximum 16 questions times 2 modes"
-    baseline = baseline_module("source_retrieval")
+    baseline = baseline_module("source_retrieval", baseline_path)
     old_index, semantic, setup = prepare_runtime(
-        chunks, terms, COMMON / "profile", semantic_module=source_semantic
+        chunks,
+        terms,
+        COMMON / "profile",
+        semantic_module=source_semantic,
+        baseline_path=baseline_path,
     )
     indices = {
         "master": old_index,
@@ -408,6 +435,8 @@ def run_reader(output, chunks, terms, scope, manifest, only):
             "model": settings.model,
             "tier": settings.source_service_tier,
             "corpus_sha256": manifest["corpus_sha256"],
+            "baseline": baseline_meta or {"path": str(baseline_path)},
+            "candidate_git": git_head_info(),
             "reader_batch_wall_seconds": time.perf_counter() - start,
             "jobs": len(jobs),
             "runtime_setup": setup,
@@ -428,6 +457,16 @@ def main():
     parser.add_argument("--run-api", action="store_true")
     parser.add_argument("--only", nargs="*")
     parser.add_argument("--baseline-results", type=Path)
+    baseline_src = parser.add_mutually_exclusive_group()
+    baseline_src.add_argument(
+        "--baseline-ref",
+        help="Exact git ref/commit to export and compare against instead of historical baseline.",
+    )
+    baseline_src.add_argument(
+        "--baseline-path",
+        type=Path,
+        help="Path to an exported src/pqrs_claro package directory used as the baseline arm.",
+    )
     suites = parser.add_mutually_exclusive_group()
     suites.add_argument("--holdout", action="store_true",
                         help="Use only the independently sealed additional cases.")
@@ -436,6 +475,20 @@ def main():
     args = parser.parse_args()
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["TRANSFORMERS_OFFLINE"] = "1"
+    args.output.mkdir(parents=True, exist_ok=True)
+    if args.baseline_ref:
+        baseline_path, baseline_commit = export_baseline_ref(args.baseline_ref, args.output)
+        baseline_meta = {
+            "ref": args.baseline_ref,
+            "commit": baseline_commit,
+            "path": str(baseline_path),
+        }
+    elif args.baseline_path:
+        baseline_path = args.baseline_path
+        baseline_meta = {"ref": None, "commit": None, "path": str(baseline_path)}
+    else:
+        baseline_path = BASELINE
+        baseline_meta = {"ref": "historical-baseline-master", "commit": None, "path": str(BASELINE)}
     fixtures = ROOT / "tests/fixtures"
     prefix = "full_library_retrieval_holdout" if args.holdout else "full_library_retrieval"
     content_path = fixtures / (prefix + "_content.json")
@@ -449,7 +502,6 @@ def main():
     if args.all_cases:
         inputs.extend((extra_content, extra_rubric))
     fixture_seal = {str(p.relative_to(ROOT)): sha(p) for p in inputs}
-    args.output.mkdir(parents=True, exist_ok=True)
     seal = args.output / "fixtures-seal.json"
     if seal.exists():
         assert read(seal) == fixture_seal
@@ -463,9 +515,20 @@ def main():
         if previous.exists():
             assert read(previous) == code_seal, "Use a new round directory after code changes"
         save(previous, code_seal)
-    chunks, terms, scope, manifest, saved = load_full_library(COMMON / "profile")
+    chunks, terms, scope, manifest, saved = load_full_library(
+        COMMON / "profile", baseline_path=baseline_path
+    )
     if args.run_api:
-        run_reader(args.output, chunks, terms, scope, manifest, args.only)
+        run_reader(
+            args.output,
+            chunks,
+            terms,
+            scope,
+            manifest,
+            args.only,
+            baseline_path=baseline_path,
+            baseline_meta=baseline_meta,
+        )
     else:
         content = read(content_path)
         rubric = read(rubric_path)
@@ -487,6 +550,8 @@ def main():
             rubric,
             args.only,
             args.baseline_results,
+            baseline_path=baseline_path,
+            baseline_meta=baseline_meta,
         )
 
 

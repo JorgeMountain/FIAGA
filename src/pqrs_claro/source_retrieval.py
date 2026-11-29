@@ -12,6 +12,8 @@ from collections import Counter, OrderedDict, defaultdict
 from functools import lru_cache
 from typing import Any
 
+from .periods import extract_periods as _extract_normalized_periods
+from .request_requirements import build_requirements
 from .source_context import _scope_quotes
 from .source_documents import (
     NORM_DOCUMENT_KINDS,
@@ -211,7 +213,7 @@ class RetrievalIndex:
         cached = identities.get(key)
         if cached and cached[0] == title and cached[1] == filename and cached[2] == quote:
             return cached[3]
-        identity = document_matches(request, chunk, kind)
+        identity = document_matches(request, chunk, kind, document_number=number)
         named = bool(identity and number and re.search(
             rf"(?<!\d){re.escape(number)}(?!\d)", f"{title} {filename}",
         ))
@@ -297,6 +299,7 @@ def _rank(request, eligible, *, index=None, query=None, statistics=None):
                 count + 1.5 * (0.25 + 0.75 * lengths[position] / average_length)
             )
             matches.setdefault(position, []).append(term)
+    check_identity = bool(document_kind and document_kind != "documento")
     ranked: list[dict[str, Any]] = []
     for position, score in scores.items():
         chunk = eligible[position]
@@ -305,7 +308,11 @@ def _rank(request, eligible, *, index=None, query=None, statistics=None):
             # Una petición repetida en un correo puede coincidir con más palabras
             # que el archivo pedido. Reservamos prioridad para indicios del objeto
             # y su número, sin atribuirle autenticidad, entrega ni revisión.
-            identity_rank = index.identity(request, chunk, document_kind, document_number)
+            identity_rank = (
+                index.identity(request, chunk, document_kind, document_number)
+                if check_identity
+                else 0
+            )
             ranked.append(
                 {
                     **chunk,
@@ -346,15 +353,152 @@ def _eligible_chunks(request, chunks):
             and source_in_scope(request, row)]
 
 
+_SPANISH_MONTH_NUM = {
+    "enero": 1, "febrero": 2, "marzo": 3, "abril": 4,
+    "mayo": 5, "junio": 6, "julio": 7, "agosto": 8,
+    "septiembre": 9, "setiembre": 9, "octubre": 10, "noviembre": 11, "diciembre": 12,
+}
+_FULL_DATE_ES_RE = re.compile(
+    r"\b(\d{1,2})\s+de\s+(enero|febrero|marzo|abril|mayo|junio|julio|agosto|"
+    r"septiembre|setiembre|octubre|noviembre|diciembre)\s+(?:de|del)\s+((?:19|20|21)\d{2})\b"
+)
+_FULL_DATE_ISO_RE = re.compile(
+    r"(?<!\d)((?:19|20|21)\d{2})[-/.](\d{1,2})[-/.](\d{1,2})(?!\d)"
+)
+_FULL_DATE_DMY_RE = re.compile(
+    r"(?<!\d)(\d{1,2})[-/.](\d{1,2})[-/.]((?:19|20|21)\d{2})(?!\d)"
+)
+_DAY_MONTH_ES_RE = re.compile(
+    r"\b(\d{1,2})\s+de\s+(enero|febrero|marzo|abril|mayo|junio|julio|agosto|"
+    r"septiembre|setiembre|octubre|noviembre|diciembre)\b"
+)
+_EXPLICIT_DAY_RE = re.compile(r"\bdia\s+(\d{1,2})\b")
+
+
+def _extract_full_dates(text: str) -> frozenset[tuple[int, int, int]]:
+    if not text:
+        return frozenset()
+    plain = _plain_lexical_text(str(text).replace("+", " ").replace("_", " "))
+    found: set[tuple[int, int, int]] = set()
+    for day_s, month_name, year_s in _FULL_DATE_ES_RE.findall(plain):
+        day, year = int(day_s), int(year_s)
+        if 1 <= day <= 31:
+            found.add((year, _SPANISH_MONTH_NUM[month_name], day))
+    for year_s, month_s, day_s in _FULL_DATE_ISO_RE.findall(plain):
+        year, month, day = int(year_s), int(month_s), int(day_s)
+        if 1 <= month <= 12 and 1 <= day <= 31:
+            found.add((year, month, day))
+    for day_s, month_s, year_s in _FULL_DATE_DMY_RE.findall(plain):
+        day, month, year = int(day_s), int(month_s), int(year_s)
+        if 1 <= month <= 12 and 1 <= day <= 31:
+            found.add((year, month, day))
+    return frozenset(found)
+
+
+def _row_explicit_dates(row) -> frozenset[tuple[int, int, int]]:
+    meta = " ".join(
+        str(row.get(key) or "")
+        for key in ("document_date_text", "title", "filename", "historical_group")
+    )
+    return _extract_full_dates(meta)
+
+
+def _row_explicit_periods(row) -> frozenset[str]:
+    sector = row.get("sector")
+    sector_period = (
+        row.get("sector_period")
+        or (sector.get("period") if isinstance(sector, dict) else None)
+        or row.get("period")
+        or ""
+    )
+    meta = " ".join(
+        str(row.get(key) or "")
+        for key in ("title", "filename", "historical_group", "document_date_text")
+    )
+    return _extract_normalized_periods(f"{sector_period} {meta}")
+
+
+_KNOWN_ISSUER_PATTERNS = (
+    ("consejo academico", re.compile(r"\bconsejo\s+academico\b")),
+    ("consejo superior", re.compile(r"\bconsejo\s+superior(?:\s+universitario)?\b")),
+    ("consejo de facultad", re.compile(r"\bconsejo\s+de\s+facultad\b")),
+    ("consejo de instituto", re.compile(r"\bconsejo\s+de\s+instituto\b")),
+    ("consejo de escuela", re.compile(r"\bconsejo\s+de\s+escuela\b")),
+    ("consejo de sede", re.compile(r"\bconsejo\s+de\s+sede\b")),
+    ("rectoria", re.compile(r"\brectoria\b")),
+    ("vicerrectoria academica", re.compile(r"\bvicerrectoria\s+academica\b")),
+    ("vicerrectoria de docencia", re.compile(r"\bvicerrectoria\s+de\s+docencia\b")),
+    ("vicerrectoria de extension", re.compile(r"\bvicerrectoria\s+de\s+extension\b")),
+    ("vicerrectoria de investigacion", re.compile(r"\bvicerrectoria\s+de\s+investigacion\b")),
+    ("vicerrectoria administrativa", re.compile(r"\bvicerrectoria\s+administrativa\b")),
+    ("vicerrectoria general", re.compile(r"\bvicerrectoria\s+general\b")),
+    ("secretaria general", re.compile(r"\bsecretaria\s+general\b")),
+    ("decanatura", re.compile(r"\bdecanatura\b")),
+    ("comite de admision", re.compile(r"\bcomite\s+de\s+admision(?:es)?\b")),
+    ("comite de posgrado", re.compile(r"\bcomite\s+de\s+posgrado(?:s)?\b")),
+    (
+        "departamento de admisiones y registro",
+        re.compile(r"\bdepartamento\s+de\s+admisiones\s+y\s+registro\b"),
+    ),
+    ("direccion de admisiones", re.compile(r"\bdireccion\s+de\s+admisiones\b")),
+    (
+        "ministerio de educacion",
+        re.compile(r"\bministerio\s+de\s+educacion(?:\s+nacional)?\b"),
+    ),
+    ("corte constitucional", re.compile(r"\bcorte\s+constitucional\b")),
+    ("consejo de estado", re.compile(r"\bconsejo\s+de\s+estado\b")),
+)
+
+
+def _normalize_issuer(text: str) -> str:
+    norm = " ".join(_plain_lexical_text(str(text or "")).split())
+    if norm == "consejo superior universitario":
+        return "consejo superior"
+    if norm == "ministerio de educacion nacional":
+        return "ministerio de educacion"
+    return norm
+
+
+def _extract_known_issuers(text: str) -> frozenset[str]:
+    if not text:
+        return frozenset()
+    plain = _plain_lexical_text(str(text).replace("+", " ").replace("_", " "))
+    return frozenset(name for name, pattern in _KNOWN_ISSUER_PATTERNS if pattern.search(plain))
+
+
+def _row_explicit_issuer(row) -> str:
+    sector = row.get("sector")
+    raw_issuer = (
+        row.get("sector_issuer")
+        or (sector.get("issuer") if isinstance(sector, dict) else None)
+        or row.get("issuer")
+        or ""
+    )
+    normalized = _normalize_issuer(raw_issuer)
+    if normalized:
+        return normalized
+    meta = " ".join(
+        str(row.get(key) or "") for key in ("title", "filename", "historical_group")
+    )
+    found = _extract_known_issuers(meta)
+    return next(iter(found)) if len(found) == 1 else ""
+
+
 class _PassageGroups:
     """Rows of one authorized request, grouped in input order by source version."""
 
-    def __init__(self, eligible):
+    def __init__(self, eligible, *, sector_labels=None):
         self.rows = eligible
         self.by_id = {}
         self.by_source = defaultdict(list)
         self.historical = []
         self._ordered = {}
+        self.sector_labels = sector_labels or {}
+        self._source_periods = {}
+        self._cover_periods = {}
+        self._source_issuer = {}
+        self._source_dates = {}
+        self._catalog_issuers = None
         # Only lexical rankings for bodies actually searched in this request.
         self.body_rankings = {}
         for row in eligible:
@@ -362,6 +506,83 @@ class _PassageGroups:
             self.by_source[row["source_id"]].append(row)
             if row.get("category") == "historical_response":
                 self.historical.append(row)
+
+    def known_catalog_issuers(self):
+        if self._catalog_issuers is None:
+            found = set()
+            for entry in self.sector_labels.values():
+                if isinstance(entry, dict) and entry.get("issuer"):
+                    norm = _normalize_issuer(entry["issuer"])
+                    if len(norm) >= 4:
+                        found.add(norm)
+            self._catalog_issuers = frozenset(found)
+        return self._catalog_issuers
+
+    def source_issuer(self, source_id):
+        if source_id not in self._source_issuer:
+            label = self.sector_labels.get(source_id)
+            label_issuer = (
+                _normalize_issuer(label.get("issuer") or "")
+                if isinstance(label, dict)
+                else ""
+            )
+            if label_issuer:
+                self._source_issuer[source_id] = label_issuer
+            else:
+                group = self.by_source.get(source_id) or ()
+                explicit = _row_explicit_issuer(group[0]) if group else ""
+                if explicit:
+                    self._source_issuer[source_id] = explicit
+                else:
+                    cover_found = set()
+                    for row in group:
+                        if row.get("page") == 1:
+                            cover_found.update(_extract_known_issuers(row.get("quote") or ""))
+                    self._source_issuer[source_id] = (
+                        next(iter(cover_found)) if len(cover_found) == 1 else ""
+                    )
+        return self._source_issuer[source_id]
+
+    def cover_periods(self, source_id):
+        if source_id not in self._cover_periods:
+            group = self.by_source.get(source_id) or ()
+            found = set()
+            for row in group:
+                if row.get("page") == 1:
+                    found.update(_extract_normalized_periods(row.get("quote") or ""))
+            self._cover_periods[source_id] = frozenset(found)
+        return self._cover_periods[source_id]
+
+    def source_periods(self, source_id):
+        if source_id not in self._source_periods:
+            label = self.sector_labels.get(source_id)
+            label_period = label.get("period") if isinstance(label, dict) else None
+            explicit = _extract_normalized_periods(label_period or "")
+            group = self.by_source.get(source_id) or ()
+            if not explicit and group:
+                explicit = _row_explicit_periods(group[0])
+            if explicit:
+                self._source_periods[source_id] = explicit
+            else:
+                cover = self.cover_periods(source_id)
+                self._source_periods[source_id] = cover if len(cover) == 1 else frozenset()
+        return self._source_periods[source_id]
+
+    def source_dates(self, source_id):
+        if source_id not in self._source_dates:
+            group = self.by_source.get(source_id) or ()
+            explicit = _row_explicit_dates(group[0]) if group else frozenset()
+            if explicit:
+                self._source_dates[source_id] = explicit
+            else:
+                cover_dates = set()
+                for row in group:
+                    if row.get("page") == 1:
+                        cover_dates.update(_extract_full_dates(row.get("quote") or ""))
+                self._source_dates[source_id] = (
+                    frozenset(cover_dates) if len(cover_dates) == 1 else frozenset()
+                )
+        return self._source_dates[source_id]
 
     def following(self, anchor, limit):
         source = anchor["source_id"]
@@ -460,7 +681,7 @@ def _baseline(
     }
     counts: Counter[str] = Counter()
     seen: set[str] = set()
-    terms: list[set[str]] = []
+    terms: list[tuple[set[str], frozenset[str], str, frozenset[tuple[int, int, int]]]] = []
 
     def add(row, deduplicate=True):
         document_id, chunk_id = str(row["document_id"]), str(row["chunk_id"])
@@ -471,15 +692,21 @@ def _baseline(
         ):
             return False
         words = set(tokenize(row["quote"]))
+        row_periods = passages.source_periods(row["source_id"])
+        row_issuer = passages.source_issuer(row["source_id"])
+        row_dates = passages.source_dates(row["source_id"])
         if deduplicate and any(
-            len(words & previous) / max(1, len(words | previous)) >= .82
-            for previous in terms
+            prev_periods == row_periods
+            and prev_issuer == row_issuer
+            and prev_dates == row_dates
+            and len(words & previous) / max(1, len(words | previous)) >= .82
+            for previous, prev_periods, prev_issuer, prev_dates in terms
         ):
             return False
         selected.append(row)
         counts[document_id] += 1
         seen.add(chunk_id)
-        terms.append(words)
+        terms.append((words, row_periods, row_issuer, row_dates))
         return True
 
     for row in general:
@@ -530,14 +757,18 @@ def _topic_variant(word):
     return re.escape(word), (word,)
 
 
-def _topic_passages(request, eligible, *, index=None, postings=None, originals=None):
+def _topic_passages(
+    request, eligible, *, index=None, postings=None, originals=None, passages=None
+):
     """Busca el tema breve en el cuerpo, sin que el título del archivo lo suplante.
 
     Las variantes sólo amplían candidatos. No acreditan equivalencia jurídica,
     pertinencia, vigencia ni identidad del documento solicitado.
     """
     generic = {"tramite", "obtener", "pasos", "seguir", "necesarios", "necesarias",
-               "solicitante", "persona", "identificar", "explicar", "solicitud"}
+               "solicitante", "persona", "identificar", "explicar", "solicitud",
+               "presentar", "realizar", "efectuar", "hacer", "consultar", "conocer",
+               "saber", "recibir", "enviar", "entregar", "pedir", "revisar", "verificar"}
     words = [word for word in tokenize(str(request.get("title") or ""))
              if word not in generic]
     if len(words) < 2:
@@ -547,6 +778,8 @@ def _topic_passages(request, eligible, *, index=None, postings=None, originals=N
     pairs = list(zip(words, words[1:]))[:4]
     patterns = [re.compile(r"\b" + variants[left][0] + r"\b(?:\W+\w+){0,3}\W+\b"
                            + variants[right][0] + r"\b") for left, right in pairs]
+    combined_pattern = re.compile("|".join(f"(?:{pattern.pattern})" for pattern in patterns))
+    word_patterns = [re.compile(r"\b" + variants[word][0] + r"\b") for word in words]
     candidates = eligible
     if index is not None:
         required = dict.fromkeys(word for pair in pairs for word in pair)
@@ -573,22 +806,52 @@ def _topic_passages(request, eligible, *, index=None, postings=None, originals=N
     matches, expanded, seen = [], set(words), set()
     for row in candidates:
         body = _plain_lexical_text(row["quote"])
-        if any(pattern.search(body) for pattern in patterns):
+        if combined_pattern.search(body):
             normalized = " ".join(body.split())
-            if normalized in seen:
+            period_key = (
+                passages.source_periods(row["source_id"])
+                if passages is not None
+                else _row_explicit_periods(row)
+            )
+            issuer_key = (
+                passages.source_issuer(row["source_id"])
+                if passages is not None
+                else _row_explicit_issuer(row)
+            )
+            date_key = (
+                passages.source_dates(row["source_id"])
+                if passages is not None
+                else _row_explicit_dates(row)
+            )
+            dedup_key = (normalized, period_key, issuer_key, date_key)
+            if dedup_key in seen:
                 continue
-            seen.add(normalized)
+            seen.add(dedup_key)
             # Las formas que activaron la coincidencia también deben puntuar;
             # «certificados académicos» no contiene literalmente «constancia académica».
-            for word in words:
-                expanded.update(re.findall(r"\b" + variants[word][0] + r"\b", body))
+            for pattern in word_patterns:
+                expanded.update(pattern.findall(body))
             # Puntuar el contenido del pasaje; un nombre largo no añade evidencia.
             matches.append({**row, "title": ""})
     if not matches:
         return []
     if originals is None:
         originals = {row["chunk_id"]: row for row in eligible}
-    ranked = _rank({}, matches, query=" ".join(sorted(expanded)))
+    description_terms = set(tokenize(str(request.get("description") or ""))) - generic
+    ranking_query = " ".join(sorted(expanded | description_terms))
+    ranked = _rank({}, matches, query=ranking_query)
+    period_query = _calendar_scope_query(request)
+    ranked.sort(
+        key=lambda row: (
+            _period_concordance(period_query, originals[row["chunk_id"]], passages=passages),
+            _full_date_concordance(period_query, originals[row["chunk_id"]], passages=passages),
+            _issuer_concordance(period_query, originals[row["chunk_id"]], passages=passages),
+            row["score"],
+            originals[row["chunk_id"]].get("category") not in HISTORICAL_CATEGORIES,
+            originals[row["chunk_id"]].get("review_status") == "reviewed",
+        ),
+        reverse=True,
+    )
     return [originals[row["chunk_id"]] for row in _document_budget(ranked, 12)]
 
 
@@ -711,7 +974,9 @@ def _targeted_passages(request, eligible, *, index, passages=None):
     return result
 
 
-def _retrieve_base(request, chunks, limit=24, *, index=None, semantic=None, capture=None):
+def _retrieve_base(
+    request, chunks, limit=24, *, index=None, semantic=None, capture=None, sector_labels=None
+):
     """Combina consulta atómica, contexto, identidad, entidades y significado.
 
     Conserva resultados léxicos útiles y abre espacio a fuentes complementarias.
@@ -725,12 +990,35 @@ def _retrieve_base(request, chunks, limit=24, *, index=None, semantic=None, capt
     query = " ".join(str(request.get(k) or "") for k in ("title", "description"))
     if not tokenize(query) or not eligible:
         return []
-    passages = _PassageGroups(eligible)
+    passages = _PassageGroups(eligible, sector_labels=sector_labels)
     index = index or RetrievalIndex(eligible)
     # These channels read the same ordered, permission-filtered rows. Resolve
     # their shared postings once. Subset rankings below resolve their own IDF.
     statistics = index.statistics(eligible)
     general = _rank(request, eligible, index=index, statistics=statistics)
+    period_query = _calendar_scope_query(request)
+    has_period = bool(_query_period_scope(period_query)[0])
+    has_date = any(_query_date_scope(period_query))
+    has_issuer = bool(_query_requested_issuers(period_query, passages=passages))
+    if general and (has_period or has_date or has_issuer):
+        # Only tie-break the top prefix (plus any equal-score tail) to keep retrieval fast.
+        cut = min(len(general), 64)
+        boundary = (general[cut - 1]["document_identity_rank"], general[cut - 1]["score"])
+        while cut < len(general) and (
+            general[cut]["document_identity_rank"], general[cut]["score"]
+        ) == boundary:
+            cut += 1
+        general[:cut] = sorted(
+            general[:cut],
+            key=lambda chunk: (
+                -chunk["document_identity_rank"],
+                -chunk["score"],
+                -_period_concordance(period_query, chunk, passages=passages) if has_period else 0,
+                -_full_date_concordance(period_query, chunk, passages=passages) if has_date else 0,
+                -_issuer_concordance(period_query, chunk, passages=passages) if has_issuer else 0,
+                str(chunk["chunk_id"]),
+            ),
+        )
     baseline = _baseline(request, eligible, limit, index=index, ranked=general, passages=passages)
     channels = {"lexical": baseline}
     context_queries = request.get("retrieval_queries") or [request.get("retrieval_context", "")]
@@ -772,7 +1060,7 @@ def _retrieve_base(request, chunks, limit=24, *, index=None, semantic=None, capt
         and row["quote"] == authorized[row["chunk_id"]]["quote"]
     ] for name, rows in channels.items()}
     if capture is not None:
-        capture.update(passages=passages, index=index, channels=channels)
+        capture.update(passages=passages, index=index, channels=channels, statistics=statistics)
     selected, seen, counts = [], set(), Counter()
     requested_documents = {c["document_id"] for c in general
                            if c.get("document_identity_rank", 0)}
@@ -800,21 +1088,34 @@ def _retrieve_base(request, chunks, limit=24, *, index=None, semantic=None, capt
             add(row, "lexical")
     # Las preguntas por fechas necesitan pasajes con fechas explícitas, no solo
     # apartados que repitan "presentación", "calendario" o "convocatoria".
-    for row in _date_passages(request, eligible, index=index, postings=statistics[2]):
+    for row in _date_passages(
+        request, eligible, index=index, postings=statistics[2], passages=passages
+    ):
         add(row, "calendar")
     ranked_by_id = {row["chunk_id"]: row for row in general}
     # Reserva el tema del título atómico antes del cupo de contestaciones previas.
     # Así las fórmulas genéricas de otros trámites no ocupan toda la selección.
     for row in _topic_passages(request, eligible, index=index, postings=statistics[2],
-                               originals=authorized)[:6]:
+                               originals=authorized, passages=passages)[:6]:
         add(ranked_by_id.get(row["chunk_id"], row), "topic")
     # El asunto ayuda a localizar el documento; la pregunta atómica selecciona
     # su contenido. Una portada coincidente no sustituye el pasaje de respuesta.
     for row in _baseline_document_content(request, eligible, index=index, passages=passages):
         add(ranked_by_id.get(row["chunk_id"], row), "document_content")
-    # Protege resultados ya útiles, incluida la prioridad del objeto pedido.
+    # Protege resultados ya útiles: equilibra líderes globales de BM25 y
+    # contestaciones previas para que oficios históricos no desplacen la norma #1.
+    global_added = 0
+    for row in _document_budget(general, 12):
+        if add(row, "lexical"):
+            global_added += 1
+            if global_added >= 4:
+                break
+    baseline_added = 0
     for row in baseline[:8]:
-        add(row, "lexical")
+        if add(row, "lexical"):
+            baseline_added += 1
+            if baseline_added >= 4:
+                break
     if len(selected) >= limit:
         return selected
     # Solo una pareja contigua por consulta: la pregunta atómica sigue dominando.
@@ -839,7 +1140,22 @@ def _retrieve_base(request, chunks, limit=24, *, index=None, semantic=None, capt
                 r"^\s*(?:\(?[a-z]\)|\d+[.)])\s*copias?\b", row["quote"], re.IGNORECASE
             ))), -row["score"], row["chunk_id"],
         ))
+    query_term_count = max(1, len(set(tokenize(query))))
+    top_global_score = general[0]["score"] if general else 0.0
+    min_anchor_terms = 2 if query_term_count >= 3 else 1
     for candidate in anchors[:24]:
+        matched_count = len(set(candidate.get("matched_terms") or ()))
+        term_ratio = matched_count / query_term_count
+        # Avoid letting a weakly matched historical Q&A consume up to 8/24 slots
+        # when stronger global evidence exists.
+        if matched_count < min_anchor_terms:
+            continue
+        if (
+            top_global_score > 0
+            and candidate["score"] < top_global_score * 0.35
+            and term_ratio < 0.35
+        ):
+            continue
         anchor = authorized[candidate["chunk_id"]]
         adjacent = _adjacent_answer(anchor, eligible, passages=passages)
         if adjacent and len(adjacent) <= limit - len(selected) + int(anchor["chunk_id"] in seen):
@@ -872,13 +1188,20 @@ def _retrieve_base(request, chunks, limit=24, *, index=None, semantic=None, capt
     return selected
 
 
-def retrieve(request, chunks, limit=24, *, index=None, semantic=None):
+def retrieve(request, chunks, limit=24, *, index=None, semantic=None, sector_labels=None):
     """Recupera evidencia y busca pasajes omitidos en los documentos localizados."""
     query = " ".join(str(request.get(key) or "") for key in ("title", "description"))
     ranker = _DocumentPassageRanker(query, semantic, title=str(request.get("title") or ""))
     snapshot = {}
-    baseline = _retrieve(request, chunks, limit, index=index, semantic=semantic,
-                          snapshot=snapshot)
+    baseline = _retrieve(
+        request,
+        chunks,
+        limit,
+        index=index,
+        semantic=semantic,
+        snapshot=snapshot,
+        sector_labels=sector_labels,
+    )
     if not snapshot or limit <= 0:
         return baseline
     passages, index, named_ids = (snapshot[key] for key in ("passages", "index", "named_ids"))
@@ -892,7 +1215,7 @@ def retrieve(request, chunks, limit=24, *, index=None, semantic=None):
     groups = [passages.by_source[key] for key in sources]
     selected_ids = {row["chunk_id"] for row in baseline}
     bodies = []
-    for hits, ranked in zip(lexical, ranker.rank(groups, lexical, index=index)):
+    for hits, ranked in zip(lexical, ranker.rank(groups, lexical, index=index, limit=6)):
         seen = selected_ids | {row["chunk_id"] for row in hits[:4]}
         novel = next((row for row in ranked if row["chunk_id"] not in seen), None)
         if novel is not None:
@@ -902,13 +1225,690 @@ def retrieve(request, chunks, limit=24, *, index=None, semantic=None):
     local_calendar = [row for source_id in sorted(located)
                       for row in passages.by_source[source_id]]
     proposals = [{**row, "retrieval_channel": "calendar"} for row in _date_passages(
-        request, local_calendar, index=index, prefer_period=True)]
+        request, local_calendar, index=index, prefer_period=True, passages=passages)]
     proposals.extend({**row, "retrieval_channel": "document_content"} for row in bodies)
-    return _promote_passages(baseline, proposals, limit=min(24, limit),
-                             named_ids=named_ids, query=_calendar_scope_query(request))
+    promoted = _promote_passages(
+        baseline,
+        proposals,
+        limit=min(24, limit),
+        named_ids=named_ids,
+        query=_calendar_scope_query(request),
+        protected_ids=snapshot.get("protected_ids") or set(),
+        passages=passages,
+    )
+    rescued = _rescue_uncovered_requirements(
+        request,
+        promoted,
+        limit=min(24, limit),
+        passages=passages,
+        index=index,
+        statistics=snapshot.get("statistics"),
+        semantic=semantic,
+        named_ids=named_ids,
+        located=located,
+        protected_ids=snapshot.get("protected_ids") or set(),
+    )
+    return _collapse_exact_duplicate_copies(
+        rescued, passages=passages, query=_calendar_scope_query(request)
+    )
 
 
-def _promote_passages(baseline, proposals, *, limit, named_ids, query):
+_REQUIREMENT_FILLER = frozenset({
+    "explique", "explicar", "senale", "senalar", "precise", "precisar",
+    "identifique", "identificar", "mencione", "mencionar", "detalle", "detallar",
+    "aclare", "aclarar", "describa", "describir", "diga", "decir", "saber",
+    "conocer", "favor", "respecto", "sobre", "acerca", "relativo", "relacion",
+})
+_TEMPORAL_REQUEST = re.compile(
+    r"\b(?:cu[aá]ndo|qu[eé]\s+fechas?|fechas?\s+(?:l[ií]mite|m[aá]xima|de\b)|"
+    r"plazos?|(?<!en\s)t[eé]rmino|venc[ea]\w*|vigencias?|duraci[oó]n|caduc\w*|"
+    r"anticipaci[oó]n|cu[aá]nt[oa]s?\s+(?:tiempo|d[ií]as?|mes(?:es)?|a[nñ]os?|"
+    r"semanas?|horas?|semestres?)|d[ií]as?\s+(?:h[aá]biles|calendario))\b",
+    re.IGNORECASE,
+)
+_MONETARY_REQUEST = re.compile(
+    r"\b(?:tarifas?|valor(?:es)?|costos?|montos?|precios?|cuotas?|pesos|"
+    r"descuentos?|recargos?|multas?|cu[aá]nto\s+(?:cuesta|vale|se\s+paga))\b",
+    re.IGNORECASE,
+)
+_QUANTITY_REQUEST = re.compile(
+    r"\b(?:cu[aá]nt[oa]s?|porcentajes?|m[ií]nim[oa]s?|m[aá]xim[oa]s?|"
+    r"n[uú]mero\s+de|cantidad\s+de|l[ií]mites?)\b",
+    re.IGNORECASE,
+)
+_TEMPORAL_SIGNAL = re.compile(
+    r"\b\d+(?:\s*\(\d+\))?\s*(?:d[ií]as?|semanas?|mes(?:es)?|a[nñ]os?|horas?|"
+    r"minutos?|semestres?|per[ií]odos?|periodos?)\b|"
+    r"\(\d+\)\s*(?:d[ií]as?|semanas?|mes(?:es)?|a[nñ]os?|horas?|minutos?|"
+    r"semestres?|per[ií]odos?|periodos?)\b|"
+    r"\b(?:un[oa]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|"
+    r"trece|catorce|quince|veinte|treinta|cuarenta|cincuenta|sesenta|noventa|"
+    r"cien(?:to)?)\s+(?:d[ií]as?|semanas?|mes(?:es)?|a[nñ]os?|horas?|minutos?|"
+    r"semestres?|periodos?|per[ií]odos?)\b|"
+    r"\b(?:plazo\s+de|t[eé]rmino\s+de|vigencia\s+de|duraci[oó]n\s+de|"
+    r"dentro\s+de(?:\s+los)?)\s+(?:un[oa]?|\d+(?:[.,]\d+)?)\b|"
+    r"\b\d{1,2}\s+de\s+(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|"
+    r"septiembre|setiembre|octubre|noviembre|diciembre)\b|"
+    r"\b(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|"
+    r"octubre|noviembre|diciembre)\s+\d{1,2}\b|"
+    r"\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b|"
+    r"\b(?:el|los|del|al|hasta\s+el|desde\s+el|entre\s+el)\s+(?:d[ií]as?\s+)?\d{1,2}\b|"
+    r"\b(?:cada\s+(?:a[nñ]o|mes|semestre|per[ií]odo|periodo|d[ií]a|semana)|"
+    r"anual(?:mente)?|semestral(?:mente)?|mensual(?:mente)?|diari[oa](?:mente)?|"
+    r"al\s+(?:a[nñ]o|mes|semestre|inicio|comienzo|finalizar|vencer)|"
+    r"(?:primer[oa]?|segund[oa]?|tercer[oa]?|[uú]ltim[oa]?)\s+"
+    r"(?:d[ií]a|semana|mes|semestre|per[ií]odo|periodo|a[nñ]o)|"
+    r"antes\s+d(?:e|el)|despu[eé]s\s+d(?:e|el)|a\s+partir\s+d(?:e|el)|"
+    r"v[ií]spera|inmediat[oa](?:mente)?|permanente|indefinid[oa]|"
+    r"sin\s+l[ií]mite\s+de\s+tiempo|calendario\s+acad[eé]mic[oa]|"
+    r"fechas?\s+(?:establecid|fijad|se[nñ]alad|programad|previst)\w*)\b",
+    re.IGNORECASE,
+)
+_MONETARY_SIGNAL = re.compile(
+    r"\$\s*\d|"
+    r"\d+(?:[.,]\d+)?\s*%|"
+    r"\bpor\s+ciento\b|"
+    r"\b\d+(?:\s*\(\d+\))?\s*(?:pesos|smmlv|smlmv|uvt|salarios?)\b|"
+    r"\(\d+\)\s*(?:pesos|salarios?|%)\b|"
+    r"\b(?:un[oa]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|"
+    r"trece|catorce|quince|veinte|treinta|cuarenta|cincuenta|sesenta|noventa|"
+    r"cien(?:to)?)\s+(?:pesos|salarios?|por\s+ciento)\b|"
+    r"\b(?:gratuit[oa]s?|sin\s+costo|exent[oa]s?|exonerad[oa]s?)\b",
+    re.IGNORECASE,
+)
+_QUANTITY_SIGNAL = re.compile(
+    r"\d+(?:[.,]\d+)?\s*%|"
+    r"\bpor\s+ciento\b|"
+    r"\b\d+(?:\s*\(\d+\))?\s*(?:d[ií]as?|semanas?|mes(?:es)?|a[nñ]os?|horas?|"
+    r"minutos?|semestres?|per[ií]odos?|periodos?|cr[eé]ditos?|veces|puntos?|"
+    r"libros?|ejemplares?|cupos?|asignaturas?|materias?|cursos?|intentos?|"
+    r"oportunidades?|estudiantes?|aspirantes?|faltas?|fallas?)\b|"
+    r"\(\d+\)\s*(?:d[ií]as?|semanas?|mes(?:es)?|a[nñ]os?|horas?|minutos?|"
+    r"semestres?|per[ií]odos?|periodos?|cr[eé]ditos?|%|veces|puntos?)\b|"
+    r"\b(?:un[oa]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|"
+    r"trece|catorce|quince|veinte|treinta|cuarenta|cincuenta|sesenta|noventa|"
+    r"cien(?:to)?)\s+(?:d[ií]as?|semanas?|mes(?:es)?|a[nñ]os?|horas?|minutos?|"
+    r"semestres?|periodos?|per[ií]odos?|cr[eé]ditos?|veces|por\s+ciento|puntos?|"
+    r"libros?|ejemplares?|cupos?|asignaturas?|materias?|cursos?)\b|"
+    r"\b(?:hasta|m[aá]ximo|m[ií]nimo|menos\s+de|m[aá]s\s+de|al\s+menos|entre|"
+    r"superior\s+a|inferior\s+a|igual\s+a|mayor\s+(?:o\s+igual\s+)?a|"
+    r"menor\s+(?:o\s+igual\s+)?a|nota\s+de|promedio\s+de|escala\s+de)\s+"
+    r"(?:un[oa]?|\d+(?:[.,]\d+)?)\b|"
+    r"\bsin\s+l[ií]mite\b",
+    re.IGNORECASE,
+)
+_SENTENCE_SPLIT = re.compile(r"(?<=[.!?;])\s+|\n+")
+
+
+def _requirement_data_kinds(text: str) -> frozenset[str]:
+    kinds = set()
+    if _TEMPORAL_REQUEST.search(text):
+        kinds.add("temporal")
+    if _MONETARY_REQUEST.search(text):
+        kinds.add("monetary")
+    if not kinds and _QUANTITY_REQUEST.search(text):
+        kinds.add("quantity")
+    return frozenset(kinds)
+
+
+def _passage_signal_kinds(quote: str) -> frozenset[str]:
+    kinds = set()
+    if _TEMPORAL_SIGNAL.search(quote):
+        kinds.add("temporal")
+    if _MONETARY_SIGNAL.search(quote):
+        kinds.add("monetary")
+    if _QUANTITY_SIGNAL.search(quote):
+        kinds.add("quantity")
+    return frozenset(kinds)
+
+
+def _passage_data_windows(quote: str) -> list[tuple[set[str], frozenset[str]]]:
+    parts = [part.strip() for part in _SENTENCE_SPLIT.split(str(quote or "")) if part.strip()]
+    if len(parts) <= 2:
+        joined = " ".join(parts)
+        return [(set(tokenize(_search_words(joined))), _passage_signal_kinds(joined))]
+    windows = []
+    for idx in range(len(parts) - 1):
+        pair = f"{parts[idx]} {parts[idx + 1]}"
+        windows.append((set(tokenize(_search_words(pair))), _passage_signal_kinds(pair)))
+    return windows
+
+
+def _passage_has_local_data_for_terms(
+    windows, focus: set[str], required_kinds: frozenset[str]
+) -> bool:
+    return any(
+        required_kinds <= wkinds and bool(focus & wterms)
+        for wterms, wkinds in windows
+    )
+
+
+def _requirement_covered(terms, unique, candidate_infos, *, required_kinds=frozenset()):
+    focus = unique or terms
+    eligible_sets = [
+        rterms
+        for rterms, windows in candidate_infos
+        if not required_kinds or _passage_has_local_data_for_terms(windows, focus, required_kinds)
+    ]
+    if not eligible_sets:
+        return False
+    if unique:
+        needed = min(2, len(unique))
+        if max(len(unique & rterms) for rterms in eligible_sets) >= needed:
+            return True
+    return max(len(terms & rterms) / len(terms) for rterms in eligible_sets) >= 0.6
+
+
+def _semantic_batch(semantic, queries, eligible, *, limit=20):
+    if not semantic or not queries:
+        return [[] for _ in queries]
+    rank_many = getattr(semantic, "rank_many", None)
+    if callable(rank_many):
+        return rank_many(queries, eligible, limit=limit)
+    rank = getattr(semantic, "rank", None)
+    if callable(rank):
+        return [rank(query, eligible, limit=limit) for query in queries]
+    return [[] for _ in queries]
+
+
+def _rescue_uncovered_requirements(
+    request,
+    current,
+    *,
+    limit,
+    passages,
+    index,
+    statistics,
+    semantic,
+    named_ids,
+    located,
+    protected_ids=frozenset(),
+):
+    """Adaptive per-requirement gap rescue without reserving fixed quotas upfront.
+
+    Only activates when a multi-part request leaves one or more literal
+    sub-requirements weakly covered in the already-selected passages. Reuses
+    cached corpus statistics and batched semantic ranking; replaces only weak
+    lexical/context tails without displacing named sources, targeted hits,
+    continuations, or the sole evidence covering another sub-requirement.
+    """
+    if limit < 4 or not current or not passages.rows:
+        return current
+    raw_reqs = request.get("request_requirements") or build_requirements(request)
+    if not isinstance(raw_reqs, list) or len(raw_reqs) < 2:
+        return current
+    specs = []
+    for position, item in enumerate(raw_reqs[:6], 1):
+        if not isinstance(item, dict):
+            continue
+        text = str(item.get("text") or "").strip()
+        if not text:
+            continue
+        terms = {
+            word for word in tokenize(_search_words(text))
+            if (len(word) >= 3 or word.isdigit()) and word not in _REQUIREMENT_FILLER
+        }
+        if terms:
+            specs.append((
+                str(item.get("id") or f"R{position}"),
+                text,
+                terms,
+                _requirement_data_kinds(text),
+            ))
+    if len(specs) < 2:
+        return current
+
+    enriched = []
+    for i, (req_id, text, terms, req_kinds) in enumerate(specs):
+        other_terms = set().union(*(t for j, (_, _, t, _) in enumerate(specs) if j != i))
+        enriched.append((req_id, text, terms, terms - other_terms, req_kinds))
+
+    body_info = {
+        row["chunk_id"]: (
+            set(tokenize(_search_words(row["quote"]))),
+            _passage_data_windows(row["quote"]),
+        )
+        for row in current
+    }
+    info_list = list(body_info.values())
+    uncovered = []
+    covered_specs = []
+    for spec in enriched:
+        req_id, text, terms, unique, req_kinds = spec
+        if _requirement_covered(terms, unique, info_list, required_kinds=req_kinds):
+            covered_specs.append(spec)
+        else:
+            focus = unique or terms
+            best_hits = max(
+                (
+                    len(focus & rterms)
+                    for rterms, windows in info_list
+                    if not req_kinds
+                    or _passage_has_local_data_for_terms(windows, focus, req_kinds)
+                ),
+                default=0,
+            )
+            uncovered.append((best_hits, spec))
+    if not uncovered:
+        return current
+    if len(current) >= limit and not any(
+        old.get("retrieval_channel") in {"lexical", "context"}
+        and old["chunk_id"] not in protected_ids
+        and not old.get("document_identity_rank")
+        and old["source_id"] not in named_ids
+        for old in current
+    ):
+        return current
+    uncovered.sort(key=lambda pair: pair[0])
+    targets = [spec for _, spec in uncovered[:4]]
+
+    anchor_text = str(
+        (request.get("context") or {}).get("subject") or request.get("title") or ""
+    ).strip()
+    anchor_tokens = tokenize(anchor_text) if anchor_text else []
+    rescue_queries = []
+    for _, text, terms, _, _ in targets:
+        if len(terms) <= 4 and anchor_tokens:
+            extra = [word for word in anchor_tokens if word not in terms][:8]
+            rescue_queries.append(f"{text} {' '.join(extra)}".strip() if extra else text)
+        else:
+            rescue_queries.append(text)
+
+    authorized = passages.by_id
+    semantic_batches = _semantic_batch(semantic, rescue_queries, passages.rows, limit=20)
+    period_query = _calendar_scope_query(request)
+    current_seen = {row["chunk_id"] for row in current}
+    per_requirement: list[list[dict[str, Any]]] = []
+
+    for (req_id, _, terms, unique, req_kinds), rescue_query, raw_semantic in zip(
+        targets, rescue_queries, semantic_batches, strict=True
+    ):
+        lexical_hits = _rank(
+            {}, passages.rows, index=index, query=rescue_query, statistics=statistics
+        )[:20]
+        located_hits = []
+        if located:
+            search_query = _search_words(rescue_query, expand=True)
+            for sid in sorted(located):
+                group = passages.by_source.get(sid)
+                if not group:
+                    continue
+                body = (
+                    group
+                    if index is not None
+                    else [{**row, "title": "", "quote": _search_words(row["quote"])}
+                          for row in group]
+                )
+                located_hits.extend(
+                    _rank_context(body, search_query, index, {}, body=True)[:6]
+                )
+        semantic_hits = [
+            {**authorized[row["chunk_id"]], "semantic_score": row["semantic_score"]}
+            for row in raw_semantic
+            if row.get("chunk_id") in authorized
+            and row.get("source_id") == authorized[row["chunk_id"]]["source_id"]
+            and row.get("quote") == authorized[row["chunk_id"]]["quote"]
+            and "semantic_score" in row
+        ]
+        semantic_top5 = {row["chunk_id"] for row in semantic_hits[:5]}
+        fusion = Counter()
+        for channel_rows in (located_hits, lexical_hits, semantic_hits):
+            counted = set()
+            for rank_pos, row in enumerate(channel_rows):
+                cid = row["chunk_id"]
+                if cid not in counted and cid not in current_seen:
+                    fusion[cid] += 1 / (60 + rank_pos + 1)
+                    counted.add(cid)
+        focus = unique or terms
+        local_data_by_cid = (
+            {
+                cid: _passage_has_local_data_for_terms(
+                    _passage_data_windows(authorized[cid]["quote"]), focus, req_kinds
+                )
+                for cid in fusion
+            }
+            if req_kinds
+            else {}
+        )
+        chosen = []
+        for cid in sorted(
+            fusion,
+            key=lambda key: (
+                _period_concordance(period_query, authorized[key], passages=passages) < 0,
+                bool(req_kinds) and not local_data_by_cid.get(key, False),
+                authorized[key]["source_id"] not in located,
+                -fusion[key],
+                key,
+            ),
+        ):
+            row = authorized[cid]
+            row_terms = set(tokenize(_search_words(row["quote"])))
+            if req_kinds and not local_data_by_cid.get(cid, False) and cid not in semantic_top5:
+                continue
+            if not (focus & row_terms) and cid not in semantic_top5:
+                continue
+            chosen.append({
+                **row,
+                "retrieval_channel": "requirement_rescue",
+                "rescued_requirement_id": req_id,
+            })
+            if len(chosen) >= 2:
+                break
+        per_requirement.append(chosen)
+
+    proposals = []
+    for slot in range(2):
+        for group in per_requirement:
+            if slot < len(group):
+                proposals.append(group[slot])
+    if not proposals:
+        return current
+
+    result = list(current)
+    seen = {row["chunk_id"] for row in result}
+    counts = Counter(row["document_id"] for row in result)
+    added = 0
+    for row in proposals:
+        if added >= 3 or row["chunk_id"] in seen or counts[row["document_id"]] >= 8:
+            continue
+        if len(result) >= limit:
+            removable = []
+            for pos, old in enumerate(result):
+                if (
+                    old.get("retrieval_channel") not in {"lexical", "context"}
+                    or old["chunk_id"] in protected_ids
+                    or old.get("document_identity_rank")
+                    or old["source_id"] in named_ids
+                ):
+                    continue
+                remaining_infos = [
+                    body_info[item["chunk_id"]]
+                    for j, item in enumerate(result)
+                    if j != pos and item["chunk_id"] in body_info
+                ]
+                if any(
+                    not _requirement_covered(t, u, remaining_infos, required_kinds=rk)
+                    for _, _, t, u, rk in covered_specs
+                ):
+                    continue
+                removable.append((pos, old))
+            if not removable:
+                continue
+            position, replaced = max(
+                removable,
+                key=lambda pair: (pair[1].get("category") in HISTORICAL_CATEGORIES, pair[0]),
+            )
+            result.pop(position)
+            seen.remove(replaced["chunk_id"])
+            counts[replaced["document_id"]] -= 1
+        result.append(row)
+        seen.add(row["chunk_id"])
+        counts[row["document_id"]] += 1
+        body_info[row["chunk_id"]] = (
+            set(tokenize(_search_words(row["quote"]))),
+            _passage_data_windows(row["quote"]),
+        )
+        added += 1
+    return result
+
+
+_EXACT_COPY_MIN_CHARS = 240
+_ANNEX_TITLE = re.compile(r"^\s*anexos?\b", re.IGNORECASE)
+_COPY_ACT_REF = re.compile(
+    r"\b(acuerdo|resolucion|decreto|ley|circular|oficio|acta|ordenanza|sentencia)\s+"
+    r"(?:(?:[a-z]+\s+){0,4}?)?(?:no\.?|nro\.?|num\.?|numero|#)?\s*(\d+(?:-[a-z0-9]+)*)\b"
+)
+_COPY_SCOPE_TOKENS = frozenset({
+    "pregrado", "posgrado", "postgrado", "maestria", "doctorado", "especializacion",
+    "tecnologia", "tecnologico", "presencial", "virtual", "distancia", "semipresencial",
+    "hibrido", "hibrida", "nuevos", "antiguos", "reingreso", "transferencia",
+    "extranjeros", "egresados", "docentes", "empleados", "extension",
+    "medellin", "regiones", "regional", "seccional", "uraba", "oriente", "suroeste",
+    "cauca", "magdalena", "occidente", "nordeste", "norte", "apartado", "carmen",
+    "andes", "caucasia", "amalfi", "yarumal", "sonson",
+    "ingenieria", "derecho", "medicina", "educacion", "artes", "ciencias", "economia",
+    "comunicaciones", "enfermeria", "odontologia", "salud", "agrarias",
+    "farmaceuticas", "exactas", "sociales", "humanas",
+})
+
+
+def _exact_copy_key(row):
+    normalized = " ".join(unicodedata.normalize("NFC", str(row.get("quote") or "")).split())
+    return normalized if len(normalized) >= _EXACT_COPY_MIN_CHARS else None
+
+
+def _is_explicitly_requested_copy(row):
+    return bool(
+        row.get("document_identity_rank")
+        or row.get("retrieval_channel") in {"requested_passage", "document_identity"}
+    )
+
+
+def _copy_provenance(row):
+    return {
+        "source_id": row.get("source_id"),
+        "document_id": row.get("document_id"),
+        "title": row.get("title"),
+        "page": row.get("page"),
+        "line_start": row.get("line_start"),
+        "line_end": row.get("line_end"),
+        "method": row.get("method"),
+    }
+
+
+def _copy_metadata_signature(row, *, passages=None):
+    raw_meta = " ".join(
+        str(row.get(key) or "")
+        for key in ("title", "filename", "historical_group", "document_date_text")
+    )
+    spaced = raw_meta.replace("+", " ").replace("_", " ")
+    plain_meta = _plain_lexical_text(spaced)
+    periods = _row_explicit_periods(row)
+    cover_periods = frozenset()
+    if passages is not None and row.get("source_id") is not None:
+        source_p = passages.source_periods(row["source_id"])
+        if source_p:
+            periods = periods | source_p
+        cover_periods = passages.cover_periods(row["source_id"])
+        issuer = passages.source_issuer(row["source_id"])
+        dates = passages.source_dates(row["source_id"])
+    else:
+        issuer = _row_explicit_issuer(row)
+        dates = _row_explicit_dates(row)
+    years = frozenset(_YEAR_RE.findall(spaced))
+    acts = frozenset(
+        (kind, num.lstrip("0") or "0") for kind, num in _COPY_ACT_REF.findall(plain_meta)
+    )
+    scope_tokens = frozenset(
+        tok for tok in re.findall(r"[a-z]+", plain_meta) if tok in _COPY_SCOPE_TOKENS
+    )
+    doc_date = " ".join(_plain_lexical_text(str(row.get("document_date_text") or "")).split())
+    return periods, cover_periods, issuer, dates, years, acts, scope_tokens, doc_date
+
+
+def _same_document_copy_compatible(first, second, *, passages=None):
+    """True only when FIAGA can prove both rows belong to the same document & scope.
+
+    Sharing text, title, or an act number is never sufficient on its own to
+    discard a page from a distinct file: only an identical ``document_id`` or
+    byte-identical ``sha256`` (with compatible case, validity, period, issuer,
+    full date, scope, and act metadata) may collapse. Distinct files keep both
+    citations and are only ordered by concordance and quality.
+    """
+    doc_a, doc_b = first.get("document_id"), second.get("document_id")
+    same_doc = bool(doc_a and doc_b and doc_a == doc_b)
+    sha_a, sha_b = first.get("sha256"), second.get("sha256")
+    same_sha = bool(sha_a and sha_b and sha_a == sha_b)
+    if not (same_doc or same_sha):
+        return False
+    if first.get("case_id") != second.get("case_id"):
+        return False
+    val_a = str(first.get("validity") or "").lower()
+    val_b = str(second.get("validity") or "").lower()
+    strict_validities = {"current", "repealed", "superseded", "historical"}
+    if val_a in strict_validities and val_b in strict_validities and val_a != val_b:
+        return False
+    (
+        periods_a, _cover_a, issuer_a, dates_a, years_a, acts_a, scope_a, date_a,
+    ) = _copy_metadata_signature(first, passages=passages)
+    (
+        periods_b, _cover_b, issuer_b, dates_b, years_b, acts_b, scope_b, date_b,
+    ) = _copy_metadata_signature(second, passages=passages)
+    if periods_a != periods_b:
+        return False
+    if issuer_a != issuer_b and issuer_a and issuer_b:
+        return False
+    if dates_a != dates_b and dates_a and dates_b:
+        return False
+    if date_a and date_b and date_a != date_b:
+        return False
+    if years_a != years_b and years_a and years_b:
+        return False
+    if scope_a != scope_b and scope_a and scope_b:
+        return False
+    acts_by_kind_a = defaultdict(set)
+    for kind, num in acts_a:
+        acts_by_kind_a[kind].add(num)
+    acts_by_kind_b = defaultdict(set)
+    for kind, num in acts_b:
+        acts_by_kind_b[kind].add(num)
+    for kind in set(acts_by_kind_a) & set(acts_by_kind_b):
+        if acts_by_kind_a[kind].isdisjoint(acts_by_kind_b[kind]):
+            return False
+    return True
+
+
+def _exact_copy_quality(row, *, source_counts, query="", passages=None):
+    title = str(row.get("title") or row.get("filename") or "")
+    period_conc = _period_concordance(query, row, passages=passages) if query else 0
+    date_conc = _full_date_concordance(query, row, passages=passages) if query else 0
+    issuer_conc = _issuer_concordance(query, row, passages=passages) if query else 0
+    return (
+        period_conc,
+        date_conc,
+        issuer_conc,
+        row.get("method") == "native" and not row.get("needs_review"),
+        row.get("method") == "native",
+        row.get("validity") == "current",
+        row.get("review_status") == "reviewed",
+        row.get("category") not in HISTORICAL_CATEGORIES,
+        not bool(_ANNEX_TITLE.match(title)),
+        source_counts.get(row.get("source_id"), 0),
+    )
+
+
+def _collapse_exact_duplicate_copies(rows, *, passages=None, query=""):
+    """Collapse only proven same-document copies; order distinct-file duplicates safely.
+
+    A page from a distinct file (different ``document_id`` and ``sha256``) is
+    never discarded solely because it shares text, title, or an act number.
+    Character-identical passages across distinct files keep all citations and
+    are ordered in place so the best-matching/canonical source appears first.
+    """
+    source_counts = Counter(row.get("source_id") for row in rows)
+    result = []
+    by_exact: dict[str, list[int]] = {}
+    canonical_for = {}
+    for row in rows:
+        key = None if _is_explicitly_requested_copy(row) else _exact_copy_key(row)
+        matched_index = None
+        if key is not None and key in by_exact:
+            for candidate_idx in by_exact[key]:
+                existing = result[candidate_idx]
+                if existing.get("document_id") == row.get("document_id"):
+                    matched_index = candidate_idx
+                    break
+                if _same_document_copy_compatible(existing, row, passages=passages):
+                    matched_index = candidate_idx
+                    break
+        if matched_index is None:
+            entry = dict(row)
+            if key is not None:
+                by_exact.setdefault(key, []).append(len(result))
+            result.append(entry)
+            continue
+        existing = result[matched_index]
+        if existing.get("document_id") == row.get("document_id"):
+            continue
+        if _exact_copy_quality(
+            row, source_counts=source_counts, query=query, passages=passages
+        ) > _exact_copy_quality(
+            existing, source_counts=source_counts, query=query, passages=passages
+        ):
+            prior_copies = list(existing.get("duplicate_exact_sources") or [])
+            prior_copies.append(_copy_provenance(existing))
+            canonical_for[existing.get("source_id")] = row.get("source_id")
+            result[matched_index] = {**row, "duplicate_exact_sources": prior_copies}
+        else:
+            canonical_for[row.get("source_id")] = existing.get("source_id")
+            existing.setdefault("duplicate_exact_sources", []).append(_copy_provenance(row))
+    if canonical_for and passages is not None:
+        # Unify remaining passages of a collapsed proven copy into the surviving
+        # canonical copy whenever an exact character-identical counterpart exists.
+        target_by_quote = {}
+        for target_sid in set(canonical_for.values()):
+            index_map = {}
+            for candidate in passages.by_source.get(target_sid, ()):
+                ckey = _exact_copy_key(candidate)
+                if ckey is not None and ckey not in index_map:
+                    index_map[ckey] = candidate
+            target_by_quote[target_sid] = index_map
+        used_chunk_ids = {row["chunk_id"] for row in result}
+        unified = []
+        for row in result:
+            target_sid = canonical_for.get(row.get("source_id"))
+            if target_sid and not _is_explicitly_requested_copy(row):
+                ckey = _exact_copy_key(row)
+                match = target_by_quote.get(target_sid, {}).get(ckey) if ckey else None
+                if (
+                    match is not None
+                    and match["chunk_id"] not in used_chunk_ids
+                    and _same_document_copy_compatible(row, match, passages=passages)
+                ):
+                    used_chunk_ids.discard(row["chunk_id"])
+                    used_chunk_ids.add(match["chunk_id"])
+                    copies = list(row.get("duplicate_exact_sources") or [])
+                    copies.append(_copy_provenance(row))
+                    swapped = {
+                        **match,
+                        "retrieval_channel": row.get("retrieval_channel"),
+                        "duplicate_exact_sources": copies,
+                    }
+                    unified.append(swapped)
+                    continue
+            unified.append(row)
+    else:
+        unified = result
+    # Order character-identical passages across distinct files by concordance and
+    # copy quality in place without dropping any distinct file's citation.
+    by_quote_positions: dict[str, list[int]] = defaultdict(list)
+    for idx, row in enumerate(unified):
+        ckey = _exact_copy_key(row)
+        if ckey is not None:
+            by_quote_positions[ckey].append(idx)
+    for positions in by_quote_positions.values():
+        if len(positions) < 2:
+            continue
+        group = [unified[pos] for pos in positions]
+        ordered = sorted(
+            group,
+            key=lambda item: (
+                item.get("retrieval_channel") in {"requested_passage", "document_identity"},
+                int(item.get("document_identity_rank") or 0),
+                *_exact_copy_quality(
+                    item, source_counts=source_counts, query=query, passages=passages
+                ),
+            ),
+            reverse=True,
+        )
+        for pos, item in zip(positions, ordered):
+            unified[pos] = item
+    return unified
+
+
+def _promote_passages(
+    baseline, proposals, *, limit, named_ids, query, protected_ids=frozenset(), passages=None
+):
     """Replace up to four weak rows, including calendar hits for another period."""
     result = list(baseline)
     seen = {row["chunk_id"] for row in result}
@@ -919,15 +1919,19 @@ def _promote_passages(baseline, proposals, *, limit, named_ids, query):
         if added >= 4 or row["chunk_id"] in seen or counts[row["document_id"]] >= 8:
             continue
         if len(result) >= limit:
-            matches_period = (row.get("retrieval_channel") == "calendar"
-                              and _period_concordance(query, row) == 2)
+            matches_period = (
+                row.get("retrieval_channel") == "calendar"
+                and _period_concordance(query, row, passages=passages) == 2
+            )
             removable = [(i, old) for i, old in enumerate(result)
                          if old["chunk_id"] in baseline_ids
+                         and old["chunk_id"] not in protected_ids
                          and not old.get("document_identity_rank")
                          and old["source_id"] not in named_ids
                          and (old.get("retrieval_channel") in {"lexical", "context"}
-                              or (matches_period and old.get("retrieval_channel") == "calendar"
-                                  and _period_concordance(query, old) < 0))]
+                              or (matches_period
+                                  and old.get("retrieval_channel") in {"calendar", "topic"}
+                                  and _period_concordance(query, old, passages=passages) < 0))]
             if not removable:
                 continue
             position, replaced = max(removable, key=lambda pair: (
@@ -943,7 +1947,32 @@ def _promote_passages(baseline, proposals, *, limit, named_ids, query):
     return result
 
 
-def _retrieve(request, chunks, limit=24, *, index=None, semantic=None, snapshot=None):
+_BULLET_LINE = re.compile(r"^\s*(?:[-•●◦▪]|\d+[.)]|[a-z][.)])\s+\S")
+_ARTICLE_HEADING_LINE = re.compile(
+    r"^\s*(?:art[ií]culo|cap[ií]tulo|t[ií]tulo|secci[oó]n)\b", re.IGNORECASE
+)
+_NORMATIVE_CONTINUATION_LINE = re.compile(
+    r"^\s*(?:par[aá]grafo(?:\s+(?:[uú]nico|\d+|transitorio))?\b|"
+    r"(?:excepci[oó]n(?:es)?|excepto|salvo|no\s+obstante|sin\s+embargo|"
+    r"sin\s+perjuicio|en\s+todo\s+caso|[uú]nicamente)\b|"
+    r"(?:literal|numeral)\s+[a-z0-9]+\b)",
+    re.IGNORECASE,
+)
+
+
+def _is_normative_continuation(lines):
+    """True when a chunk opens with a Parágrafo/exception before any new article."""
+    for line in lines[:10]:
+        if _ARTICLE_HEADING_LINE.match(line):
+            return False
+        if _NORMATIVE_CONTINUATION_LINE.match(line):
+            return True
+    return False
+
+
+def _retrieve(
+    request, chunks, limit=24, *, index=None, semantic=None, snapshot=None, sector_labels=None
+):
     context = request.get("context") or {}
     original = context.get("document_context") or {}
     baseline_request = request
@@ -954,30 +1983,71 @@ def _retrieve(request, chunks, limit=24, *, index=None, semantic=None, snapshot=
         baseline_request = {**request, "retrieval_queries": related,
                             "retrieval_context": "\n".join(related)}
     capture = {}
-    baseline = _retrieve_base(baseline_request, chunks, limit, index=index,
-                              semantic=semantic, capture=capture)
+    baseline = _retrieve_base(
+        baseline_request,
+        chunks,
+        limit,
+        index=index,
+        semantic=semantic,
+        capture=capture,
+        sector_labels=sector_labels,
+    )
     if not capture or limit <= 0:
         return baseline
     limit = min(24, limit)
     passages, index = capture["passages"], capture["index"]
+    period_query = _calendar_scope_query(request)
+    baseline = _collapse_exact_duplicate_copies(
+        baseline, passages=passages, query=period_query
+    )
     seen = {row["chunk_id"] for row in baseline}
     named_ids = _named_scope_sources(request, [rows[0] for rows in passages.by_source.values()])
     if snapshot is not None:
-        snapshot.update(passages=passages, index=index, named_ids=named_ids)
+        snapshot.update(
+            passages=passages,
+            index=index,
+            named_ids=named_ids,
+            statistics=capture["statistics"],
+            protected_ids=set(capture["channels"]["semantic"][:3][i]["chunk_id"]
+                              for i in range(min(3, len(capture["channels"]["semantic"])))),
+        )
     bodies = ([row for row in _document_content(request, passages.rows, index=index,
                                                 passages=passages, named_ids=named_ids)
                if row["source_id"] in named_ids] if named_ids else [])
-    missing_bodies = [row for row in bodies if row["chunk_id"] not in seen][:2]
+    deduped_bodies = _collapse_exact_duplicate_copies(
+        bodies, passages=passages, query=period_query
+    )
+    missing_bodies = [
+        row for row in deduped_bodies
+        if row["chunk_id"] not in seen
+        and (
+            _is_explicitly_requested_copy(row)
+            or not (
+                (ckey := _exact_copy_key(row)) is not None
+                and any(
+                    not _is_explicitly_requested_copy(existing)
+                    and _exact_copy_key(existing) == ckey
+                    and _same_document_copy_compatible(existing, row, passages=passages)
+                    for existing in baseline
+                )
+            )
+        )
+    ][:2]
     proposals = []
     semantic_rows = capture["channels"]["semantic"]
-    if not any(row.get("retrieval_channel") == "semantic" for row in baseline):
-        quota = 1 if missing_bodies else 3
+    quota = 1 if missing_bodies else 3
+    top_semantic_ids = {row["chunk_id"] for row in semantic_rows[:quota]}
+    semantic_count = sum(
+        1 for row in baseline
+        if row.get("retrieval_channel") == "semantic" or row["chunk_id"] in top_semantic_ids
+    )
+    if semantic_count < quota:
         proposals.extend({**row, "retrieval_channel": "semantic"}
                          for row in semantic_rows if row["chunk_id"] not in seen)
-        proposals = proposals[:quota]
+        proposals = proposals[:quota - semantic_count]
     proposals.extend({**row, "retrieval_channel": "document_content"} for row in missing_bodies)
     # The best body of a named policy precedes unrelated historical neighbours.
-    # Consider one anchor per source, with both sides when a list spans a cut.
+    # Consider one anchor per source, with both sides when a list or norm spans a cut.
     anchors, anchored = [], set()
     body_anchors = [row for row in baseline if row.get("retrieval_channel") == "document_content"]
     for row in [*bodies, *body_anchors, *baseline]:
@@ -987,12 +2057,16 @@ def _retrieve(request, chunks, limit=24, *, index=None, semantic=None, snapshot=
     neighbours, structural = [], set()
     for anchor in anchors:
         forward = _source_continuation(anchor, passages)
-        bullet = re.compile(r"^\s*(?:[-•●◦▪]|\d+[.)]|[a-z][.)])\s+\S")
-        anchor_end = [line for line in anchor["quote"].splitlines() if line.strip()][-12:]
+        anchor_lines = [line for line in anchor["quote"].splitlines() if line.strip()]
+        anchor_end = anchor_lines[-12:]
+        anchor_start = anchor_lines[:10]
         for row in forward:
-            beginning = [line for line in row["quote"].splitlines() if line.strip()][:8]
-            if (any(bullet.match(line) for line in anchor_end)
-                    and any(bullet.match(line) for line in beginning)):
+            beginning = [line for line in row["quote"].splitlines() if line.strip()][:10]
+            if (
+                (any(_BULLET_LINE.match(line) for line in anchor_end)
+                 and any(_BULLET_LINE.match(line) for line in beginning[:8]))
+                or _is_normative_continuation(beginning)
+            ):
                 structural.add(row["chunk_id"])
         # following builds the same original-coordinate ordering used for both directions.
         passages.following(anchor, 1)
@@ -1004,6 +2078,16 @@ def _retrieve(request, chunks, limit=24, *, index=None, semantic=None, snapshot=
             following = _source_continuation(previous, passages)[0]
             if following["chunk_id"] == anchor["chunk_id"]:
                 backward = [{**previous, "adjacent_to": anchor["chunk_id"]}]
+                prev_end = [line for line in previous["quote"].splitlines() if line.strip()][-12:]
+                if _is_normative_continuation(anchor_start) or (
+                    bool(anchor_start)
+                    and _BULLET_LINE.match(anchor_start[0])
+                    and any(
+                        _BULLET_LINE.match(line) or _ARTICLE_HEADING_LINE.match(line)
+                        for line in prev_end
+                    )
+                ):
+                    structural.add(previous["chunk_id"])
         options = [row for row in [*forward, *backward] if row["chunk_id"] not in seen]
         # Scope is never used to rank the neighbour's body, only the atomic question.
         query = " ".join(str(request.get(k) or "") for k in ("title", "description"))
@@ -1017,13 +2101,23 @@ def _retrieve(request, chunks, limit=24, *, index=None, semantic=None, snapshot=
                                      row["chunk_id"] not in structural))
     proposals.extend(neighbours)
     result, counts = list(baseline), Counter(row["document_id"] for row in baseline)
+    baseline_ids = set(seen)
     added = 0
     for row in proposals:
         if added >= 4 or row["chunk_id"] in seen or counts[row["document_id"]] >= 8:
             continue
+        exact_key = None if _is_explicitly_requested_copy(row) else _exact_copy_key(row)
+        if exact_key is not None and any(
+            not _is_explicitly_requested_copy(existing)
+            and _exact_copy_key(existing) == exact_key
+            and _same_document_copy_compatible(existing, row, passages=passages)
+            for existing in result
+        ):
+            continue
         if len(result) >= limit:
             removable = [(i, old) for i, old in enumerate(result)
-                         if old["chunk_id"] in {r["chunk_id"] for r in baseline}
+                         if old["chunk_id"] in baseline_ids
+                         and old["chunk_id"] not in top_semantic_ids
                          and old.get("retrieval_channel") in {"lexical", "context"}
                          and not old.get("document_identity_rank")
                          and old["source_id"] not in named_ids]
@@ -1063,6 +2157,15 @@ _EXPLICIT_DATE = re.compile(
     r"(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)\b"
     r"|\b\d{1,2}[/.-]\d{1,2}[/.-]\d{4}\b"
 )
+_EXPLICIT_DATE_CI = re.compile(
+    r"\b\d{1,2}(?:\s+(?:y\s+\d{1,2}\s+)?de\s+"
+    r"(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)"
+    r"|[/.-]\d{1,2}[/.-]\d{4})\b",
+    re.IGNORECASE,
+)
+_WORD_RE = re.compile(r"\w+")
+_YEAR_RE = re.compile(r"(?<!\d)(?:19|20|21)\d{2}(?!\d)")
+_NAMED_MAIL_RE = re.compile(r"\b(?:correo|gmail|fwd|remision|notificacion)\b")
 
 
 @lru_cache(maxsize=8192)
@@ -1071,13 +2174,40 @@ def _calendar_word_tokens(word):
     return tuple(tokenize(_search_words(word)))
 
 
+@lru_cache(maxsize=16384)
+def _title_token_counts(title: str) -> Counter[str]:
+    return Counter(tokenize(title))
+
+
+@lru_cache(maxsize=32768)
+def _search_tokens_short(text: str) -> tuple[str, ...]:
+    return tuple(tokenize(_search_words(text)))
+
+
+def _search_tokens(text: str) -> tuple[str, ...]:
+    return _search_tokens_short(text) if len(text) <= 256 else tuple(tokenize(_search_words(text)))
+
+
+_TRIMMED_TO_STOPWORD = frozenset(
+    word
+    for stop in _STOPWORDS
+    for word in (
+        ((stop + "es",) if stop.endswith("ion") else ())
+        + ((stop + "s",) if len(stop) >= 4 and stop.endswith(("a", "o")) else ())
+    )
+    if word not in _STOPWORDS and not _calendar_word_tokens(word)
+)
+
+
 def _calendar_features(quote):
+    if not _EXPLICIT_DATE_CI.search(quote):
+        return ()
     features = []
     for match in _EXPLICIT_DATE.finditer(quote.casefold()):
         offset = max(0, match.start() - 180)
         nearby = quote[offset:match.end() + 180]
         words = []
-        for word in re.finditer(r"\w+", nearby):
+        for word in _WORD_RE.finditer(nearby):
             tokens = _calendar_word_tokens(word[0])
             if tokens:
                 distance = max(0, match.start() - offset - word.end(),
@@ -1153,50 +2283,396 @@ def _calendar_scope_query(request):
         shared = "\n".join(_scope_quotes(original))
     except (KeyError, TypeError, AttributeError):
         return query
-    periods = {re.sub(r"\s+", "", value).replace("/", "-") for value in re.findall(
-        r"(?<!\d)(?:19|20|21)\d{2}\s*[-/]\s*[1-4](?![\d/-])", shared)}
+    periods = _extract_normalized_periods(shared)
     return query + " " + next(iter(periods)) if len(periods) == 1 else query
 
 
-def _period_concordance(query, row):
+_TIMEBOUND_IDENTITY = re.compile(
+    r"\b(?:calendarios?|cronogramas?|convocatorias?|programaciones?|programacion|"
+    r"boletines?|boletin|comunicados?|oficios?|cartas?|correos?|memorandos?|"
+    r"informes?|respuestas?|citaciones?|citacion|avisos?)\b"
+)
+_STANDING_NORM_IDENTITY = re.compile(
+    r"\b(?:ley(?:es)?|decretos?|acuerdos?|resoluciones?|resolucion|reglamentos?|"
+    r"estatutos?|constitucion|politicas?|manuales?|manual|lineamientos?|directivas?)\b"
+)
+_ACTA_IDENTITY = re.compile(r"\bactas?\b")
+
+
+def _is_standing_general_norm(row):
+    """A standing regulation can remain applicable years after its enactment.
+
+    Historical artifacts, calendars/calls and session minutes (Actas) remain
+    time-bound; a regulation citing its approving Acta in its title still counts
+    as a standing norm.
+    """
+    if row.get("category") not in {"national_norm", "institutional_norm"}:
+        return False
+    identity = _plain_lexical_text(
+        " ".join(str(row.get(key) or "") for key in ("title", "filename", "historical_group"))
+    )
+    if _TIMEBOUND_IDENTITY.search(identity):
+        return False
+    acta = _ACTA_IDENTITY.search(identity)
+    if acta:
+        norm = _STANDING_NORM_IDENTITY.search(identity)
+        if not norm or norm.start() > acta.start():
+            return False
+    return True
+
+
+@lru_cache(maxsize=256)
+def _query_period_scope(query: str):
+    requested = _extract_normalized_periods(query)
+    requested_years = frozenset(_YEAR_RE.findall(query))
+    requested_period_years = tuple(sorted({int(value[:4]) for value in requested}))
+    return requested, requested_years, requested_period_years
+
+
+@lru_cache(maxsize=256)
+def _query_date_scope(query: str):
+    if not query:
+        return frozenset(), frozenset(), frozenset()
+    full_dates = _extract_full_dates(query)
+    if full_dates:
+        return full_dates, frozenset(), frozenset()
+    plain = _plain_lexical_text(str(query).replace("+", " ").replace("_", " "))
+    day_months = frozenset(
+        (_SPANISH_MONTH_NUM[month_name], int(day_s))
+        for day_s, month_name in _DAY_MONTH_ES_RE.findall(plain)
+        if 1 <= int(day_s) <= 31
+    )
+    if day_months:
+        return frozenset(), day_months, frozenset()
+    explicit_days = frozenset(
+        int(day_s) for day_s in _EXPLICIT_DAY_RE.findall(plain) if 1 <= int(day_s) <= 31
+    )
+    return frozenset(), frozenset(), explicit_days
+
+
+def _full_date_concordance(query: str, row, *, passages=None) -> int:
+    """Literal full-date or day hint from title/cover/document_date_text; never drops undated."""
+    q_full, q_dm, q_days = _query_date_scope(query)
+    if not (q_full or q_dm or q_days):
+        return 0
+    observed = (
+        passages.source_dates(row["source_id"])
+        if passages is not None and row.get("source_id") is not None
+        else _row_explicit_dates(row)
+    )
+    if not observed:
+        return 0
+    if q_full:
+        return 2 if q_full.intersection(observed) else -1
+    if q_dm:
+        obs_dm = {(month, day) for _, month, day in observed}
+        return 2 if q_dm.intersection(obs_dm) else -1
+    obs_days = {day for _, _, day in observed}
+    return 2 if q_days.intersection(obs_days) else -1
+
+
+def _period_concordance(query, row, *, passages=None):
     """Literal scope hint, never an inference about which date applies.
 
     A qualified period takes precedence over isolated years (e.g. an act signed
-    in one year can set dates for the following period). ISO dates are not terms.
+    in one year can set dates for the following period). Standing general norms
+    without a conflicting period are not demoted solely for their enactment year.
     Unknown scope remains eligible and the caller retains relevance tie-breaks.
     """
-    period = re.compile(r"(?<!\d)(?:19|20|21)\d{2}\s*[-/]\s*[1-4](?![\d/-])")
-    year = re.compile(r"(?<!\d)(?:19|20|21)\d{2}(?!\d)")
-
-    def periods(text):
-        return {re.sub(r"\s+", "", value).replace("/", "-") for value in period.findall(text)}
-
-    requested = periods(query)
+    requested, requested_years, requested_period_years = _query_period_scope(query)
+    if not requested and not requested_years:
+        return 0
     text = " ".join(str(row.get(key) or "") for key in (
-        "title", "filename", "historical_group", "quote"))
+        "title", "filename", "historical_group", "document_date_text", "quote"))
+    observed = set(_extract_normalized_periods(text)) | set(_row_explicit_periods(row))
+    if passages is not None and row.get("source_id") is not None:
+        observed.update(passages.source_periods(row["source_id"]))
     if requested:
-        observed = periods(text)
         if requested.intersection(observed):
             return 2
         if observed:
             return -1
+        # Standing regulations remain applicable across later periods; only
+        # demote distant bare years on time-bound or historical sources.
+        if _is_standing_general_norm(row):
+            return 0
+        # A document dated strictly outside the requested period's era (e.g. an
+        # act from decades earlier) should not tie with current-era sources.
+        observed_years = {int(value) for value in _YEAR_RE.findall(text)}
+        if observed_years and not any(
+            abs(obs - req) <= 1 for obs in observed_years for req in requested_period_years
+        ):
+            return -1
         # A bare matching year cannot establish the requested qualified period.
         return 0
-    requested_years = set(year.findall(query))
-    observed_years = set(year.findall(text))
+    observed_years = set(_YEAR_RE.findall(text))
     if requested_years.intersection(observed_years):
         return 1
-    return -1 if requested_years and observed_years else 0
+    if observed:
+        return -1
+    if observed_years:
+        return 0 if _is_standing_general_norm(row) else -1
+    return 0
 
 
-def _date_passages(request, eligible, *, index=None, postings=None, prefer_period=False):
+_ISSUER_GENERIC_WORDS = frozenset({
+    "comision", "comite", "consejo", "departamento", "direccion", "facultad",
+    "escuela", "instituto", "oficina", "unidad", "dependencia", "secretaria",
+    "vicerrectoria", "rectoria", "decanatura", "grupo", "area", "division",
+    "coordinacion", "centro", "programa", "sede", "universidad", "nacional",
+    "institucional", "general", "academico", "academica", "superior",
+    "universitario", "universitaria", "registro", "admision", "admisiones",
+})
+
+
+@lru_cache(maxsize=256)
+def _query_known_issuers(query: str) -> tuple[str, frozenset[str]]:
+    plain = _normalize_issuer(query)
+    return plain, _extract_known_issuers(plain)
+
+
+def _query_requested_issuers(query: str, *, passages=None) -> frozenset[str]:
+    if not query:
+        return frozenset()
+    plain, known = _query_known_issuers(query)
+    catalog_issuers = passages.known_catalog_issuers() if passages is not None else frozenset()
+    if not catalog_issuers:
+        if len(known) <= 1:
+            return known
+        return frozenset(
+            item for item in known if not any(other != item and item in other for other in known)
+        )
+    found = set(known)
+    catalog_matched = False
+    for issuer in catalog_issuers:
+        if re.search(rf"\b{re.escape(issuer)}\b", plain):
+            found.add(issuer)
+            catalog_matched = True
+    if not catalog_matched:
+        # Allow unambiguous short references to a labeled issuer (e.g. "Historia"
+        # for "Comisión de Historia") using tokens unique among catalog issuers.
+        plain_words = set(re.findall(r"[a-z]+", plain))
+        distinctive_by_issuer: dict[str, set[str]] = {}
+        word_counts: Counter[str] = Counter()
+        for issuer in catalog_issuers:
+            tokens = {
+                word
+                for word in re.findall(r"[a-z]+", issuer)
+                if len(word) >= 4
+                and word not in _STOPWORDS
+                and word not in _ISSUER_GENERIC_WORDS
+            }
+            if tokens:
+                distinctive_by_issuer[issuer] = tokens
+                for word in tokens:
+                    word_counts[word] += 1
+        for issuer, tokens in distinctive_by_issuer.items():
+            unique_tokens = {word for word in tokens if word_counts[word] == 1}
+            if unique_tokens and tokens <= plain_words:
+                found.add(issuer)
+    if len(found) > 1:
+        found = {
+            item for item in found if not any(other != item and item in other for other in found)
+        }
+    return frozenset(found)
+
+
+def _issuer_concordance(query: str, row, *, passages=None) -> int:
+    """Literal issuer hint from catalog labels or title/cover; never excludes unknown issuers."""
+    requested = _query_requested_issuers(query, passages=passages)
+    if not requested:
+        return 0
+    observed = (
+        passages.source_issuer(row["source_id"])
+        if passages is not None and row.get("source_id") is not None
+        else _row_explicit_issuer(row)
+    )
+    if observed:
+        return 2 if observed in requested else -1
+    meta = " ".join(str(row.get(key) or "") for key in ("title", "filename"))
+    if requested.intersection(_extract_known_issuers(meta)):
+        return 1
+    return 0
+
+
+def _inverse_calendar_query_words(query_terms):
+    qterm_to_words = {}
+    word_to_qterm = {}
+    for term in query_terms:
+        forms = []
+        candidates = [term]
+        if term.endswith("ion"):
+            candidates.append(term + "es")
+        if len(term) >= 4 and term.endswith(("a", "o")):
+            candidates.append(term + "s")
+        for form in candidates:
+            if _calendar_word_tokens(form) == (term,):
+                forms.append(form)
+                word_to_qterm[form] = term
+        qterm_to_words[term] = tuple(forms)
+    return qterm_to_words, word_to_qterm
+
+
+def _body_row_stats(row, index, qterm_to_words, sorted_query_terms):
+    document = index._prepared_terms.get(terms_key(row))
+    if document is not None:
+        title_counts = _title_token_counts(str(row.get("title", "")))
+        doc_len = sum(document.values()) - sum(
+            min(document.get(word, 0), count) for word, count in title_counts.items()
+        )
+        for dropped in _TRIMMED_TO_STOPWORD:
+            if dropped in document:
+                diff = document[dropped] - title_counts.get(dropped, 0)
+                if diff > 0:
+                    doc_len -= diff
+        tfs = {}
+        for term in sorted_query_terms:
+            total = 0
+            for form in qterm_to_words[term]:
+                count = document.get(form, 0)
+                if count:
+                    diff = count - title_counts.get(form, 0)
+                    if diff > 0:
+                        total += diff
+            if total > 0:
+                tfs[term] = total
+        return doc_len, tfs
+    terms = index.body_context_terms(row)
+    return sum(terms.values()), {
+        term: terms[term] for term in sorted_query_terms if term in terms
+    }
+
+
+def _select_top_date_passages(
+    candidates,
+    originals,
+    proximity,
+    period_query,
+    query_text,
+    index,
+    prepared,
+    prefer_period,
+    *,
+    passages=None,
+):
+    """Exact top-2 calendar selection avoiding full-vocabulary postings on large sets."""
+    sorted_query_terms = sorted(set(tokenize(query_text)))
+    if not candidates or not sorted_query_terms:
+        return []
+    qterm_to_words, word_to_qterm = _inverse_calendar_query_words(sorted_query_terms)
+
+    def has_query_match(row):
+        if index is None:
+            return any(term in sorted_query_terms for term in tokenize(row["quote"]))
+        document = index._prepared_terms.get(terms_key(row))
+        if document is not None:
+            title_counts = None
+            for form in word_to_qterm:
+                count = document.get(form, 0)
+                if count:
+                    if title_counts is None:
+                        title_counts = _title_token_counts(str(row.get("title", "")))
+                    if count > title_counts.get(form, 0):
+                        return True
+            return False
+        terms = index.body_context_terms(row)
+        return any(term in terms for term in sorted_query_terms)
+
+    if prefer_period:
+        req_periods, req_years, _ = _query_period_scope(period_query)
+        max_conc = 2 if req_periods else (1 if req_years else 0)
+    else:
+        max_conc = 1
+
+    ordered = sorted(candidates, key=lambda r: proximity[r["chunk_id"]], reverse=True)
+    groups: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+    max_conc_proxs: list[tuple[int, int]] = []
+    cutoff_prox: tuple[int, int] | None = None
+    for row in ordered:
+        cid = row["chunk_id"]
+        prox = proximity[cid]
+        if cutoff_prox is not None and prox < cutoff_prox:
+            break
+        conc_raw = _period_concordance(period_query, originals[cid], passages=passages)
+        conc_key = conc_raw if prefer_period else int(conc_raw >= 0)
+        if not has_query_match(row):
+            continue
+        key = (conc_key, prox)
+        groups.setdefault(key, []).append(row)
+        if conc_key == max_conc:
+            max_conc_proxs.append(prox)
+            if len(max_conc_proxs) >= 2:
+                # ordered iterates prox descending, so index 1 is always the 2nd highest.
+                cutoff_prox = max_conc_proxs[1]
+    if not groups:
+        return []
+    ordered_keys = sorted(groups, reverse=True)
+    first_group = groups[ordered_keys[0]]
+    second_group = groups[ordered_keys[1]] if len(ordered_keys) > 1 else []
+    if len(first_group) == 1 and len(second_group) <= 1:
+        winners = first_group + second_group
+        return [originals[row["chunk_id"]] for row in winners]
+    # Tie within top-2 (concordance, proximity): break ties with exact BM25 over all candidates.
+    if index is None:
+        ranked = _rank_context(candidates, query_text, index, prepared, body=True)
+        ranked.sort(key=lambda r: (
+            _period_concordance(period_query, originals[r["chunk_id"]], passages=passages)
+            if prefer_period
+            else int(
+                _period_concordance(period_query, originals[r["chunk_id"]], passages=passages) >= 0
+            ),
+            proximity[r["chunk_id"]],
+        ), reverse=True)
+        return [originals[r["chunk_id"]] for r in ranked[:2]]
+
+    tied_rows = first_group if len(first_group) >= 2 else second_group
+    tied_ids = {row["chunk_id"] for row in tied_rows}
+    df = Counter()
+    total_length = 0
+    tied_stats = {}
+    for row in candidates:
+        doc_len, tfs = _body_row_stats(row, index, qterm_to_words, sorted_query_terms)
+        total_length += doc_len
+        for term in tfs:
+            df[term] += 1
+        cid = row["chunk_id"]
+        if cid in tied_ids:
+            tied_stats[cid] = (doc_len, tfs)
+    n_docs = len(candidates)
+    average_length = total_length / max(1, n_docs) or 1
+    idfs = {
+        term: math.log1p((n_docs - df[term] + 0.5) / (df[term] + 0.5))
+        for term in sorted_query_terms
+        if df[term] > 0
+    }
+
+    def bm25_key(row):
+        cid = row["chunk_id"]
+        doc_len, tfs = tied_stats[cid]
+        score = 0.0
+        for term in sorted_query_terms:
+            count = tfs.get(term, 0)
+            if count:
+                score += idfs[term] * count * 2.5 / (
+                    count + 1.5 * (0.25 + 0.75 * doc_len / average_length)
+                )
+        return (-round(score, 8), str(cid))
+
+    ranked_tied = sorted(tied_rows, key=bm25_key)
+    winners = ranked_tied[:2] if len(first_group) >= 2 else [first_group[0], ranked_tied[0]]
+    return [originals[row["chunk_id"]] for row in winners]
+
+
+def _date_passages(
+    request, eligible, *, index=None, postings=None, prefer_period=False, passages=None
+):
     """Reserva dos candidatos fechados; no interpreta la fecha ni su vigencia.
 
     Los fragmentos ya están filtrados por permisos. Se exige una coincidencia
     del asunto de la pregunta cerca de la fecha y se conserva el texto original.
     """
     query = " ".join(str(request.get(k) or "") for k in ("title", "description"))
-    period_query = _calendar_scope_query(request) if prefer_period else query
+    period_query = _calendar_scope_query(request)
     words = set(tokenize(_search_words(query)))
     if not words.intersection({"fecha", "calendario"}) and not re.search(
         r"\bcu[aá]ndo\b", query, re.IGNORECASE
@@ -1217,8 +2693,11 @@ def _date_passages(request, eligible, *, index=None, postings=None, prefer_perio
         features = (index.calendar_features(row["quote"]) if index is not None
                     else _calendar_features(row["quote"]))
         for words_near_date in features:
-            hits = [(tokens[0], distance) for tokens, distance in words_near_date
-                    if event.intersection(tokens)]
+            hits = [
+                (tokens[0], distance)
+                for tokens, distance in words_near_date
+                if (tokens[0] in event if len(tokens) == 1 else any(t in event for t in tokens))
+            ]
             if hits:
                 relations.append((len({word for word, distance in hits}),
                                   -min(distance for word, distance in hits)))
@@ -1227,14 +2706,17 @@ def _date_passages(request, eligible, *, index=None, postings=None, prefer_perio
         proximity[row["chunk_id"]] = max(relations)
         originals[row["chunk_id"]] = row
         candidates.append(_normalized_passage(row, row["quote"], index, prepared, body=True))
-    ranked = _rank_context(candidates, _search_words(query, expand=True),
-                           index, prepared, body=True)
-    # Relate the date to the requested event, not to repeated words elsewhere
-    # on the page (e.g. historical regulations or registration deadlines).
-    ranked.sort(key=lambda r: (
-        _period_concordance(period_query, originals[r["chunk_id"]]) if prefer_period else 0,
-        proximity[r["chunk_id"]]), reverse=True)
-    return [originals[r["chunk_id"]] for r in ranked[:2]]
+    return _select_top_date_passages(
+        candidates,
+        originals,
+        proximity,
+        period_query,
+        _search_words(query, expand=True),
+        index,
+        prepared,
+        prefer_period,
+        passages=passages,
+    )
 
 
 def _named_scope_sources(request, rows):
@@ -1251,22 +2733,29 @@ def _named_scope_sources(request, rows):
                                    for part in original.get("excerpts", []))[:12000]
     kinds = NORM_DOCUMENT_KINDS | {"instructivo"}
     named_policies = {"reglamento", "estatuto", "manual", "guia", "instructivo"}
+    atomic_general_policies = frozenset({
+        ("estatuto", "general"),
+        ("reglamento", "general"),
+    })
     candidates = [row for row in rows if row.get("category") in {
         "national_norm", "institutional_norm", "historical_attachment", "case_evidence"}]
 
-    def matches(text):
+    def matches(text, *, allow_atomic_general=False):
         located = {row["source_id"] for row in named_document_candidates(text, candidates)}
-        words = " " + _search_words(text) + " "
+        search_text = _search_words(text)
+        present_kinds = kinds.intersection(search_text.split())
+        if not present_kinds:
+            return located
+        words = " " + search_text + " "
         scores, best = {}, Counter()
         for row in candidates:
             names = [str(row.get(key) or "") for key in ("title", "filename")]
-            if re.search(r"\b(?:correo|gmail|fwd|remision|notificacion)\b",
-                         _plain_lexical_text(" ".join(names))):
+            if _NAMED_MAIL_RE.search(_plain_lexical_text(" ".join(names))):
                 continue
             for name in names:
-                tokens = tokenize(_search_words(name))
+                tokens = _search_tokens(name)
                 for start, kind in enumerate(tokens):
-                    if kind not in kinds:
+                    if kind not in present_kinds:
                         continue
                     identity = tokens[start:start + 8]
                     minimum = 1 if kind in named_policies else 2
@@ -1274,8 +2763,15 @@ def _named_scope_sources(request, rows):
                         prefix = identity[:length]
                         distinctive = {w for w in prefix[1:] if w.isalpha()
                                        and w not in {"general", "institucional", "normativa"}}
-                        if (len(distinctive) >= minimum
-                                and " " + " ".join(prefix) + " " in words):
+                        explicit_general = (
+                            allow_atomic_general
+                            and tuple(prefix) in atomic_general_policies
+                            and row.get("category") in {"national_norm", "institutional_norm"}
+                        )
+                        if (
+                            (len(distinctive) >= minimum or explicit_general)
+                            and " " + " ".join(prefix) + " " in words
+                        ):
                             key = (row["source_id"], kind)
                             scores[key] = max(scores.get(key, 0), length)
                             best[kind] = max(best[kind], length)
@@ -1284,7 +2780,7 @@ def _named_scope_sources(request, rows):
         # "Manual ayudas" from a sibling rural manual.
         return located | {source for (source, kind), size in scores.items() if size == best[kind]}
 
-    located = matches(atomic) or matches(scope)
+    located = matches(atomic, allow_atomic_general=True) or matches(scope)
     if located or original.get("origin") != "original_petition":
         return located
     try:
@@ -1297,12 +2793,14 @@ def _named_scope_sources(request, rows):
     requested_kinds = named_policies.intersection(shared_words | atomic_words)
     if {"norma", "normativa", "regla"}.intersection(shared_words | atomic_words):
         requested_kinds.update(named_policies)
+    if not requested_kinds:
+        return set()
     generic = {"general", "institucional", "normativa", "universitario", "academico",
                "superior", "vigente", "documento", "procedimiento", "pdf"}
     scored, strongest = {}, {}
     for row in candidates:
         for key in ("title", "filename"):
-            tokens = tokenize(_search_words(str(row.get(key) or "")))
+            tokens = _search_tokens(str(row.get(key) or ""))
             for position, kind in enumerate(tokens):
                 if kind not in requested_kinds:
                     continue
@@ -1332,7 +2830,7 @@ class _DocumentPassageRanker:
     def __init__(self, query, semantic, *, title=""):
         self.query, self.semantic, self.title = query, semantic, title
 
-    def rank(self, groups, lexical, *, index=None):
+    def rank(self, groups, lexical, *, index=None, limit=4):
         originals = {row["chunk_id"]: row for group in groups for row in group}
         if not originals:
             return lexical
@@ -1384,11 +2882,14 @@ class _DocumentPassageRanker:
             for channel in channels:
                 for position, row in enumerate(channel, 1):
                     fusion[row["chunk_id"]] += 1 / (10 + position)
+            secondary_top = {
+                row["chunk_id"] for channel in channels[1:] for row in channel[:4]
+            }
             for key in sorted(fusion, key=lambda key: (-fusion[key], key)):
-                if key not in chosen:
+                if key not in chosen and (len(selected) < 4 or key in secondary_top):
                     selected.append(originals[key])
                     chosen.add(key)
-                if len(selected) == 4:
+                if len(selected) == limit:
                     break
             result.append(selected)
         return result
@@ -1422,7 +2923,40 @@ def _baseline_document_content(request, eligible, *, index=None, passages=None,
     if not matches:
         return []
     # No favorecer documentos largos por repetir su título en cada fragmento.
-    documents = _rank_context(matches, topic, index, prepared)[:3]
+    ranked = _rank_context(matches, topic, index, prepared)
+    period_query = _calendar_scope_query(request)
+    has_period = bool(_query_period_scope(period_query)[0])
+    has_date = any(_query_date_scope(period_query))
+    has_issuer = bool(_query_requested_issuers(period_query, passages=passages))
+    if ranked and (has_period or has_date or has_issuer):
+        ranked.sort(
+            key=lambda row: (
+                (
+                    -_issuer_concordance(
+                        period_query, passages.by_id[row["chunk_id"]], passages=passages
+                    )
+                    if has_issuer
+                    else 0
+                ),
+                (
+                    -_full_date_concordance(
+                        period_query, passages.by_id[row["chunk_id"]], passages=passages
+                    )
+                    if has_date
+                    else 0
+                ),
+                -row["score"],
+                (
+                    -_period_concordance(
+                        period_query, passages.by_id[row["chunk_id"]], passages=passages
+                    )
+                    if has_period
+                    else 0
+                ),
+                str(row["chunk_id"]),
+            )
+        )
+    documents = ranked[:3]
     result, groups, rankings = [], [], []
     for document in documents:
         body = passages.by_source[document["source_id"]]
@@ -1487,6 +3021,38 @@ def _document_content(request, eligible, *, index=None, passages=None, passage_r
         return []
     # No favorecer documentos largos por repetir su título en cada fragmento.
     ranked = _rank_context(matches, topic, index, prepared)
+    period_query = _calendar_scope_query(request)
+    has_period = bool(_query_period_scope(period_query)[0])
+    has_date = any(_query_date_scope(period_query))
+    has_issuer = bool(_query_requested_issuers(period_query, passages=passages))
+    if ranked and (has_period or has_date or has_issuer):
+        ranked.sort(
+            key=lambda row: (
+                (
+                    -_issuer_concordance(
+                        period_query, passages.by_id[row["chunk_id"]], passages=passages
+                    )
+                    if has_issuer
+                    else 0
+                ),
+                (
+                    -_full_date_concordance(
+                        period_query, passages.by_id[row["chunk_id"]], passages=passages
+                    )
+                    if has_date
+                    else 0
+                ),
+                -row["score"],
+                (
+                    -_period_concordance(
+                        period_query, passages.by_id[row["chunk_id"]], passages=passages
+                    )
+                    if has_period
+                    else 0
+                ),
+                str(row["chunk_id"]),
+            )
+        )
     ranked_ids = {row["source_id"] for row in ranked}
     ranked.extend(row for row in matches if row["source_id"] in named_ids - ranked_ids)
     rule_terms = {"reglamento", "estatuto", "norma", "normativa", "manual", "acuerdo",

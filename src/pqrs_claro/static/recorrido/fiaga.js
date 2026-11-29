@@ -13,9 +13,11 @@ const feedback = document.querySelector('#feedback');
 const announcement = document.querySelector('#announcement');
 const managerButton = document.querySelector('#new-manager');
 const header = document.querySelector('header.top');
+const deleteDialog = document.querySelector('#delete-case');
 let actor = 'admin';
 let managers = [];
 let detail = null;
+let listedCases = [];
 let generation = 0;
 let timer;
 let busy = false;
@@ -28,10 +30,10 @@ history.replaceState({fiagaPosition:historyPosition}, '');
 const currentId = () => new URLSearchParams(location.search).get('expediente');
 const poolPath = id => '/api/cases/' + encodeURIComponent(id) + '/pool';
 
-async function api(path, payload) {
+async function api(path, payload, method = 'POST') {
   const options = {};
   if (payload !== undefined) {
-    options.method = 'POST';
+    options.method = method;
     if (payload instanceof FormData) options.body = payload;
     else {
       options.headers = {'Content-Type': 'application/json'};
@@ -149,13 +151,14 @@ function pageName() {
   if (currentId()) return 'expedientes';
   const hash = location.hash.slice(1);
   if (['expedientes', 'pool'].includes(hash)) return hash;
+  if (hash === 'papelera') return actor === 'admin' ? 'papelera' : 'expedientes';
   if (actor !== 'admin') return 'trabajo';
   return hash === 'correo' ? 'correo' : 'recepcion';
 }
 
 const titles = {
   recepcion:'Recepción', correo:'Recibir desde correo electrónico',
-  expedientes:'Expedientes', pool:'Pool de trámites', trabajo:'Mi trabajo',
+  expedientes:'Expedientes', papelera:'Papelera', pool:'Pool de trámites', trabajo:'Mi trabajo',
 };
 
 async function renderMail(ticket, id) {
@@ -235,13 +238,16 @@ async function load({focus = false} = {}) {
   const id = currentId();
   releaseReceipt?.();
   releaseReceipt = null;
+  listedCases = [];
+  if (deleteDialog.open) deleteDialog.close();
   const page = pageName();
+  const activeTab = page === 'correo' ? 'recepcion' : page === 'papelera' ? 'expedientes' : page;
   document.querySelectorAll('[data-admin-only]').forEach(el => { el.hidden = actor !== 'admin'; });
   document.querySelectorAll('[data-operator-only]').forEach(el => { el.hidden = actor === 'admin'; });
   const resources = document.querySelector('.resources');
   if (resources) resources.open = false;
   document.querySelectorAll('.tabs [data-page]').forEach(link => {
-    if (link.dataset.page === (page === 'correo' ? 'recepcion' : page)) link.setAttribute('aria-current','page');
+    if (link.dataset.page === activeTab) link.setAttribute('aria-current','page');
     else link.removeAttribute('aria-current');
   });
   showFeedback('');
@@ -271,8 +277,13 @@ async function load({focus = false} = {}) {
       poll(ticket);
     } else {
       let items = [];
+      let trashAvailable = false;
       try {
-        ({items} = await api('/api/pool'));
+        const list = await api(page === 'papelera' ? '/api/pool?deleted=true&actor_id=admin' : '/api/pool');
+        ({items, trash_available:trashAvailable} = list);
+        if (page === 'papelera' && !trashAvailable) {
+          throw new Error('Reinicia PQRS Claro para habilitar la papelera de FIAGA.');
+        }
       } catch (error) {
         if (page !== 'recepcion') throw error;
         items = null;
@@ -280,7 +291,10 @@ async function load({focus = false} = {}) {
       }
       if (ticket !== generation) return;
       detail = null;
-      workspace.innerHTML = homeView(items, {page, actor, managers});
+      if (actor === 'admin' && trashAvailable && ['expedientes', 'papelera'].includes(page)) {
+        listedCases = items;
+      }
+      workspace.innerHTML = homeView(items, {page, actor, managers, trashAvailable});
       const receipt = workspace.querySelector('#upload');
       if (receipt) releaseReceipt = bindReceipt(receipt);
       document.title = titles[page] + ' · FIAGA';
@@ -311,7 +325,7 @@ async function route(url) {
   await load({focus:true});
 }
 
-async function perform(label, operation, {openPage = false} = {}) {
+async function perform(label, operation, {openPage = false, successMessage = ''} = {}) {
   if (busy) return;
   busy = true;
   clearTimeout(timer);
@@ -331,7 +345,8 @@ async function perform(label, operation, {openPage = false} = {}) {
     if (openPage) nextPage = destination;
     else if (destination) await route(destination);
     else await load({focus:true});
-    if (!openPage) announcement.textContent = 'Cambios guardados en el expediente.';
+    if (successMessage) showFeedback(successMessage);
+    else if (!openPage) announcement.textContent = 'Cambios guardados en el expediente.';
   } catch (error) {
     showFeedback(error.message + (error.status === 409 ? ' Actualiza el expediente para ver su estado actual.' : ''), true);
     poll(generation);
@@ -344,6 +359,35 @@ async function perform(label, operation, {openPage = false} = {}) {
     busy = false;
   }
   if (nextPage) location.assign(nextPage);
+}
+
+function updateCaseTrash(item, deleted) {
+  const path = poolPath(item.case_id) + (deleted ? '/trash' : '/restore');
+  const body = {
+    actor_id: actor, version: item.version, pool_revision: item.revision,
+    lifecycle_revision: item.lifecycle_revision, management_revision: item.management_revision,
+    confirmed: true,
+  };
+  const label = deleted ? 'Moviendo el expediente a la papelera…' : 'Restaurando el expediente…';
+  const successMessage = deleted
+    ? 'Expediente movido a la papelera.'
+    : 'Expediente restaurado. Puedes abrirlo en Expedientes.';
+  void perform(label, async () => {
+    await api(path, body, deleted ? 'DELETE' : 'POST');
+  }, {successMessage});
+}
+
+function confirmCaseDelete(item) {
+  deleteDialog.querySelector('#delete-case-name').textContent = item.subject?.trim() || item.filename;
+  deleteDialog.querySelector('#delete-case-reference').textContent =
+    item.case_number || 'PQRS-' + item.case_id.slice(0, 12).toUpperCase();
+  deleteDialog.querySelector('form').onsubmit = event => {
+    if (event.submitter?.value !== 'delete') return;
+    event.preventDefault();
+    deleteDialog.close();
+    if (actor === 'admin') updateCaseTrash(item, true);
+  };
+  deleteDialog.showModal();
 }
 
 document.addEventListener('click', event => {
@@ -369,6 +413,14 @@ document.addEventListener('click', event => {
   const command = button.dataset.command;
   if (command === 'refresh') {
     if (canLeave()) void load();
+    return;
+  }
+  if (command === 'delete-case' || command === 'restore-case') {
+    const item = listedCases.find(row => row.case_id === button.dataset.caseId);
+    if (actor === 'admin' && item) {
+      if (command === 'delete-case') confirmCaseDelete(item);
+      else updateCaseTrash(item, false);
+    }
     return;
   }
   if (!detail) return;

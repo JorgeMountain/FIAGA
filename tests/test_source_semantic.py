@@ -146,3 +146,43 @@ def test_real_multilingual_model_recovers_a_spanish_paraphrase(tmp_path, monkeyp
     )
     assert index.warning is None
     assert result[0]["chunk_id"] == "teacher"
+
+
+def test_rank_many_matches_individual_rank_and_batches_query_embedding(tmp_path):
+    class BatchCountingModel(CountingModel):
+        def __init__(self):
+            super().__init__()
+            self.batches = []
+
+        def embed(self, texts, batch_size=32):
+            self.batches.append(list(texts))
+            yield from super().embed(texts, batch_size=batch_size)
+
+    pieces = [
+        chunk("a", "El docente dictó la cátedra"),
+        chunk("b", "La nómina mensual fue aprobada"),
+        chunk("c", "El docente revisó la nómina"),
+    ]
+    model = BatchCountingModel()
+    index = SemanticIndex(tmp_path, model_factory=lambda _: model)
+    assert index.prepare(pieces)
+    model.batches.clear()
+
+    queries = ["docente", "  ", "nómina", "docente"]
+    batched = index.rank_many(queries, pieces, limit=2)
+    assert len(model.batches) == 1
+    assert model.batches[0] == ["query: docente", "query: nómina"]
+    for query, rows in zip(queries, batched, strict=True):
+        assert rows == index.rank(query, pieces, limit=2)
+
+
+def test_scope_key_cache_invalidates_on_content_mutation_or_scope_change(tmp_path):
+    model = CountingModel()
+    pieces = [chunk("a", "El docente"), chunk("b", "La nómina")]
+    index = SemanticIndex(tmp_path, model_factory=lambda _: model)
+    assert index.rank("nómina", pieces, limit=1)[0]["chunk_id"] == "b"
+
+    pieces[0]["quote"] = "La nómina actualizada"
+    pieces[1]["quote"] = "El docente retirado"
+    assert index.rank("nómina", pieces, limit=1)[0]["chunk_id"] == "a"
+    assert [row["chunk_id"] for row in index.rank("nómina", pieces[:1], limit=2)] == ["a"]

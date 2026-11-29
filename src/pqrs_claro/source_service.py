@@ -12,6 +12,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from .config import MAX_SOURCE_CONCURRENCY, Settings
 from .evidence_contract import apply_evidence_contract, catalog_audit, group_checks
 from .performance_metrics import operation, submit_context, track_case
+from .periods import normalize_period_token
 from .request_intent import classify_request_intent
 from .service import user_error
 from .source_assessment import OpenAISourceAssessor
@@ -31,7 +32,7 @@ from .storage import Conflict, now
 
 SOURCE_ANALYSIS_VERSION = 30
 # Version the prompt, schema and validation policy used by a reader checkpoint.
-SOURCE_READER_POLICY_VERSION = 12
+SOURCE_READER_POLICY_VERSION = 14
 INTERACTIVE_SEMANTIC_BUDGET_SECONDS = 15
 logger = logging.getLogger(__name__)
 
@@ -74,16 +75,40 @@ def _matches_reader(run, policy, *, viewing_saved=False):
             return True
         # The supplementary reading changes how new searches can resolve an OCR
         # check. Earlier results retain their original evidence and open checks.
-        # Never reuse that older policy as a checkpoint for a new search.
-        return (viewing_saved and policy["reader_version"] == 12
-                and run.get("status") in {"ready", "error"}
-                and saved == {**{k: v for k, v in policy.items() if k != "independent_ocr_read"},
-                              "reader_version": 10})
+        # Never reuse an older policy as a checkpoint for a new search.
+        if (viewing_saved and policy["reader_version"] == 14
+                and run.get("status") in {"ready", "error"}):
+            if saved == {**{k: v for k, v in policy.items() if k != "independent_ocr_read"},
+                         "reader_version": 10}:
+                return True
+            if saved == {**policy, "reader_version": 12}:
+                return True
+        return False
     # A previously completed result remains available under the original reader
     # policy. It cannot supply a raw reading for a new catalog snapshot.
     return (policy["reader_version"] == 1
             and run.get("passage_selection_version", 1) == policy["passage_version"]
             and (policy["provider"] == "openai" or policy["reader"] is None))
+
+
+def _sector_labels_signature(labels: dict | None) -> dict:
+    """Canonical semantic view of catalog labels for run freshness and cache keys."""
+    if not labels:
+        return {}
+    result = {}
+    for source_id in sorted(labels):
+        entry = labels[source_id]
+        if not isinstance(entry, dict):
+            continue
+        topics = sorted(
+            str(topic).strip() for topic in (entry.get("topics") or []) if str(topic).strip()
+        )
+        issuer = str(entry.get("issuer") or "").strip() or None
+        raw_period = str(entry.get("period") or "").strip()
+        period = normalize_period_token(raw_period) if raw_period else None
+        if topics or issuer or period:
+            result[source_id] = {"topics": topics, "issuer": issuer, "period": period}
+    return result
 
 
 class SourceService:
@@ -120,24 +145,31 @@ class SourceService:
     def verification_fingerprint(self, case_id, sources):
         return self.verifications.fingerprint(case_id, sources) if self.verifications else None
 
-    def inputs(self, case_id, *, _catalog=None):
+    def inputs(self, case_id, *, _catalog=None, _sector_labels=None):
         with self.library.lock:
             case = self.cases.get(case_id)
             case["allowed_collection_ids"] = self.library.linked_collections(case_id)
             sources, chunks = self.library.snapshot(case_id)
-            fingerprint = digest(
-                {
-                    "identification": case["identification"],
-                    "document_context": document_context_signature(case),
-                    "catalog": self.catalog(case_id) if _catalog is None else _catalog,
-                    "verifications": self.verification_fingerprint(case_id, sources),
-                    "sources": sources,
-                    "model": self.settings.model,
-                    "analysis_version": SOURCE_ANALYSIS_VERSION,
-                    "retrieval": retrieval_signature(self.settings.data_dir),
-                    "collections": case["allowed_collection_ids"],
-                }
+            labels = (
+                self.library.sector_labels(case_id)
+                if _sector_labels is None
+                else _sector_labels
             )
+            labels_sig = _sector_labels_signature(labels)
+            fingerprint_payload = {
+                "identification": case["identification"],
+                "document_context": document_context_signature(case),
+                "catalog": self.catalog(case_id) if _catalog is None else _catalog,
+                "verifications": self.verification_fingerprint(case_id, sources),
+                "sources": sources,
+                "model": self.settings.model,
+                "analysis_version": SOURCE_ANALYSIS_VERSION,
+                "retrieval": retrieval_signature(self.settings.data_dir),
+                "collections": case["allowed_collection_ids"],
+            }
+            if labels_sig:
+                fingerprint_payload["sector_labels"] = labels_sig
+            fingerprint = digest(fingerprint_payload)
         return case, sources, chunks, fingerprint
 
     def progress(self, case_id):
@@ -185,6 +217,7 @@ class SourceService:
                 source_count=len(sources), searched_at=run.get("searched_at"),
                 error=None, completed_count=0, total_count=case["request_count"],
             )
+        labels_sig = _sector_labels_signature(self.library.sector_labels(case_id))
         fingerprint_inputs = {
             "identification": case["identification"],
             "document_context": document_context_signature(case),
@@ -196,6 +229,8 @@ class SourceService:
             "retrieval": retrieval_signature(self.settings.data_dir),
             "collections": collections,
         }
+        if labels_sig:
+            fingerprint_inputs["sector_labels"] = labels_sig
         fingerprint = digest(fingerprint_inputs)
         if not run:
             return dict(
@@ -265,7 +300,10 @@ class SourceService:
             # same permission snapshot, including catalog-only documents and checks.
             with self.library.lock:
                 catalog = self.catalog(case_id)
-                case, sources, chunks, fingerprint = self.inputs(case_id, _catalog=catalog)
+                sector_labels = self.library.sector_labels(case_id)
+                case, sources, chunks, fingerprint = self.inputs(
+                    case_id, _catalog=catalog, _sector_labels=sector_labels
+                )
                 applications = (self.verifications.active_applications(case, sources)
                                 if self.verifications else [])
             if case["status"] != "confirmed":
@@ -311,7 +349,9 @@ class SourceService:
                 retrieval_attempt = uuid4().hex
             # La aplicación de una comprobación humana cambia el resultado, pero
             # no exige repetir recuperación/IA de fuentes idénticas.
-            analysis_fingerprint = digest({
+            labels_sig = _sector_labels_signature(sector_labels)
+            labels_digest = digest(labels_sig)
+            analysis_payload = {
                 "analysis_version": SOURCE_ANALYSIS_VERSION,
                 "reader_policy": reader_policy,
                 "original": case["sha256"], "pages": case.get("pages"),
@@ -321,22 +361,31 @@ class SourceService:
                 "catalog": catalog, "model": self.settings.model,
                 "retrieval": retrieval_signature(self.settings.data_dir),
                 "collections": case["allowed_collection_ids"],
-            })
+            }
+            if labels_sig:
+                analysis_payload["sector_labels"] = labels_sig
+            analysis_fingerprint = digest(analysis_payload)
             retained = ([deepcopy(r) for r in previous["results"] if r["status"] != "error"]
                         if retry_failed_only else [])
             retry_ids = ([r["request_id"] for r in previous["results"] if r["status"] == "error"]
                          if retry_failed_only else [])
             prior_read = None
+            same_labels = (
+                previous
+                and previous.get("sector_labels_digest", digest({})) == labels_digest
+            )
             if (reader_policy["reader"] and previous and previous.get("status") == "ready"
                     and previous.get("reader_policy") == reader_policy
                     and previous.get("analysis_version") == SOURCE_ANALYSIS_VERSION
                     and previous.get("analysis_fingerprint")
                     and previous["analysis_fingerprint"] != analysis_fingerprint
+                    and same_labels
                     and not (retry_analysis or retry_failed_only or retry_semantic)):
                 prior_read = (previous["analysis_fingerprint"], previous.get("retrieval_attempt"))
             run = dict(
                 id=uuid4().hex,
                 analysis_fingerprint=analysis_fingerprint,
+                sector_labels_digest=labels_digest,
                 analysis_version=SOURCE_ANALYSIS_VERSION,
                 reader_policy=reader_policy,
                 case_id=case_id,
@@ -360,15 +409,25 @@ class SourceService:
             self.library.save_run(run)
             self.active.add(case_id)
             try:
-                self.pool.submit(self.run, case, chunks, run, catalog=catalog,
-                                 applications=applications, prior_read=prior_read)
+                self.pool.submit(
+                    self.run,
+                    case,
+                    chunks,
+                    run,
+                    catalog=catalog,
+                    applications=applications,
+                    prior_read=prior_read,
+                    sector_labels=sector_labels,
+                )
             except Exception:
                 self.active.discard(case_id)
                 raise
             return self.progress(case_id)
 
     @track_case("sources", "case")
-    def run(self, case, chunks, run, *, catalog, applications, prior_read=None):
+    def run(
+        self, case, chunks, run, *, catalog, applications, prior_read=None, sector_labels=None
+    ):
         owned_assessor = None
         try:
             assessor = self.assessor
@@ -422,10 +481,19 @@ class SourceService:
             with SqliteSaver.from_conn_string(checkpoint_path) as warmup:
                 warmup.get_tuple({"configurable": {"thread_id": "__schema_initialization__"}})
 
+            if sector_labels is None:
+                sector_labels = self.library.sector_labels(case["id"])
+
             def locate(request, _):
                 with retrieval_lock:
                     with operation("library.retrieve", request_id=request["id"]):
-                        return retrieve(request, chunks, index=lexical, semantic=semantic)
+                        return retrieve(
+                            request,
+                            chunks,
+                            index=lexical,
+                            semantic=semantic,
+                            sector_labels=sector_labels,
+                        )
 
             def check_scope():
                 if self._scope_revoked(case["id"], run):
