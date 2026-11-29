@@ -80,7 +80,9 @@ def wait_ready(client, case_id):
         case = client.get(f"/api/cases/{case_id}").json()
         if case["status"] not in {"reading", "identifying", "confirming"}:
             assert case["status"] == "needs_review", case
-            return case
+            # The review is persisted before the worker releases the case.
+            if not case["analysis_running"]:
+                return case
         time.sleep(0.02)
     pytest.fail("El grafo local no alcanzó la pausa de revisión en diez segundos")
 
