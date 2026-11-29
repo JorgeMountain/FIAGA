@@ -264,6 +264,20 @@ def test_generic_policy_name_alone_does_not_link_an_arbitrary_sibling_document()
     assert _named_scope_sources(q, [generic]) == set()
 
 
+def test_atomic_estatuto_general_is_recognized_without_linking_sibling_context():
+    statute = passage(
+        "statute", 27, "Las actas las firma el Decano y da fe el Secretario General.",
+        title="Acuerdo Superior 1 de 1994 por el cual se expide el Estatuto General",
+    )
+    sibling_only = question(retrieval_context="Ver también el Estatuto General.")
+    assert _named_scope_sources(sibling_only, [statute]) == set()
+    atomic_named = question(
+        title="Firma de actas según el Estatuto General",
+        description="¿Quiénes firman las actas según el Estatuto General?",
+    )
+    assert _named_scope_sources(atomic_named, [statute]) == {"statute"}
+
+
 def test_previous_page_condition_is_retained_as_an_independent_original_quote():
     q = question(title="Retorno a la actividad", description="Quién tramita el retorno",
                  context={"subject": "Estatuto Investigador", "document_context": {

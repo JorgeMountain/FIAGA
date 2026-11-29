@@ -77,11 +77,14 @@ DEFAULT_SCENARIOS = [
 
 
 def build_scenarios(scope, saved):
+    from diagnose_retrieval_recall_cutoff import STRESS_CASES
+
     fixtures = ROOT / "tests/fixtures"
     content = read(fixtures / "full_library_retrieval_content.json")
     holdout = read(fixtures / "full_library_retrieval_holdout_content.json")
     content["cases"].extend(holdout["cases"])
     content["cases"].extend(EXTRA_CASES)
+    content["cases"].extend(STRESS_CASES)
     return fixture_requests(content, scope, saved)
 
 

@@ -834,9 +834,20 @@ def _retrieve_base(request, chunks, limit=24, *, index=None, semantic=None, capt
     # su contenido. Una portada coincidente no sustituye el pasaje de respuesta.
     for row in _baseline_document_content(request, eligible, index=index, passages=passages):
         add(ranked_by_id.get(row["chunk_id"], row), "document_content")
-    # Protege resultados ya útiles, incluida la prioridad del objeto pedido.
+    # Protege resultados ya útiles: equilibra líderes globales de BM25 y
+    # contestaciones previas para que oficios históricos no desplacen la norma #1.
+    global_added = 0
+    for row in _document_budget(general, 12):
+        if add(row, "lexical"):
+            global_added += 1
+            if global_added >= 4:
+                break
+    baseline_added = 0
     for row in baseline[:8]:
-        add(row, "lexical")
+        if add(row, "lexical"):
+            baseline_added += 1
+            if baseline_added >= 4:
+                break
     if len(selected) >= limit:
         return selected
     # Solo una pareja contigua por consulta: la pregunta atómica sigue dominando.
@@ -861,7 +872,22 @@ def _retrieve_base(request, chunks, limit=24, *, index=None, semantic=None, capt
                 r"^\s*(?:\(?[a-z]\)|\d+[.)])\s*copias?\b", row["quote"], re.IGNORECASE
             ))), -row["score"], row["chunk_id"],
         ))
+    query_term_count = max(1, len(set(tokenize(query))))
+    top_global_score = general[0]["score"] if general else 0.0
+    min_anchor_terms = 2 if query_term_count >= 3 else 1
     for candidate in anchors[:24]:
+        matched_count = len(set(candidate.get("matched_terms") or ()))
+        term_ratio = matched_count / query_term_count
+        # Avoid letting a weakly matched historical Q&A consume up to 8/24 slots
+        # when stronger global evidence exists.
+        if matched_count < min_anchor_terms:
+            continue
+        if (
+            top_global_score > 0
+            and candidate["score"] < top_global_score * 0.35
+            and term_ratio < 0.35
+        ):
+            continue
         anchor = authorized[candidate["chunk_id"]]
         adjacent = _adjacent_answer(anchor, eligible, passages=passages)
         if adjacent and len(adjacent) <= limit - len(selected) + int(anchor["chunk_id"] in seen):
@@ -926,8 +952,14 @@ def retrieve(request, chunks, limit=24, *, index=None, semantic=None):
     proposals = [{**row, "retrieval_channel": "calendar"} for row in _date_passages(
         request, local_calendar, index=index, prefer_period=True)]
     proposals.extend({**row, "retrieval_channel": "document_content"} for row in bodies)
-    promoted = _promote_passages(baseline, proposals, limit=min(24, limit),
-                                 named_ids=named_ids, query=_calendar_scope_query(request))
+    promoted = _promote_passages(
+        baseline,
+        proposals,
+        limit=min(24, limit),
+        named_ids=named_ids,
+        query=_calendar_scope_query(request),
+        protected_ids=snapshot.get("protected_ids") or set(),
+    )
     rescued = _rescue_uncovered_requirements(
         request,
         promoted,
@@ -938,6 +970,7 @@ def retrieve(request, chunks, limit=24, *, index=None, semantic=None):
         semantic=semantic,
         named_ids=named_ids,
         located=located,
+        protected_ids=snapshot.get("protected_ids") or set(),
     )
     return _collapse_exact_duplicate_copies(rescued, passages=passages)
 
@@ -983,6 +1016,7 @@ def _rescue_uncovered_requirements(
     semantic,
     named_ids,
     located,
+    protected_ids=frozenset(),
 ):
     """Adaptive per-requirement gap rescue without reserving fixed quotas upfront.
 
@@ -1037,6 +1071,7 @@ def _rescue_uncovered_requirements(
         return current
     if len(current) >= limit and not any(
         old.get("retrieval_channel") in {"lexical", "context"}
+        and old["chunk_id"] not in protected_ids
         and not old.get("document_identity_rank")
         and old["source_id"] not in named_ids
         for old in current
@@ -1146,6 +1181,7 @@ def _rescue_uncovered_requirements(
             for pos, old in enumerate(result):
                 if (
                     old.get("retrieval_channel") not in {"lexical", "context"}
+                    or old["chunk_id"] in protected_ids
                     or old.get("document_identity_rank")
                     or old["source_id"] in named_ids
                 ):
@@ -1178,7 +1214,7 @@ def _rescue_uncovered_requirements(
     return result
 
 
-_EXACT_COPY_MIN_CHARS = 120
+_EXACT_COPY_MIN_CHARS = 240
 _ANNEX_TITLE = re.compile(r"^\s*anexos?\b", re.IGNORECASE)
 
 
@@ -1287,7 +1323,9 @@ def _collapse_exact_duplicate_copies(rows, *, passages=None):
     return unified
 
 
-def _promote_passages(baseline, proposals, *, limit, named_ids, query):
+def _promote_passages(
+    baseline, proposals, *, limit, named_ids, query, protected_ids=frozenset()
+):
     """Replace up to four weak rows, including calendar hits for another period."""
     result = list(baseline)
     seen = {row["chunk_id"] for row in result}
@@ -1302,6 +1340,7 @@ def _promote_passages(baseline, proposals, *, limit, named_ids, query):
                               and _period_concordance(query, row) == 2)
             removable = [(i, old) for i, old in enumerate(result)
                          if old["chunk_id"] in baseline_ids
+                         and old["chunk_id"] not in protected_ids
                          and not old.get("document_identity_rank")
                          and old["source_id"] not in named_ids
                          and (old.get("retrieval_channel") in {"lexical", "context"}
@@ -1363,7 +1402,12 @@ def _retrieve(request, chunks, limit=24, *, index=None, semantic=None, snapshot=
         return baseline
     limit = min(24, limit)
     passages, index = capture["passages"], capture["index"]
+    baseline = _collapse_exact_duplicate_copies(baseline, passages=passages)
     seen = {row["chunk_id"] for row in baseline}
+    seen_exact = {
+        key for row in baseline
+        if not _is_explicitly_requested_copy(row) and (key := _exact_copy_key(row))
+    }
     named_ids = _named_scope_sources(request, [rows[0] for rows in passages.by_source.values()])
     if snapshot is not None:
         snapshot.update(
@@ -1371,18 +1415,33 @@ def _retrieve(request, chunks, limit=24, *, index=None, semantic=None, snapshot=
             index=index,
             named_ids=named_ids,
             statistics=capture["statistics"],
+            protected_ids=set(capture["channels"]["semantic"][:3][i]["chunk_id"]
+                              for i in range(min(3, len(capture["channels"]["semantic"])))),
         )
     bodies = ([row for row in _document_content(request, passages.rows, index=index,
                                                 passages=passages, named_ids=named_ids)
                if row["source_id"] in named_ids] if named_ids else [])
-    missing_bodies = [row for row in bodies if row["chunk_id"] not in seen][:2]
+    deduped_bodies = _collapse_exact_duplicate_copies(bodies, passages=passages)
+    missing_bodies = [
+        row for row in deduped_bodies
+        if row["chunk_id"] not in seen
+        and (
+            _is_explicitly_requested_copy(row)
+            or _exact_copy_key(row) not in seen_exact
+        )
+    ][:2]
     proposals = []
     semantic_rows = capture["channels"]["semantic"]
-    if not any(row.get("retrieval_channel") == "semantic" for row in baseline):
-        quota = 1 if missing_bodies else 3
+    quota = 1 if missing_bodies else 3
+    top_semantic_ids = {row["chunk_id"] for row in semantic_rows[:quota]}
+    semantic_count = sum(
+        1 for row in baseline
+        if row.get("retrieval_channel") == "semantic" or row["chunk_id"] in top_semantic_ids
+    )
+    if semantic_count < quota:
         proposals.extend({**row, "retrieval_channel": "semantic"}
                          for row in semantic_rows if row["chunk_id"] not in seen)
-        proposals = proposals[:quota]
+        proposals = proposals[:quota - semantic_count]
     proposals.extend({**row, "retrieval_channel": "document_content"} for row in missing_bodies)
     # The best body of a named policy precedes unrelated historical neighbours.
     # Consider one anchor per source, with both sides when a list or norm spans a cut.
@@ -1439,13 +1498,18 @@ def _retrieve(request, chunks, limit=24, *, index=None, semantic=None, snapshot=
                                      row["chunk_id"] not in structural))
     proposals.extend(neighbours)
     result, counts = list(baseline), Counter(row["document_id"] for row in baseline)
+    baseline_ids = set(seen)
     added = 0
     for row in proposals:
         if added >= 4 or row["chunk_id"] in seen or counts[row["document_id"]] >= 8:
             continue
+        exact_key = None if _is_explicitly_requested_copy(row) else _exact_copy_key(row)
+        if exact_key is not None and exact_key in seen_exact:
+            continue
         if len(result) >= limit:
             removable = [(i, old) for i, old in enumerate(result)
-                         if old["chunk_id"] in {r["chunk_id"] for r in baseline}
+                         if old["chunk_id"] in baseline_ids
+                         and old["chunk_id"] not in top_semantic_ids
                          and old.get("retrieval_channel") in {"lexical", "context"}
                          and not old.get("document_identity_rank")
                          and old["source_id"] not in named_ids]
@@ -1456,9 +1520,16 @@ def _retrieve(request, chunks, limit=24, *, index=None, semantic=None, snapshot=
                 pair[1].get("category") in HISTORICAL_CATEGORIES, pair[0]))
             result.pop(position)
             seen.remove(replaced["chunk_id"])
+            replaced_key = (
+                None if _is_explicitly_requested_copy(replaced) else _exact_copy_key(replaced)
+            )
+            if replaced_key is not None:
+                seen_exact.discard(replaced_key)
             counts[replaced["document_id"]] -= 1
         result.append(row)
         seen.add(row["chunk_id"])
+        if exact_key is not None:
+            seen_exact.add(exact_key)
         counts[row["document_id"]] += 1
         added += 1
     return result
@@ -1930,10 +2001,14 @@ def _named_scope_sources(request, rows):
                                    for part in original.get("excerpts", []))[:12000]
     kinds = NORM_DOCUMENT_KINDS | {"instructivo"}
     named_policies = {"reglamento", "estatuto", "manual", "guia", "instructivo"}
+    atomic_general_policies = frozenset({
+        ("estatuto", "general"),
+        ("reglamento", "general"),
+    })
     candidates = [row for row in rows if row.get("category") in {
         "national_norm", "institutional_norm", "historical_attachment", "case_evidence"}]
 
-    def matches(text):
+    def matches(text, *, allow_atomic_general=False):
         located = {row["source_id"] for row in named_document_candidates(text, candidates)}
         search_text = _search_words(text)
         present_kinds = kinds.intersection(search_text.split())
@@ -1956,8 +2031,15 @@ def _named_scope_sources(request, rows):
                         prefix = identity[:length]
                         distinctive = {w for w in prefix[1:] if w.isalpha()
                                        and w not in {"general", "institucional", "normativa"}}
-                        if (len(distinctive) >= minimum
-                                and " " + " ".join(prefix) + " " in words):
+                        explicit_general = (
+                            allow_atomic_general
+                            and tuple(prefix) in atomic_general_policies
+                            and row.get("category") in {"national_norm", "institutional_norm"}
+                        )
+                        if (
+                            (len(distinctive) >= minimum or explicit_general)
+                            and " " + " ".join(prefix) + " " in words
+                        ):
                             key = (row["source_id"], kind)
                             scores[key] = max(scores.get(key, 0), length)
                             best[kind] = max(best[kind], length)
@@ -1966,7 +2048,7 @@ def _named_scope_sources(request, rows):
         # "Manual ayudas" from a sibling rural manual.
         return located | {source for (source, kind), size in scores.items() if size == best[kind]}
 
-    located = matches(atomic) or matches(scope)
+    located = matches(atomic, allow_atomic_general=True) or matches(scope)
     if located or original.get("origin") != "original_petition":
         return located
     try:

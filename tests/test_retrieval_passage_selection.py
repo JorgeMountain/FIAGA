@@ -473,11 +473,15 @@ def test_body_selection_keeps_original_coordinates_under_local_normalization():
 def test_exact_duplicate_copies_collapse_to_canonical_norm_and_preserve_provenance():
     art11 = (
         "Artículo 11. El estudiante puede iniciar su práctica académica solo cuando esté "
-        "asentada la respectiva matrícula ante Admisiones y Registro de la Universidad."
+        "asentada la respectiva matrícula ante Admisiones y Registro de la Universidad, "
+        "previa validación de la coordinación de prácticas y formalización del convenio "
+        "vigente con la entidad receptora correspondiente."
     )
     art8 = (
         "Artículo 8. Para iniciar el proceso de prácticas en cualquiera de sus modalidades "
-        "el estudiante debe haber aprobado el 80 % de los créditos y realizado la inducción."
+        "el estudiante debe haber aprobado el 80 % de los créditos del plan de estudios, "
+        "realizado los talleres de inducción programados por la facultad y cumplido con "
+        "los requisitos específicos definidos por el programa académico."
     )
     annex_p5 = passage(
         "anexo10", 5, art11,
@@ -767,3 +771,106 @@ def test_fast_date_passages_matches_reference_bm25_including_ties_and_prepared_t
     reference = _date_passages(request, rows, index=None, prefer_period=prefer_period)
     fast = _date_passages(request, rows, index=index, prefer_period=prefer_period)
     assert [row["chunk_id"] for row in fast] == [row["chunk_id"] for row in reference]
+
+
+def test_global_bm25_norm_leader_survives_historical_answers_and_weak_adjacent_qa():
+    norm = passage(
+        "reglamento-posgrado", 10,
+        "Artículo 23. En posgrado se solicita al Comité de Posgrado la cancelación "
+        "de un curso si no ha superado el 50 por ciento de la evaluación académica. "
+        "La prueba de suficiencia se tramita antes del período y sólo se registra si aprueba.",
+        title="Reglamento de Posgrado",
+    )
+    # 12 historical answers with explicit answer marker + 8-page weakly related Q&A.
+    answers = [
+        passage(
+            f"resp-{i}", 1,
+            f"Damos respuesta a su solicitud sobre curso y programa académico "
+            f"en bloque{chr(97 + i)} registro{chr(97 + i)} periodo{chr(97 + i)}.",
+            title=f"Respuesta histórica {i}",
+            category="historical_response",
+            collection_id="archivo",
+        )
+        for i in range(12)
+    ]
+    weak_qa = [
+        passage(
+            "oficio-largo", 1,
+            "3. Copia enviada por el profesor donde anuncia el programa del curso de mecánica.",
+            chunk_id="oficio-largo:1",
+            title="Oficio histórico extenso",
+            category="historical_response",
+            collection_id="archivo",
+            line_start=1, line_end=5,
+        ),
+        *[
+            passage(
+                "oficio-largo", p,
+                f"Página {p} de respuesta histórica sobre archivo de correo sin posgrado.",
+                chunk_id=f"oficio-largo:{p}",
+                title="Oficio histórico extenso",
+                category="historical_response",
+                collection_id="archivo",
+                line_start=1, line_end=5,
+            )
+            for p in range(2, 9)
+        ],
+    ]
+    req = {
+        "title": "Cancelación de curso y prueba de suficiencia en posgrado",
+        "description": (
+            "En un programa de posgrado, ¿hasta qué porcentaje evaluado puede pedirse la "
+            "cancelación de un curso ante el Comité de Posgrado y cuándo se tramita una "
+            "prueba de suficiencia?"
+        ),
+        "allowed_collection_ids": ["public", "archivo"],
+    }
+    selected = retrieve(req, [norm, *answers, *weak_qa], limit=12)
+    selected_ids = {row["chunk_id"] for row in selected}
+    assert norm["chunk_id"] in selected_ids
+    assert not any(row.get("retrieval_channel") == "adjacent_answer" for row in selected)
+
+
+def test_lexical_hit_that_is_also_top_semantic_is_never_evicted_for_semantic_fourth():
+    top_both = passage(
+        "res-00031", 1,
+        "Resolución Académica 00031: examen de admisión 2027-1 los días 26 y 27 de octubre.",
+        title="Resolución Académica 00031",
+        category="historical_attachment",
+        collection_id="archivo",
+    )
+    lex_fillers = [
+        passage(
+            f"filler-{i}", 1,
+            f"Nota examen admisión calendario convocatoria bloque{chr(97 + i)} "
+            f"grupo{chr(97 + i)} sede{chr(97 + i)}.",
+            title=f"Boletín {i}",
+            category="historical_response",
+            collection_id="archivo",
+        )
+        for i in range(10)
+    ]
+    sem_extras = [
+        passage(f"sem-{i}", 1, f"Contenido semántico adicional {i}.", title=f"Extra {i}")
+        for i in range(2, 5)
+    ]
+    corpus = [top_both, *lex_fillers, *sem_extras]
+    req = {
+        "title": "Fecha del examen de admisión 2027-1",
+        "description": "¿Cuándo se presenta el examen de admisión 2027-1?",
+        "allowed_collection_ids": ["public", "archivo"],
+    }
+
+    class Semantic:
+        def rank(self, query, eligible, limit=60):
+            return [
+                {**top_both, "semantic_score": 0.99},
+                {**sem_extras[0], "semantic_score": 0.95},
+                {**sem_extras[1], "semantic_score": 0.92},
+                {**sem_extras[2], "semantic_score": 0.80},
+            ]
+
+    selected = retrieve(req, corpus, limit=8, semantic=Semantic())
+    ids = {row["chunk_id"] for row in selected}
+    assert top_both["chunk_id"] in ids
+    assert sem_extras[2]["chunk_id"] not in ids
