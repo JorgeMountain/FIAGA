@@ -202,6 +202,53 @@ def test_period_calendar_rescue_can_replace_out_of_era_topic_noise():
     assert found == [requested]
 
 
+def test_standing_general_norm_is_not_demoted_or_evicted_for_enactment_year():
+    query = "Requisitos de becas para el período 2027-1"
+    agreement = passage(
+        "acuerdo-2017", 1, "El acuerdo establece los requisitos generales de becas.",
+        title="Acuerdo general de becas de 2017",
+        category="institutional_norm",
+        document_date_text="30 de noviembre de 2017",
+        retrieval_channel="topic",
+    )
+    national_law = passage(
+        "ley-2015", 1, "Reglas generales sobre el derecho de petición.",
+        title="Ley 1755 de 2015",
+        category="national_norm",
+    )
+    resolution_citing_acta = passage(
+        "res-2018", 1, "Reglamenta los cursos de inglés del plan de estudios.",
+        title="Resolución 910 para reglamentar los cursos de inglés acta 1723",
+        category="institutional_norm",
+        document_date_text="2018/05/10",
+    )
+    old_calendar_year_only = passage(
+        "cal-2019", 1, "Fechas de becas del calendario 2019.",
+        title="Calendario académico 2019",
+        category="institutional_norm",
+    )
+    old_period_norm = passage(
+        "guia-2025", 1, "Guía de becas para 2025-2.",
+        title="Guía técnica de becas 2025-2",
+        category="institutional_norm",
+    )
+    assert _period_concordance(query, agreement) == 0
+    assert _period_concordance("Requisitos de becas 2027", agreement) == 0
+    assert _period_concordance(query, national_law) == 0
+    assert _period_concordance(query, resolution_citing_acta) == 0
+    assert _period_concordance(query, old_calendar_year_only) == -1
+    assert _period_concordance(query, old_period_norm) == -1
+    assert _period_concordance("Requisitos de becas 2027", old_period_norm) == -1
+    calendar_hit = passage(
+        "cal-2027", 2, "Calendario de becas 2027-1: entrega el 15 de mayo.",
+        title="Calendario de becas 2027-1",
+        retrieval_channel="calendar",
+    )
+    # A standing general norm in topic must not be evicted as wrong-period noise.
+    promoted = _promote_passages([agreement], [calendar_hit], limit=1, named_ids=set(), query=query)
+    assert promoted == [agreement]
+
+
 def test_retrieve_rescues_fifth_fused_passage_when_top_four_overlap_baseline():
     q = request(
         title="Datos de credencial",

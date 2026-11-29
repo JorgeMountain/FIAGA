@@ -1173,11 +1173,46 @@ def _calendar_scope_query(request):
     return query + " " + next(iter(periods)) if len(periods) == 1 else query
 
 
+_TIMEBOUND_IDENTITY = re.compile(
+    r"\b(?:calendarios?|cronogramas?|convocatorias?|programaciones?|programacion|"
+    r"boletines?|boletin|comunicados?|oficios?|cartas?|correos?|memorandos?|"
+    r"informes?|respuestas?|citaciones?|citacion|avisos?)\b"
+)
+_STANDING_NORM_IDENTITY = re.compile(
+    r"\b(?:ley(?:es)?|decretos?|acuerdos?|resoluciones?|resolucion|reglamentos?|"
+    r"estatutos?|constitucion|politicas?|manuales?|manual|lineamientos?|directivas?)\b"
+)
+_ACTA_IDENTITY = re.compile(r"\bactas?\b")
+
+
+def _is_standing_general_norm(row):
+    """A standing regulation can remain applicable years after its enactment.
+
+    Historical artifacts, calendars/calls and session minutes (Actas) remain
+    time-bound; a regulation citing its approving Acta in its title still counts
+    as a standing norm.
+    """
+    if row.get("category") not in {"national_norm", "institutional_norm"}:
+        return False
+    identity = _plain_lexical_text(
+        " ".join(str(row.get(key) or "") for key in ("title", "filename", "historical_group"))
+    )
+    if _TIMEBOUND_IDENTITY.search(identity):
+        return False
+    acta = _ACTA_IDENTITY.search(identity)
+    if acta:
+        norm = _STANDING_NORM_IDENTITY.search(identity)
+        if not norm or norm.start() > acta.start():
+            return False
+    return True
+
+
 def _period_concordance(query, row):
     """Literal scope hint, never an inference about which date applies.
 
     A qualified period takes precedence over isolated years (e.g. an act signed
-    in one year can set dates for the following period). ISO dates are not terms.
+    in one year can set dates for the following period). Standing general norms
+    without a conflicting period are not demoted solely for their enactment year.
     Unknown scope remains eligible and the caller retains relevance tie-breaks.
     """
     period = re.compile(r"(?<!\d)(?:19|20|21)\d{2}\s*[-/]\s*[1-4](?![\d/-])")
@@ -1189,12 +1224,16 @@ def _period_concordance(query, row):
     requested = periods(query)
     text = " ".join(str(row.get(key) or "") for key in (
         "title", "filename", "historical_group", "document_date_text", "quote"))
+    observed = periods(text)
     if requested:
-        observed = periods(text)
         if requested.intersection(observed):
             return 2
         if observed:
             return -1
+        # Standing regulations remain applicable across later periods; only
+        # demote distant bare years on time-bound or historical sources.
+        if _is_standing_general_norm(row):
+            return 0
         # A document dated strictly outside the requested period's era (e.g. an
         # act from decades earlier) should not tie with current-era sources.
         requested_years = {int(value[:4]) for value in requested}
@@ -1209,7 +1248,11 @@ def _period_concordance(query, row):
     observed_years = set(year.findall(text))
     if requested_years.intersection(observed_years):
         return 1
-    return -1 if requested_years and observed_years else 0
+    if requested_years and observed:
+        return -1
+    if requested_years and observed_years:
+        return 0 if _is_standing_general_norm(row) else -1
+    return 0
 
 
 def _date_passages(request, eligible, *, index=None, postings=None, prefer_period=False):

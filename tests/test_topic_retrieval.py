@@ -65,3 +65,33 @@ def test_topic_filters_generic_verbs_and_ranks_matching_period_over_ancient_nois
     ids = [row["chunk_id"] for row in result]
     assert "verb-1986" not in ids
     assert ids[0] == "current-2027"
+
+
+def test_topic_does_not_penalize_standing_general_norm_for_enactment_year():
+    request = {
+        "title": "Requisitos de transferencia regular",
+        "description": "Para la convocatoria 2027-1, cuáles son los requisitos de transferencia "
+        "regular según el reglamento vigente.",
+    }
+    standing = piece(
+        "acuerdo-2017",
+        "El reglamento fija los requisitos de transferencia regular: promedio mínimo y cupos.",
+        title="Acuerdo general de transferencia de 2017",
+        category="institutional_norm",
+    )
+    undated_historical = piece(
+        "hist-undated",
+        "Se consultó por requisitos de transferencia regular en un trámite previo.",
+        title="Oficio de archivo",
+        category="historical_response",
+    )
+    old_calendar = piece(
+        "cal-2024",
+        "El reglamento fija requisitos de transferencia regular para la convocatoria 2024-2.",
+        title="Calendario de transferencia 2024-2",
+        category="institutional_norm",
+    )
+    result = _topic_passages(request, [old_calendar, undated_historical, standing])
+    ids = [row["chunk_id"] for row in result]
+    assert ids[0] == "acuerdo-2017"
+    assert ids[-1] == "cal-2024"

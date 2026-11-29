@@ -18,8 +18,10 @@ import os
 import pstats
 import shutil
 import sqlite3
+import subprocess
 import sys
 import time
+import zipfile
 from contextlib import closing, contextmanager
 from pathlib import Path
 
@@ -44,12 +46,69 @@ def _ro(path):
     return connection
 
 
+def resolve_git_commit(ref: str, *, repo: Path = ROOT) -> str:
+    """Resolve a git ref to its exact 40-character commit SHA."""
+    completed = subprocess.run(
+        ["git", "rev-parse", "--verify", f"{ref}^{{commit}}"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return completed.stdout.strip()
+
+
+def git_head_info(*, repo: Path = ROOT) -> dict[str, object]:
+    commit = resolve_git_commit("HEAD", repo=repo)
+    status = subprocess.run(
+        ["git", "status", "--porcelain", "--", "src/pqrs_claro"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return {"commit": commit, "src_dirty": bool(status.stdout.strip())}
+
+
+def export_baseline_ref(git_ref: str, destination: Path, *, repo: Path = ROOT) -> tuple[Path, str]:
+    """Export an isolated copy of src/pqrs_claro for an exact git commit."""
+    commit = resolve_git_commit(git_ref, repo=repo)
+    root = Path(destination) / f"baseline-{commit[:12]}"
+    package_dir = root / "src/pqrs_claro"
+    meta_path = root / "baseline-commit.json"
+    if meta_path.exists():
+        saved = json.loads(meta_path.read_text(encoding="utf-8"))
+        if saved.get("commit") == commit and (package_dir / "__init__.py").is_file():
+            return package_dir, commit
+    root.mkdir(parents=True, exist_ok=True)
+    archive = root / "baseline.zip"
+    subprocess.run(
+        ["git", "archive", "--format=zip", f"--output={archive}", commit, "src/pqrs_claro"],
+        cwd=repo,
+        check=True,
+    )
+    if (root / "src").exists():
+        shutil.rmtree(root / "src")
+    with zipfile.ZipFile(archive) as handle:
+        handle.extractall(root)
+    archive.unlink(missing_ok=True)
+    meta_path.write_text(
+        json.dumps({"ref": git_ref, "commit": commit}, indent=2), encoding="utf-8"
+    )
+    return package_dir, commit
+
+
 def baseline_package(path=BASELINE):
-    """Load the frozen package under a separate name; never import live selector."""
-    name = "_rag_full_library_master"
+    """Load a frozen package copy under an isolated module name; never import live selector."""
+    resolved = Path(path).resolve()
+    name = (
+        "_rag_full_library_master"
+        if resolved == BASELINE.resolve()
+        else "_rag_full_library_baseline_" + _hash(str(resolved))[:12]
+    )
     if name not in sys.modules:
         spec = importlib.util.spec_from_file_location(
-            name, Path(path) / "__init__.py", submodule_search_locations=[str(path)]
+            name, resolved / "__init__.py", submodule_search_locations=[str(resolved)]
         )
         module = importlib.util.module_from_spec(spec)
         sys.modules[name] = module
@@ -260,7 +319,7 @@ def load_full_library(
     return chunks, prepared_terms, scope, manifest, requests
 
 
-def copy_semantic_cache(output, *, data_dir=ROOT / "data"):
+def copy_semantic_cache(output, *, data_dir=ROOT / "data", baseline_path=BASELINE):
     """SQLite backup from read-only source plus independent local model files."""
     target = Path(output) / "semantic"
     target.mkdir(parents=True, exist_ok=True)
@@ -272,7 +331,7 @@ def copy_semantic_cache(output, *, data_dir=ROOT / "data"):
             with closing(sqlite3.connect(temporary)) as copied:
                 original.backup(copied, pages=8192)
         temporary.replace(database)
-    model = baseline_module("source_semantic")
+    model = baseline_module("source_semantic", baseline_path)
     for filename in (
         model.MODEL_FILE,
         "config.json",
@@ -299,16 +358,17 @@ def prepare_runtime(
     semantic_module=None,
     data_dir=ROOT / "data",
     warm_model=True,
+    baseline_path=BASELINE,
 ):
     """Return (lexical_index, semantic_index, timings); reuse semantic in A/B."""
-    retrieval = retrieval_module or baseline_module("source_retrieval")
+    retrieval = retrieval_module or baseline_module("source_retrieval", baseline_path)
     lexical = retrieval.RetrievalIndex(chunks, prepared_terms=prepared_terms)
     times = {}
     if semantic is None:
         started = time.perf_counter()
-        cache = copy_semantic_cache(output, data_dir=data_dir)
+        cache = copy_semantic_cache(output, data_dir=data_dir, baseline_path=baseline_path)
         times["semantic_isolation_seconds"] = time.perf_counter() - started
-        model = semantic_module or baseline_module("source_semantic")
+        model = semantic_module or baseline_module("source_semantic", baseline_path)
         semantic = model.SemanticIndex(cache, preparation_budget_seconds=0)
         started = time.perf_counter()
         complete = semantic.prepare(chunks)
