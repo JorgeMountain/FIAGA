@@ -426,10 +426,18 @@ class SourceService:
             with SqliteSaver.from_conn_string(checkpoint_path) as warmup:
                 warmup.get_tuple({"configurable": {"thread_id": "__schema_initialization__"}})
 
+            sector_labels = self.library.sector_labels(case["id"])
+
             def locate(request, _):
                 with retrieval_lock:
                     with operation("library.retrieve", request_id=request["id"]):
-                        return retrieve(request, chunks, index=lexical, semantic=semantic)
+                        return retrieve(
+                            request,
+                            chunks,
+                            index=lexical,
+                            semantic=semantic,
+                            sector_labels=sector_labels,
+                        )
 
             def check_scope():
                 if self._scope_revoked(case["id"], run):

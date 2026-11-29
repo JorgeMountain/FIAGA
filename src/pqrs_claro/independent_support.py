@@ -165,12 +165,12 @@ _SUBJECT_FRAMED_VERBS = (
     r"prohíbe|prohibía|impide|impedía|exige|exigía|requiere|requería|obliga|obligaba|"
     r"regula|regulaba|aplica|aplicaba|incluye|incluía|excluye|excluía"
 )
-_PERIOD_TOKEN = re.compile(r"\b\d{4}-[1-4]\b")
+_PERIOD_TOKEN = re.compile(r"\b(?:19|20)\d{2}\s*[-/]\s*[1-4]\b")
 _PERIOD_MODIFIER = (
     r"(?:\s+(?:(?:de|del|para|en)\s+)?"
     r"(?:(?:el|la)\s+)?(?:(?:per[ií]odo|semestre|convocatoria|proceso(?:\s+de\s+admisión)?)"
     r"(?:\s+académic[oa])?\s+)?"
-    r"\d{4}-[1-4])?"
+    r"(?:19|20)\d{2}\s*[-/]\s*[1-4])?"
 )
 _GENERIC_DOC = (
     r"(?:la\s+(?:guía(?:\s+técnica)?|normativa|tabla|directriz)"
@@ -185,8 +185,78 @@ _PERIOD_CLAUSE = re.compile(
     r"\b(?:en|para|de|del)\s+"
     r"(?:(?:el|la)\s+)?(?:(?:periodo|semestre|convocatoria|proceso(?:\s+de\s+admisión)?)"
     r"(?:\s+académic[oa])?\s+)?"
-    r"(\d{4}-[1-4])\b,?"
+    r"((?:19|20)\d{2}\s*[-/]\s*[1-4])\b,?"
 )
+_POPULATION_LEVEL_QUALIFIERS = {
+    "pregrado": "pregrado",
+    "posgrado": "posgrado",
+    "postgrado": "posgrado",
+    "maestria": "maestria",
+    "doctorado": "doctorado",
+    "especializacion": "especializacion",
+    "tecnologia": "tecnologia",
+    "tecnologico": "tecnologico",
+}
+_MODALITY_SCOPE_QUALIFIERS = {
+    "virtual": "virtual",
+    "presencial": "presencial",
+    "semipresencial": "semipresencial",
+    "distancia": "distancia",
+    "hibrido": "hibrid",
+    "hibrida": "hibrid",
+}
+_AUDIENCE_SCOPE_QUALIFIERS = {
+    "reingreso": "reingreso",
+    "transferencia": "transferencia",
+    "extranjero": "extranjer",
+    "extranjeros": "extranjer",
+    "extranjera": "extranjer",
+    "extranjeras": "extranjer",
+    "indigena": "indigena",
+    "indigenas": "indigena",
+    "regional": "regional",
+    "regiones": "regional",
+}
+_PREFIX_SCOPE_MAP = {
+    **_POPULATION_LEVEL_QUALIFIERS,
+    **_MODALITY_SCOPE_QUALIFIERS,
+    **_AUDIENCE_SCOPE_QUALIFIERS,
+}
+_SCOPE_DISPLAY_LABEL = {
+    "pregrado": "pregrado",
+    "posgrado": "posgrado",
+    "maestria": "maestría",
+    "doctorado": "doctorado",
+    "especializacion": "especialización",
+    "tecnologia": "tecnología",
+    "tecnologico": "tecnológico",
+    "virtual": "modalidad virtual",
+    "presencial": "modalidad presencial",
+    "semipresencial": "modalidad semipresencial",
+    "distancia": "educación a distancia",
+    "hibrid": "modalidad híbrida",
+    "reingreso": "reingreso",
+    "transferencia": "transferencia",
+    "extranjer": "aspirantes extranjeros",
+    "indigena": "población indígena",
+    "regional": "sedes regionales",
+}
+_EXCLUSIVE_SCOPE_MARKER = re.compile(
+    r"\b(?:unicamente|solamente|solo|exclusivamente)\b"
+)
+
+
+def _normalize_period(value):
+    return re.sub(r"\s+", "", str(value)).replace("/", "-")
+
+
+def _extract_periods(text):
+    return [_normalize_period(value) for value in _PERIOD_TOKEN.findall(str(text or ""))]
+
+
+def _extract_scope_set(text, mapping):
+    plain = _strip_accents(str(text or ""))
+    return frozenset(mapping[w] for w in re.findall(r"[a-z]+", plain) if w in mapping)
 _PERIOD_BOUNDARY_WORDS = frozenset({
     "antes", "después", "partir", "desde", "hasta", "fuera",
     "salvo", "excepto", "distinto", "distinta", "diferente", "no",
@@ -366,7 +436,7 @@ def _capitalize_first(text):
 
 
 def _restore_stripped_scope(original, stripped_prefix, rewritten, primary_titles):
-    """Re-attach period or admission scope that lived only inside the stripped title."""
+    """Re-attach period, admission, or level/modality scope from the stripped title."""
     prefix_lower = stripped_prefix.casefold()
     if "de admisión" in prefix_lower or "de admision" in prefix_lower:
         rewritten = re.sub(
@@ -375,19 +445,43 @@ def _restore_stripped_scope(original, stripped_prefix, rewritten, primary_titles
             r"\1 de admisión",
             rewritten,
         )
-    orig_periods = list(dict.fromkeys(_PERIOD_TOKEN.findall(stripped_prefix)))
-    present_periods = set(_PERIOD_TOKEN.findall(rewritten))
+    orig_periods = list(dict.fromkeys(_extract_periods(stripped_prefix)))
+    present_periods = set(_extract_periods(rewritten))
     missing_periods = [p for p in orig_periods if p not in present_periods]
     if len(missing_periods) > 2:
         return original
+    orig_scopes = []
+    for tok in re.findall(r"[a-z]+", _strip_accents(stripped_prefix)):
+        canon = _PREFIX_SCOPE_MAP.get(tok)
+        if canon and canon not in orig_scopes:
+            orig_scopes.append(canon)
+    present_scopes = _extract_scope_set(rewritten, _PREFIX_SCOPE_MAP)
+    missing_scopes = [s for s in orig_scopes if s not in present_scopes]
+    if len(missing_scopes) > 3:
+        return original
+    prefix_parts = []
+    if missing_scopes:
+        labels = [_SCOPE_DISPLAY_LABEL.get(s, s) for s in missing_scopes]
+        prefix_parts.append("para " + " y ".join(labels))
     if missing_periods:
+        if len(missing_periods) == 1:
+            period_phrase = (
+                f"en el período {missing_periods[0]}"
+                if prefix_parts
+                else f"para el período {missing_periods[0]}"
+            )
+        else:
+            period_phrase = (
+                f"en los períodos {missing_periods[0]} y {missing_periods[1]}"
+                if prefix_parts
+                else f"para los períodos {missing_periods[0]} y {missing_periods[1]}"
+            )
+        prefix_parts.append(period_phrase)
+    if prefix_parts:
         body = rewritten.strip()
         if body and body[0].isupper() and not body[:2].isupper():
             body = body[0].lower() + body[1:]
-        if len(missing_periods) == 1:
-            rewritten = f"Para el período {missing_periods[0]}, {body}"
-        else:
-            rewritten = f"Para los períodos {missing_periods[0]} y {missing_periods[1]}, {body}"
+        rewritten = f"{_capitalize_first(' '.join(prefix_parts))}, {body}"
     else:
         rewritten = _capitalize_first(rewritten)
     # Self-check: never return a rewrite that alters any factual invariant.
@@ -484,8 +578,8 @@ def _claim_words(claim, source_titles):
             "el examen de admisión",
             text,
         )
-    prefix_periods = _PERIOD_TOKEN.findall(prefixes)
-    body_periods = _PERIOD_TOKEN.findall(text)
+    prefix_periods = _extract_periods(prefixes)
+    body_periods = _extract_periods(text)
     extracted_periods = list(prefix_periods)
     if len(set(prefix_periods) | set(body_periods)) == 1:
         def _extract_period(match):
@@ -493,7 +587,7 @@ def _claim_words(claim, source_titles):
             prev_word = before[-1].strip(",.;:") if before else ""
             if prev_word in _PERIOD_BOUNDARY_WORDS:
                 return match[0]
-            extracted_periods.append(match[1])
+            extracted_periods.append(_normalize_period(match[1]))
             return ""
 
         text = _PERIOD_CLAUSE.sub(_extract_period, text)
@@ -547,7 +641,7 @@ def _claim_invariants(claim, source_titles):
             "el examen de admisión",
             body,
         )
-    all_periods = _PERIOD_TOKEN.findall(prefixes) + _PERIOD_TOKEN.findall(body)
+    all_periods = _extract_periods(prefixes) + _extract_periods(body)
     plain_body = _strip_accents(body)
     body_without_periods = _PERIOD_TOKEN.sub(" ", plain_body)
 
@@ -579,11 +673,13 @@ def _claim_invariants(claim, source_titles):
     for match in _UNSTRIPPED_ACT_NOUNS.findall(plain_body):
         authorities.add(match)
 
-    qualifiers = set()
+    qualifiers = set(_extract_scope_set(prefixes, _PREFIX_SCOPE_MAP))
     if re.search(r"\bdias?\s+calendario\b", plain_body):
         qualifiers.add("dias_calendario")
     for w in words:
-        if w in _QUALIFIER_EXACT:
+        if w in _PREFIX_SCOPE_MAP:
+            qualifiers.add(_PREFIX_SCOPE_MAP[w])
+        elif w in _QUALIFIER_EXACT:
             qualifiers.add("habil" if w == "habiles" else w)
         else:
             for stem in _QUALIFIER_STEMS:
@@ -591,9 +687,13 @@ def _claim_invariants(claim, source_titles):
                     qualifiers.add(stem)
                     break
 
+    topic_words = set(words)
+    for tok in re.findall(r"[a-z]+", _strip_accents(prefixes)):
+        if tok in _PREFIX_SCOPE_MAP:
+            topic_words.add(_PREFIX_SCOPE_MAP[tok])
     topic = frozenset(
         _light_stem(w)
-        for w in words
+        for w in topic_words
         if len(w) >= 3
         and w not in _TOPIC_STOPWORDS
         and w not in _SPANISH_MONTHS
@@ -636,6 +736,59 @@ def _invariant_mismatches(primary_claim, alternate_claim, primary_titles, altern
             overlap = len(p_topic & a_topic)
             if overlap / len(p_topic) < 0.6 or overlap / len(a_topic) < 0.5:
                 mismatches.append("topic_mismatch")
+    return mismatches
+
+
+def _cited_support_texts(rows, finding):
+    by_chunk = {s["chunk_id"]: s for s in finding.get("supports", [])}
+    quotes, titles = [], []
+    for row in rows:
+        for citation in row.get("citations", []):
+            if citation.get("quote"):
+                quotes.append(str(citation["quote"]))
+            support = by_chunk.get(citation.get("chunk_id"))
+            if support and support.get("title"):
+                titles.append(str(support["title"]))
+    return " ".join(quotes), " ".join(titles)
+
+
+def _native_evidence_scope_mismatches(primary_row, primary, alt_rows, alternate):
+    """Ensure cited native evidence does not contradict primary period or population scope."""
+    primary_titles = _support_titles(primary)
+    primary_inv = _claim_invariants(primary_row["claim"], primary_titles)
+    _, primary_cited_titles = _cited_support_texts([primary_row], primary)
+    alt_quotes, alt_cited_titles = _cited_support_texts(alt_rows, alternate)
+    alt_combined = f"{alt_quotes} {alt_cited_titles}"
+    mismatches = []
+
+    req_periods = set(primary_inv["periods"]) | set(_extract_periods(primary_cited_titles))
+    if req_periods:
+        quote_periods = set(_extract_periods(alt_quotes))
+        all_alt_periods = set(_extract_periods(alt_combined))
+        if not (req_periods <= all_alt_periods) or (
+            quote_periods and not (req_periods <= quote_periods)
+        ):
+            mismatches.append("periods")
+
+    plain_alt_quotes = _strip_accents(alt_quotes)
+    exclusive_quote = bool(_EXCLUSIVE_SCOPE_MARKER.search(plain_alt_quotes))
+    for mapping in (_POPULATION_LEVEL_QUALIFIERS, _MODALITY_SCOPE_QUALIFIERS):
+        valid_values = frozenset(mapping.values())
+        req_scope = (
+            (primary_inv["qualifiers"] & valid_values)
+            | _extract_scope_set(primary_cited_titles, mapping)
+        )
+        quote_scope = _extract_scope_set(alt_quotes, mapping)
+        all_alt_scope = _extract_scope_set(alt_combined, mapping)
+        if req_scope:
+            if (quote_scope and req_scope.isdisjoint(quote_scope)) or (
+                all_alt_scope and req_scope.isdisjoint(all_alt_scope)
+            ):
+                if "qualifiers" not in mismatches:
+                    mismatches.append("qualifiers")
+        elif exclusive_quote and quote_scope:
+            if "qualifiers" not in mismatches:
+                mismatches.append("qualifiers")
     return mismatches
 
 
@@ -687,6 +840,11 @@ def _verify_independent_hypotheses(primary, alternate):
             mismatches = _invariant_mismatches(
                 primary_row["claim"], combined_alt, primary_titles, alternate_titles
             )
+            for code in _native_evidence_scope_mismatches(
+                primary_row, primary, alt_rows, alternate
+            ):
+                if code not in mismatches:
+                    mismatches.append(code)
             if mismatches:
                 return "invariant_mismatch", {
                     "requirement_id": req_id,
@@ -812,6 +970,27 @@ def assess_with_independent_support(request, candidates, assess, *, check_scope=
         reason, detail = _verify_independent_hypotheses(primary, alternate)
     elif _claim_values(alternate) != _claim_values(primary):
         reason = "claim_mismatch"
+    else:
+        alt_suff = alternate["sufficiency"]
+        alt_by_req = {
+            c["requirement_id"]: [alt_suff["coverage"][i] for i in c["coverage_indexes"]]
+            for c in alt_suff["requirement_checks"]
+        }
+        for check in sufficiency["requirement_checks"]:
+            alt_rows = alt_by_req.get(check["requirement_id"], [])
+            for cov_index in check["coverage_indexes"]:
+                mismatches = _native_evidence_scope_mismatches(
+                    sufficiency["coverage"][cov_index], primary, alt_rows, alternate
+                )
+                if mismatches:
+                    reason = "invariant_mismatch"
+                    detail = {
+                        "requirement_id": check["requirement_id"],
+                        "failed_invariants": mismatches,
+                    }
+                    break
+            if reason:
+                break
 
     if reason:
         retained = {

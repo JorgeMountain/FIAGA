@@ -1059,3 +1059,286 @@ def test_requirement_rescue_keeps_date_search_open_when_candidate_only_mentions_
     rescued = next(row for row in selected if row["chunk_id"] == guide_with_deadline["chunk_id"])
     assert rescued["retrieval_channel"] == "requirement_rescue"
     assert rescued["rescued_requirement_id"] == "R2"
+
+
+def test_pdf_library_catalog_period_preserves_requested_convocatoria_page_2_both_directions(
+    tmp_path,
+):
+    import pymupdf
+
+    from pqrs_claro.extraction import PDFExtractor
+    from pqrs_claro.source_library import SourceLibrary
+
+    shared_p2 = (
+        "El aspirante deberá presentarse en el campus asignado treinta minutos antes de la hora "
+        "fijada con su documento de identidad original vigente, lápiz de mina negra número dos y "
+        "borrador de nata; no se permitirá el ingreso de teléfonos celulares, relojes inteligentes "
+        "ni calculadoras programables al aula de evaluación."
+    )
+
+    def make_pdf(pages):
+        with pymupdf.open() as doc:
+            for text in pages:
+                page = doc.new_page()
+                page.insert_textbox((40, 40, 550, 760), text, fontsize=11)
+            return doc.tobytes()
+
+    library = SourceLibrary(tmp_path / "data", PDFExtractor())
+    library.save_collection({"id": "admisiones", "name": "Admisiones"})
+    s2026 = library.add(
+        "calendario_admision.pdf",
+        make_pdf(["Calendario de admisión convocatoria 2026-1.", shared_p2]),
+        title="Calendario de admisión",
+        category="institutional_norm",
+        origin="Oficial",
+        collection_id="admisiones",
+    )
+    s2027 = library.add(
+        "calendario_admision.pdf",
+        make_pdf(["Calendario de admisión convocatoria 2027-1.", shared_p2]),
+        title="Calendario de admisión",
+        category="institutional_norm",
+        origin="Oficial",
+        collection_id="admisiones",
+    )
+    library.update_sector_labels(
+        s2026["id"], topics=["Admisiones"], issuer="Admisiones", period="2026-1",
+        expected_revision=0,
+    )
+    library.update_sector_labels(
+        s2027["id"], topics=["Admisiones"], issuer="Admisiones", period="2027-1",
+        expected_revision=0,
+    )
+    library.review(
+        s2026["id"], reviewed_by="Equipo QA", review_note="Revisado.", validity="current"
+    )
+    library.link_collections("case-period", ["admisiones"])
+    _, chunks = library.snapshot("case-period")
+    labels = library.sector_labels("case-period")
+    assert labels[s2026["id"]]["period"] == "2026-1"
+    assert labels[s2027["id"]]["period"] == "2027-1"
+
+    def ask(period, *, use_labels):
+        req = {
+            "id": f"P-{period}",
+            "title": f"Reglas de ingreso al aula {period}",
+            "description": (
+                f"Para la convocatoria {period}, ¿qué elementos debe llevar el aspirante al aula "
+                "de evaluación y qué objetos están prohibidos?"
+            ),
+            "allowed_collection_ids": ["admisiones"],
+        }
+        kwargs = {"sector_labels": labels} if use_labels else {}
+        return retrieve(req, chunks, limit=24, **kwargs)
+
+    for use_labels in (False, True):
+        sel_2027 = ask("2027-1", use_labels=use_labels)
+        p2_2027 = [r for r in sel_2027 if r["source_id"] == s2027["id"] and r["page"] == 2]
+        assert len(p2_2027) == 1
+        assert "lápiz de mina negra" in p2_2027[0]["quote"]
+        idx_2027 = next(
+            i for i, r in enumerate(sel_2027) if r["source_id"] == s2027["id"] and r["page"] == 2
+        )
+        idx_2026 = next(
+            i for i, r in enumerate(sel_2027) if r["source_id"] == s2026["id"] and r["page"] == 2
+        )
+        assert idx_2027 < idx_2026
+
+        sel_2026 = ask("2026-1", use_labels=use_labels)
+        p2_2026 = [r for r in sel_2026 if r["source_id"] == s2026["id"] and r["page"] == 2]
+        assert len(p2_2026) == 1
+        assert "lápiz de mina negra" in p2_2026[0]["quote"]
+        idx_2026_rev = next(
+            i for i, r in enumerate(sel_2026) if r["source_id"] == s2026["id"] and r["page"] == 2
+        )
+        idx_2027_rev = next(
+            i for i, r in enumerate(sel_2026) if r["source_id"] == s2027["id"] and r["page"] == 2
+        )
+        assert idx_2026_rev < idx_2027_rev
+
+    # Also verify catalog-only periods (no period in cover text at all) when labels are passed.
+    lib_only_cat = SourceLibrary(tmp_path / "data-cat", PDFExtractor())
+    lib_only_cat.save_collection({"id": "admisiones", "name": "Admisiones"})
+    c2026 = lib_only_cat.add(
+        "calendario_admision.pdf",
+        make_pdf(["Portada edición anterior del calendario.", shared_p2]),
+        title="Calendario de admisión",
+        category="institutional_norm",
+        origin="Oficial",
+        collection_id="admisiones",
+    )
+    c2027 = lib_only_cat.add(
+        "calendario_admision.pdf",
+        make_pdf(["Portada edición nueva del calendario.", shared_p2]),
+        title="Calendario de admisión",
+        category="institutional_norm",
+        origin="Oficial",
+        collection_id="admisiones",
+    )
+    lib_only_cat.update_sector_labels(
+        c2026["id"], topics=["Admisiones"], issuer="Admisiones", period="2026-1",
+        expected_revision=0,
+    )
+    lib_only_cat.update_sector_labels(
+        c2027["id"], topics=["Admisiones"], issuer="Admisiones", period="2027-1",
+        expected_revision=0,
+    )
+    lib_only_cat.review(
+        c2026["id"], reviewed_by="Equipo QA", review_note="Revisado.", validity="current"
+    )
+    lib_only_cat.link_collections("case-cat", ["admisiones"])
+    _, cat_chunks = lib_only_cat.snapshot("case-cat")
+    cat_labels = lib_only_cat.sector_labels("case-cat")
+    req_cat_2027 = {
+        "id": "P-cat-2027",
+        "title": "Reglas de ingreso al aula 2027-1",
+        "description": "Para 2027-1, ¿qué elementos debe llevar el aspirante al aula?",
+        "allowed_collection_ids": ["admisiones"],
+    }
+    sel_cat = retrieve(req_cat_2027, cat_chunks, limit=24, sector_labels=cat_labels)
+    assert any(r["source_id"] == c2027["id"] and r["page"] == 2 for r in sel_cat)
+
+
+def test_requirement_rescue_ignores_nearby_price_when_searching_deadline_at_limit_24():
+    from pqrs_claro.evidence_contract import apply_evidence_contract
+    from pqrs_claro.source_retrieval import (
+        _passage_data_windows,
+        _requirement_covered,
+        _requirement_data_kinds,
+        _search_words,
+        tokenize,
+    )
+
+    named_rule = passage(
+        "reglamento-practicas", 1,
+        "Reglamento de prácticas: la matrícula académica obligatoria y los créditos "
+        "aprobados del semestre vigente son requisito para iniciar prácticas profesionales.",
+        title="Reglamento de prácticas",
+    )
+
+    def make_fillers(oficio_0_extra):
+        rows = []
+        for i in range(25):
+            tag = (
+                f"alfa{chr(97 + i % 26)}{chr(97 + i // 26)} beta{chr(97 + i % 26)} "
+                f"gamma{chr(97 + i % 26)} delta{chr(97 + i % 26)} "
+                f"epsilon{chr(97 + i % 26)} zeta{chr(97 + i % 26)}"
+            )
+            extra = f" {oficio_0_extra}" if i == 0 and oficio_0_extra else ""
+            rows.append(
+                passage(
+                    f"oficio-{i}", 1,
+                    f"Concepto matrícula académica obligatoria créditos aprobados semestre vigente "
+                    f"prácticas profesionales exige iniciar {tag}.{extra}",
+                    title=f"Oficio {i}",
+                    category="historical_response",
+                    collection_id="archivo",
+                )
+            )
+        return rows
+
+    background = [
+        passage(
+            f"bg-{i}", 1,
+            "Informe anual de archivo general sobre póliza vehicular institucional "
+            f"que vence cada año y renovación de contratos en sede{chr(97 + i % 26)}"
+            f"{chr(97 + i // 26)}.",
+            title=f"Boletín {i}",
+        )
+        for i in range(25)
+    ]
+    guide = passage(
+        "guia-poliza", 2,
+        "Lineamientos operativos de bienestar y trámites administrativos generales "
+        "del campus universitario para los programas de pregrado y posgrado. "
+        "Se recuerda que la póliza estudiantil de prácticas vence cada doce meses "
+        "cuando no se radica el acta de inicio ante coordinación administrativa.",
+        title="Guía operativa",
+    )
+    req = {
+        "id": "P-POLIZA",
+        "title": "Matrícula obligatoria en prácticas",
+        "description": (
+            "Según el Reglamento de prácticas, ¿qué exige la matrícula académica obligatoria "
+            "de créditos aprobados en el semestre vigente para iniciar prácticas profesionales "
+            "y cuándo vence la póliza estudiantil?"
+        ),
+        "allowed_collection_ids": ["public", "archivo"],
+        "request_requirements": [
+            {
+                "id": "R1",
+                "text": (
+                    "¿qué exige la matrícula académica obligatoria de créditos aprobados "
+                    "en el semestre vigente para iniciar prácticas profesionales"
+                ),
+            },
+            {"id": "R2", "text": "cuándo vence la póliza estudiantil?"},
+        ],
+    }
+
+    # Baseline without the price sentence: guide p. 2 is retrieved.
+    sel_base = retrieve(req, [named_rule, *make_fillers(""), *background, guide], limit=24)
+    assert len(sel_base) == 24
+    assert any(r["source_id"] == "guia-poliza" and r["page"] == 2 for r in sel_base)
+
+    # Adding a nearby price ("30 pesos") must NOT satisfy the temporal deadline requirement.
+    price_mention = "La póliza estudiantil figura en el archivo. El curso cuesta 30 pesos."
+    fillers_with_price = make_fillers(price_mention)
+    sel_price = retrieve(req, [named_rule, *fillers_with_price, *background, guide], limit=24)
+    assert len(sel_price) == 24
+    ids = {r["chunk_id"] for r in sel_price}
+    assert named_rule["chunk_id"] in ids
+    assert guide["chunk_id"] in ids
+    rescued = next(r for r in sel_price if r["chunk_id"] == guide["chunk_id"])
+    assert rescued["retrieval_channel"] == "requirement_rescue"
+    assert rescued["rescued_requirement_id"] == "R2"
+
+    # Without the guide, the mention + 30 pesos does not cover R2 and keeps expiry pending.
+    sel_no_guide = retrieve(req, [named_rule, *fillers_with_price, *background], limit=24)
+    assert not any(r["source_id"] == "guia-poliza" for r in sel_no_guide)
+    oficio_0 = next(r for r in sel_no_guide if r["source_id"] == "oficio-0")
+    r2_terms = set(tokenize(_search_words("cuándo vence la póliza estudiantil?")))
+    r2_kinds = _requirement_data_kinds("cuándo vence la póliza estudiantil?")
+    assert r2_kinds == frozenset({"temporal"})
+    oficio_info = (
+        set(tokenize(_search_words(oficio_0["quote"]))),
+        _passage_data_windows(oficio_0["quote"]),
+    )
+    assert not _requirement_covered(
+        r2_terms,
+        {"poliza", "estudiantil", "vence"},
+        [oficio_info],
+        required_kinds=r2_kinds,
+    )
+    finding_pending = {
+        "request_id": req["id"],
+        "status": "needs_evidence",
+        "supports": [named_rule],
+        "missing": [
+            {
+                "id": "m-r2",
+                "kind": "fact",
+                "reason_code": "fact_confirmation",
+                "description": "Plazo de vencimiento de la póliza estudiantil.",
+                "stage": "evidence",
+                "blocks_approval": True,
+                "requirement_ids": ["R2"],
+            }
+        ],
+        "actions": [],
+        "checks": [],
+        "sufficiency": {
+            "coverage_complete": False,
+            "request_requirements": req["request_requirements"],
+            "coverage": [],
+            "requirement_checks": [
+                {"requirement_id": "R1", "status": "supported",
+                 "coverage_indexes": [], "missing_indexes": []},
+                {"requirement_id": "R2", "status": "pending",
+                 "coverage_indexes": [], "missing_indexes": [0]},
+            ],
+        },
+    }
+    contracted = apply_evidence_contract(req, finding_pending)
+    assert contracted["status"] == "needs_evidence"
+    assert any(m.get("blocks_approval") for m in contracted["missing"])

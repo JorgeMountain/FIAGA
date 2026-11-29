@@ -196,6 +196,7 @@ class PoolDrafts:
                 with self.library.lock:
                     collections = self.library.linked_collections(case_id)
                     sources, chunks = self.library.snapshot(case_id)
+                    sector_labels = self.library.sector_labels(case_id)
                     catalog = self.sources.catalog(case_id)
                     applications = (self.sources.verifications.active_applications(case, sources)
                                     if self.sources.verifications else [])
@@ -218,7 +219,13 @@ class PoolDrafts:
 
             def locate(request, _):
                 with retrieval_lock:
-                    return retrieve(request, chunks, index=lexical, semantic=semantic)
+                    return retrieve(
+                        request,
+                        chunks,
+                        index=lexical,
+                        semantic=semantic,
+                        sector_labels=sector_labels,
+                    )
 
             read_saver, draft_saver = [stack.enter_context(SqliteSaver.from_conn_string(str(
                 self.settings.data_dir / filename)))
