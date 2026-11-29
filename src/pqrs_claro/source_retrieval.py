@@ -1308,6 +1308,12 @@ _ACTOR_REQUEST = re.compile(
     r"a\s+cargo\s+de\s+qui[eé]n|responsable\s+de)\b",
     re.IGNORECASE,
 )
+_RECIPIENT_REQUEST = re.compile(
+    r"\bante\s+(?:qui[eé]n(?:es)?|qu[eé]\s+(?:autoridad|dependencia|[oó]rgano|"
+    r"instancia|funcionario|persona|entidad))\b|"
+    r"\ba\s+qui[eé]n(?:es)?\b[^.;!?\n]{0,45}\b(?:dirig|present|envi|remit|entreg|radic)\w*",
+    re.IGNORECASE,
+)
 _QUANTITY_REQUEST = re.compile(
     r"\b(?:cu[aá]nt[oa]s?|porcentajes?|m[ií]nim[oa]s?|m[aá]xim[oa]s?|"
     r"n[uú]mero\s+de|cantidad\s+de|l[ií]mites?)\b",
@@ -1361,10 +1367,10 @@ _ACTOR_SIGNAL = re.compile(
     r"\s+por\s+(?:el|la|los|las)\b|"
     r"\b(?:corresponde|compete|incumbe|pertenece)\s+a(?:l|\s+(?:el|la|los|las))?\b|"
     r"\b(?:a\s+cargo\s+de|bajo\s+(?:la\s+)?responsabilidad\s+de|"
-    r"responsable(?:\s+(?:de|es|ser[aá]))?|competencia\s+de|"
+    r"responsable\s+(?:es|ser[aá])|(?:es|son|ser[aá]n?)\s+responsables?\s+de|competencia\s+de|"
     r"potestad\s+de|atribuci[oó]n\s+de)\b|"
-    r"\bante\s+(?:el|la|los|las)\s+[a-záéíóúñ]{3,}\b|"
-    r"(?<!\bse\s)\b(?:firma[nr]?|firmar[aá]n?|firmad[oa]s?|suscribe[n]?|suscribir[aá]n?|"
+    r"\b(?:el|la|los|las)\s+(?!personas?\b|partes?\b)\w{3,}\s+responsables?\b|"
+    r"(?<!\bse\s)\b(?:firma(?!\s+(?:de|del)\b)|firman|firmar[aá]n?|suscribe[n]?|suscribir[aá]n?|"
     r"rubrica[n]?|autoriza[n]?|autorizar[aá]n?|aprueba[n]?|aprobar[aá]n?|"
     r"certifica[n]?|certificar[aá]n?|expide[n]?|expida[n]?|expedir[aá]n?|"
     r"emite[n]?|emita[n]?|emitir[aá]n?|decide[n]?|decida[n]?|decidir[aá]n?|"
@@ -1376,6 +1382,15 @@ _ACTOR_SIGNAL = re.compile(
     r"podr[aá]n?\s+(?:solicitar|apelar|interponer|presentar|inscribirse|"
     r"acceder|participar|recurrir)|tienen?\s+derecho)\b",
     re.IGNORECASE,
+)
+_RECIPIENT_SIGNAL = re.compile(
+    r"\bante\s+(?:el|la|los|las)\s+\w{3,}\b|"
+    r"\b(?:dirigi[rd]|presenta[rd]|envia[rd]|remiti[rd]|entrega[rd]|radica[rd])\w*\s+"
+    r"(?:al|a\s+(?:el|la|los|las))\s+\w{3,}\b", re.IGNORECASE,
+)
+_UNKNOWN_ACTOR_CLAUSE = re.compile(
+    r"\b(?:se\s+desconoce|no\s+se\s+(?:conoce|sabe|indica|especifica|identifica))\s+"
+    r"(?:(?:ante|a)\s+)?qui[eé]n(?:es)?\b[^.,;:!?\n]*", re.IGNORECASE,
 )
 _QUANTITY_SIGNAL = re.compile(
     r"\d+(?:[.,]\d+)?\s*%|"
@@ -1492,7 +1507,9 @@ def _requirement_data_kinds(text: str) -> frozenset[str]:
         kinds.add("temporal")
     if _MONETARY_REQUEST.search(text):
         kinds.add("monetary")
-    if _ACTOR_REQUEST.search(text):
+    if _RECIPIENT_REQUEST.search(text):
+        kinds.add("recipient")
+    elif _ACTOR_REQUEST.search(text):
         kinds.add("actor")
     if not kinds and _QUANTITY_REQUEST.search(text):
         kinds.add("quantity")
@@ -1505,8 +1522,11 @@ def _passage_signal_kinds(quote: str) -> frozenset[str]:
         kinds.add("temporal")
     if _MONETARY_SIGNAL.search(quote):
         kinds.add("monetary")
-    if _ACTOR_SIGNAL.search(quote):
+    identified = _UNKNOWN_ACTOR_CLAUSE.sub("", quote)
+    if _ACTOR_SIGNAL.search(identified):
         kinds.add("actor")
+    if _RECIPIENT_SIGNAL.search(identified):
+        kinds.add("recipient")
     if _QUANTITY_SIGNAL.search(quote):
         kinds.add("quantity")
     return frozenset(kinds)
@@ -1519,9 +1539,7 @@ def _coalesce_heading_parts(parts: list[str]) -> list[str]:
     for part in parts:
         is_short_heading = (
             len(part.split()) <= 4
-            and not _TEMPORAL_SIGNAL.search(part)
-            and not _MONETARY_SIGNAL.search(part)
-            and not _ACTOR_SIGNAL.search(part)
+            and not (_passage_signal_kinds(part) & {"temporal", "monetary", "actor", "recipient"})
         )
         if is_short_heading and len(pending) < 2:
             pending.append(part)
@@ -1568,7 +1586,7 @@ def _passage_has_local_data_for_terms(
         matched = _terms_matched(focus, wterms)
         if not matched:
             continue
-        if "actor" in required_kinds and len(focus) >= 2:
+        if required_kinds & {"actor", "recipient"} and len(focus) >= 2:
             needed = 2
             if other_unique and _terms_matched(set(other_unique), wterms):
                 needed = max(2, math.ceil(len(focus) * 0.75))
@@ -2004,7 +2022,17 @@ def _rescue_uncovered_requirements(
             }
             parent = continuation_parent.get(cid)
             if parent is not None:
-                payload["adjacent_to"] = parent["chunk_id"]
+                child = (
+                    set(tokenize(_search_words(row["quote"]))),
+                    _passage_data_windows(row["quote"]),
+                )
+                if not _requirement_covered(
+                    terms, unique, [child], required_kinds=req_kinds,
+                    required_qualifiers=req_quals, other_unique=other_unique,
+                ):
+                    if not covers_by_cid[cid]:
+                        continue
+                    payload["adjacent_to"] = parent["chunk_id"]
             chosen.append(payload)
             if len(chosen) >= 2:
                 break
@@ -2020,17 +2048,30 @@ def _rescue_uncovered_requirements(
 
     result = list(current)
     seen = {row["chunk_id"] for row in result}
-    counts = Counter(row["document_id"] for row in result)
     rescue_anchors = {
-        row["adjacent_to"] for row in proposals if row.get("adjacent_to")
+        row["adjacent_to"] for row in (*current, *proposals) if row.get("adjacent_to")
     }
     added = 0
     for row in proposals:
-        if added >= 3 or row["chunk_id"] in seen or counts[row["document_id"]] >= 8:
+        if row["chunk_id"] in seen:
             continue
-        if len(result) >= limit:
+        group = [row]
+        parent_id = row.get("adjacent_to")
+        if parent_id and parent_id not in seen:
+            group.insert(0, {
+                **authorized[parent_id],
+                "retrieval_channel": "requirement_rescue",
+                "rescued_requirement_id": row["rescued_requirement_id"],
+            })
+        document_count = sum(old["document_id"] == row["document_id"] for old in result)
+        if added + len(group) > 3 or document_count + len(group) > 8:
+            continue
+        # Plan both displacements before changing the selection. A dependent rule
+        # without its heading cannot establish which event or body the rule covers.
+        remaining = list(result)
+        while len(remaining) + len(group) > limit:
             removable = []
-            for pos, old in enumerate(result):
+            for pos, old in enumerate(remaining):
                 if not _is_rescue_replaceable(
                     old,
                     protected_ids=protected_ids,
@@ -2038,7 +2079,7 @@ def _rescue_uncovered_requirements(
                     anchor_ids=rescue_anchors,
                 ):
                     continue
-                remaining_rows = [item for j, item in enumerate(result) if j != pos]
+                remaining_rows = [item for j, item in enumerate(remaining) if j != pos]
                 remaining_infos = _selection_coverage_infos(remaining_rows, body_info, passages)
                 if any(
                     not _requirement_covered(
@@ -2054,8 +2095,8 @@ def _rescue_uncovered_requirements(
                     continue
                 removable.append((pos, old))
             if not removable:
-                continue
-            position, replaced = max(
+                break
+            position, _ = max(
                 removable,
                 key=lambda pair: (
                     pair[1].get("retrieval_channel") in {"lexical", "context"},
@@ -2063,17 +2104,17 @@ def _rescue_uncovered_requirements(
                     pair[0],
                 ),
             )
-            result.pop(position)
-            seen.remove(replaced["chunk_id"])
-            counts[replaced["document_id"]] -= 1
-        result.append(row)
-        seen.add(row["chunk_id"])
-        counts[row["document_id"]] += 1
-        body_info[row["chunk_id"]] = (
-            set(tokenize(_search_words(row["quote"]))),
-            _passage_data_windows(row["quote"]),
-        )
-        added += 1
+            remaining.pop(position)
+        if len(remaining) + len(group) > limit:
+            continue
+        result = remaining + group
+        seen = {item["chunk_id"] for item in result}
+        for item in group:
+            body_info[item["chunk_id"]] = (
+                set(tokenize(_search_words(item["quote"]))),
+                _passage_data_windows(item["quote"]),
+            )
+        added += len(group)
     return result
 
 
@@ -2231,11 +2272,19 @@ def _collapse_exact_duplicate_copies(rows, *, passages=None, query=""):
     are ordered in place so the best-matching/canonical source appears first.
     """
     source_counts = Counter(row.get("source_id") for row in rows)
+    # A rule may depend on the immediately preceding page. Even identical
+    # text elsewhere cannot replace either citation's original coordinates.
+    linked_ids = set()
+    for row in rows:
+        parent = row.get("adjacent_to")
+        if parent and parent != row["chunk_id"]:
+            linked_ids.update((row["chunk_id"], parent))
     result = []
     by_exact: dict[str, list[int]] = {}
     canonical_for = {}
     for row in rows:
-        key = None if _is_explicitly_requested_copy(row) else _exact_copy_key(row)
+        keep_location = row["chunk_id"] in linked_ids or _is_explicitly_requested_copy(row)
+        key = None if keep_location else _exact_copy_key(row)
         matched_index = None
         if key is not None and key in by_exact:
             for candidate_idx in by_exact[key]:
@@ -2282,7 +2331,8 @@ def _collapse_exact_duplicate_copies(rows, *, passages=None, query=""):
         unified = []
         for row in result:
             target_sid = canonical_for.get(row.get("source_id"))
-            if target_sid and not _is_explicitly_requested_copy(row):
+            if (target_sid and row["chunk_id"] not in linked_ids
+                    and not _is_explicitly_requested_copy(row)):
                 ckey = _exact_copy_key(row)
                 match = target_by_quote.get(target_sid, {}).get(ckey) if ckey else None
                 if (
@@ -2308,6 +2358,8 @@ def _collapse_exact_duplicate_copies(rows, *, passages=None, query=""):
     # copy quality in place without dropping any distinct file's citation.
     by_quote_positions: dict[str, list[int]] = defaultdict(list)
     for idx, row in enumerate(unified):
+        if row["chunk_id"] in linked_ids:
+            continue
         ckey = _exact_copy_key(row)
         if ckey is not None:
             by_quote_positions[ckey].append(idx)

@@ -1890,6 +1890,64 @@ def test_requirement_rescue_ignores_period_and_act_framing_and_contrasts_shared_
     assert ops_hits[0]["page"] == 50
 
 
+@pytest.mark.parametrize("placeholder", [
+    "Firma de las autorizaciones de préstamo.",
+    "Autorizaciones de préstamo. Documento firmado.",
+    "Se archivan las autorizaciones de préstamo. Pendientes de firmar.",
+    "Las autorizaciones de préstamo están pendientes. No se conoce el responsable.",
+    "Se desconoce quién firma las autorizaciones de préstamo.",
+    "Registre todas las autorizaciones de préstamo ante la ventanilla.",
+])
+def test_rescue_looks_for_a_signatory_when_an_actor_is_unspecified(placeholder):
+    from pqrs_claro.source_retrieval import _rescue_uncovered_requirements
+
+    req = request(request_requirements=[
+        {"id": "R1", "text": "¿Quién firma las autorizaciones de préstamo?"},
+        {"id": "R2", "text": "¿Cuál es el costo de la inscripción?"},
+    ])
+    rule = passage("regla", 1, "Las autorizaciones de préstamo las firma la directora.")
+    cost = passage("tarifas", 1, "El costo de la inscripción es de $ 30.000 pesos.",
+                   retrieval_channel="document_content")
+    current = [
+        cost, passage("formulario", 1, placeholder, retrieval_channel="lexical"),
+        passage("aviso-a", 1, "Texto administrativo.", retrieval_channel="lexical"),
+        passage("aviso-b", 1, "Otros asuntos.", retrieval_channel="lexical"),
+    ]
+    rows = [*current, rule]
+    selected = _rescue_uncovered_requirements(
+        req, current, limit=4, passages=_PassageGroups(rows), index=RetrievalIndex(rows),
+        statistics=None, semantic=None, named_ids=set(), located=set(),
+    )
+    assert any(row["chunk_id"] == rule["chunk_id"] and row["rescued_requirement_id"] == "R1"
+               for row in selected)
+    assert cost in selected
+
+
+@pytest.mark.parametrize(("question", "text"), [
+    ("¿Quién firma?", "La directora firma las autorizaciones."),
+    ("¿Quién firma?", "Las autorizaciones las firma la directora."),
+    ("¿Quién firma?", "Las autorizaciones fueron firmadas por la directora."),
+    ("¿Quién inmoviliza?", "El técnico responsable inmoviliza los equipos."),
+    ("¿Ante quién se apela?", "El recurso se presenta ante el Consejo Superior."),
+    ("¿A quién debo dirigir el escrito?", "El escrito será remitido a la oficina jurídica."),
+    ("¿A quién compete la decisión?", "La decisión corresponde a la dirección."),
+])
+def test_actor_coverage_accepts_identified_roles_and_recipients(question, text):
+    from pqrs_claro.source_retrieval import _passage_signal_kinds, _requirement_data_kinds
+
+    kinds = _requirement_data_kinds(question)
+    assert kinds and kinds <= _passage_signal_kinds(text)
+
+
+def test_signatory_and_recipient_are_distinct():
+    from pqrs_claro.source_retrieval import _passage_signal_kinds, _requirement_data_kinds
+
+    recipient = _requirement_data_kinds("¿Ante quién se presenta el recurso?")
+    assert not recipient <= _passage_signal_kinds("La tesorera firma el recurso.")
+    actor = _requirement_data_kinds("¿A quién compete la decisión?")
+    assert not actor <= _passage_signal_kinds("El recurso se presenta ante la ventanilla.")
+
+
 def test_requirement_rescue_keeps_who_search_open_over_topical_distractors_without_actor():
     doc_a = [
         passage("traslados", 1, "Reglamento de traslados estudiantiles",
