@@ -6,6 +6,7 @@ import threading
 import time
 from collections import Counter
 from dataclasses import replace
+from unittest.mock import Mock
 
 import pymupdf
 import pytest
@@ -358,6 +359,8 @@ def test_saved_reader_results_stay_visible_without_reusing_them_for_new_work(
     case = make_case(client, pdf_bytes)
     upload_source(client)
     assessor.reader_cache_key = "same-reader"
+    retrieve = Mock(wraps=source_service.retrieve)
+    monkeypatch.setattr(source_service, "retrieve", retrieve)
     with monkeypatch.context() as previous:
         previous.setattr(source_service, "SOURCE_READER_POLICY_VERSION", previous_version)
         start_search(client, case)
@@ -371,13 +374,16 @@ def test_saved_reader_results_stay_visible_without_reusing_them_for_new_work(
     assert not saved["stale"] and saved["results"] == first["results"]
     assert saved["id"] == first["id"]
     assert saved["reader_policy"]["reader_version"] == previous_version
+    assert retrieve.call_count == 2
     assert assessor.calls == {"P1": 1, "P2": 1}
     start_search(client, case)
     renewed = wait_search(app, client, case["id"])
     assert renewed["status"] == "ready" and renewed["id"] != saved["id"]
     assert renewed["reader_policy"]["reader_version"] == 15
+    assert retrieve.call_count == 4
     assert assessor.calls == {"P1": 2, "P2": 2}
     assert start_search(client, case)["id"] == renewed["id"]
+    assert retrieve.call_count == 4
     assert assessor.calls == {"P1": 2, "P2": 2}
 
 
