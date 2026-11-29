@@ -1759,3 +1759,372 @@ def test_en_dash_period_titles_match_all_period_spellings_in_catalog_and_retriev
         selected = retrieve(req, chunks, limit=24, sector_labels=labels)
         p2_ids = [row["source_id"] for row in selected if row["page"] == 2]
         assert p2_ids[:2] == [s_sem2["id"], s_sem1["id"]]
+
+
+def test_requirement_rescue_ignores_period_and_act_framing_and_contrasts_shared_head_organs():
+    from pqrs_claro.source_retrieval import (
+        _passage_data_windows,
+        _requirement_covered,
+        _requirement_data_kinds,
+        _requirement_substantive_terms,
+        _search_words,
+        tokenize,
+    )
+
+    statute_title = "Acuerdo Superior 1 · Estatuto Institucional"
+    annex_title = "ANEXO 6. Acuerdo Superior 1 (Estatuto Institucional)"
+    auditoria_rule = (
+        "Artículo 36. Actas. De las sesiones del Comité de Auditoría se levantan actas numeradas, "
+        "las que son firmadas por el Presidente y por el Secretario. Dan fe de lo que consta en "
+        "las actas las copias que con su firma expida el Secretario General."
+    )
+    finanzas_rule = (
+        "Artículo 32. Actas. De las sesiones del Comité de Finanzas se levantan actas numeradas, "
+        "las que son firmadas por el Presidente y por el Secretario."
+    )
+    operaciones_rule = (
+        "Artículo 59. Actas. De las sesiones del Comité de Operaciones se elaboran actas "
+        "numeradas y firmadas por el Coordinador y el Subcoordinador."
+    )
+    # Give the canonical statute a late alphabetical source_id so flat located_hits ordering
+    # would previously bury it behind earlier annexes.
+    annex_docs = [
+        passage("00-anexo", 12, finanzas_rule, title=annex_title),
+        passage("00-anexo", 28, auditoria_rule, title=annex_title),
+        passage("00-anexo", 54, operaciones_rule, title=annex_title),
+    ]
+    canonical_docs = [
+        passage("zz-estatuto", 17, finanzas_rule, title=statute_title),
+        passage("zz-estatuto", 27, auditoria_rule, title=statute_title),
+        passage("zz-estatuto", 50, operaciones_rule, title=statute_title),
+    ]
+    # Unrelated 2027-1 minutes mentioning "2027", "1" and impersonal "se aprueba" plus tail noise.
+    minutes_noise = [
+        passage(
+            f"acta-aud-{i}", 3,
+            f"Acta del Comité de Auditoría número {i + 1} del período 2027-1. "
+            "El acta de la sesión anterior 1 del 2027 se aprueba por unanimidad en la sesión "
+            f"ordinaria bloque{chr(97 + i)} registro{chr(97 + i)}.",
+            title=f"Acta del Comité de Auditoría 00{i}",
+            category="historical_attachment",
+            collection_id="archivo",
+        )
+        for i in range(18)
+    ]
+    semantic_tail = [
+        passage(
+            f"ocr-1990-{i}", i + 1,
+            f"Acta del Comité de Auditoría archivo histórico 1990 folio {i + 1}.",
+            title="Acta del Comité de Auditoría 0175 · 1990/08/14",
+            category="historical_attachment",
+            collection_id="archivo",
+            method="ocr",
+            needs_review=True,
+        )
+        for i in range(8)
+    ]
+
+    class NoisySemantic:
+        def rank(self, query, eligible, limit=40):
+            by_id = {row["chunk_id"]: row for row in eligible}
+            rows = [
+                {**by_id[row["chunk_id"]], "semantic_score": 0.9 - idx * 0.01}
+                for idx, row in enumerate(semantic_tail)
+                if row["chunk_id"] in by_id
+            ]
+            return rows[:limit]
+
+        def rank_many(self, queries, eligible, limit=20):
+            return [self.rank(q, eligible, limit=limit) for q in queries]
+
+    req = {
+        "id": "Q-ACTAS-ORG",
+        "title": (
+            "Para el período 2027-1, ¿quiénes firman las actas de las sesiones del Comité de "
+            "Operaciones según el Estatuto Institucional y quién da fe de lo que consta en "
+            "las actas del Comité de Auditoría?"
+        ),
+        "description": (
+            "Para el período 2027-1, ¿quiénes firman las actas de las sesiones del Comité de "
+            "Operaciones según el Estatuto Institucional y quién da fe de lo que consta en "
+            "las actas del Comité de Auditoría?"
+        ),
+        "allowed_collection_ids": ["public", "archivo"],
+    }
+    # Unit-check coverage directly: neither 2027-1 minutes, Finanzas, nor Auditoría cover R1.
+    r1_text = (
+        "Para el período 2027-1, ¿quiénes firman las actas de las sesiones del Comité de "
+        "Operaciones según el Estatuto Institucional"
+    )
+    r1_terms = _requirement_substantive_terms(r1_text)
+    assert "2027" not in r1_terms and "1" not in r1_terms and "periodo" not in r1_terms
+    r1_kinds = _requirement_data_kinds(r1_text)
+    assert r1_kinds == frozenset({"actor"})
+    false_infos = [
+        (set(tokenize(_search_words(row["quote"]))), _passage_data_windows(row["quote"]))
+        for row in (minutes_noise[0], canonical_docs[0], canonical_docs[1])
+    ]
+    assert not _requirement_covered(
+        r1_terms,
+        {"operaciones", "firman", "sesion"},
+        false_infos,
+        required_kinds=r1_kinds,
+        required_qualifiers=frozenset({"operaciones"}),
+        other_unique=frozenset({"auditoria", "consta"}),
+    )
+
+    corpus = [*annex_docs, *canonical_docs, *minutes_noise, *semantic_tail]
+    selected = retrieve(req, corpus, limit=24, semantic=NoisySemantic())
+    assert len(selected) == 24
+    ops_hits = [
+        row for row in selected
+        if "Comité de Operaciones" in row["quote"] and "Coordinador" in row["quote"]
+    ]
+    aud_hits = [
+        row for row in selected
+        if "Comité de Auditoría" in row["quote"] and "Secretario General" in row["quote"]
+    ]
+    assert ops_hits, "Comité de Operaciones signing rule must be rescued into top 24"
+    assert aud_hits, "Comité de Auditoría faith rule must be preserved in top 24"
+    assert ops_hits[0]["source_id"] == "zz-estatuto"
+    assert ops_hits[0]["page"] == 50
+
+
+def test_requirement_rescue_keeps_who_search_open_over_topical_distractors_without_actor():
+    doc_a = [
+        passage("traslados", 1, "Reglamento de traslados estudiantiles",
+                title="Reglamento de traslados estudiantiles"),
+        passage(
+            "traslados", 2,
+            "Comisión de traslados. Cambio de sede asignada.\n"
+            "La directora de relaciones aprueba por escrito la modificación de la sede.",
+            title="Reglamento de traslados estudiantiles",
+        ),
+    ]
+    doc_b = [
+        passage("subsidios", 1, "Protocolo de cierre de subsidios",
+                title="Protocolo de cierre de subsidios"),
+        passage(
+            "subsidios", 2,
+            "Unidad de subsidios. Cierre contable del auxilio.\n"
+            "La tesorera del programa certifica el saldo final y archiva el comprobante.",
+            title="Protocolo de cierre de subsidios",
+        ),
+    ]
+    distractor_infos = [
+        ("Cronograma de sesiones",
+         "Se agenda una reunión ordinaria al semestre; el horario se comunica mediante circular."),
+        ("Convocatoria de representantes",
+         "Las invitaciones se remiten a los participantes por la ventanilla institucional."),
+        ("Archivo de solicitudes",
+         "Los formatos recibidos se ordenan por volumen y por año de registro."),
+        ("Formato de novedades",
+         "La oficina habilita un formulario electrónico de novedades al inicio del trimestre."),
+        ("Acceso a expedientes",
+         "La reproducción de informes anteriores se solicita por el portal de consultas."),
+        ("Medición del servicio",
+         "Se recopilan encuestas y se consolidan indicadores de satisfacción por trimestre."),
+    ]
+    distractors = []
+    for idx, (subj, info) in enumerate(distractor_infos):
+        sid = f"circ-{idx}"
+        distractors.extend([
+            passage(
+                sid, 1,
+                f"{subj}.\nComisión de traslados. Cambio de sede asignada. {info}",
+                title=f"{subj} de Comisión de traslados",
+            ),
+            passage(
+                sid, 2,
+                f"{subj}.\nUnidad de subsidios. Cierre contable del auxilio. {info}",
+                title=f"{subj} de Comisión de traslados",
+            ),
+        ])
+    unrelated = [
+        passage(f"otro-{i}", 1, f"Boletín administrativo general número {i} sin trámites.",
+                title=f"Boletín general {i}")
+        for i in range(16)
+    ]
+
+    class SubqueryAwareSemantic:
+        def rank(self, query, eligible, limit=40):
+            q_low = query.casefold()
+            scored = []
+            for row in eligible:
+                txt = row["quote"].casefold()
+                score = 0.2
+                if "traslad" in q_low and "directora de relaciones" in txt:
+                    score = 0.99
+                elif "subsidi" in q_low and "tesorera del programa" in txt:
+                    score = 0.99
+                elif "otro-" in row["source_id"]:
+                    score = 0.70
+                elif "circ-" in row["source_id"]:
+                    score = 0.80
+                scored.append({**row, "semantic_score": score})
+            scored.sort(key=lambda r: (-r["semantic_score"], r["chunk_id"]))
+            return scored[:limit]
+
+        def rank_many(self, queries, eligible, limit=20):
+            return [self.rank(q, eligible, limit=limit) for q in queries]
+
+    corpus = [*doc_a, *doc_b, *distractors, *unrelated]
+    part_a = "¿Quién decide el cambio de sede asignada en la Comisión de traslados?"
+    part_b = "¿Quién valida el cierre contable del auxilio en la Unidad de subsidios?"
+    for query in (f"{part_a} {part_b}", f"{part_b} {part_a}"):
+        req = {
+            "id": "Q-WHO-BOTH",
+            "title": query,
+            "description": query,
+            "allowed_collection_ids": ["public"],
+        }
+        selected = retrieve(req, corpus, limit=24, semantic=SubqueryAwareSemantic())
+        ids = {row["chunk_id"] for row in selected}
+        assert doc_a[1]["chunk_id"] in ids
+        assert doc_b[1]["chunk_id"] in ids
+
+
+def test_requirement_rescue_pairs_heading_page_with_rule_continuation_without_cross_section_bleed():
+    protocol = [
+        passage("proto", 1, "Protocolo general de laboratorios. Texto vigente de trabajo.",
+                title="Protocolo general de laboratorios"),
+        passage("proto", 2, "Comité de instrumentos. Sección de suspensión del uso de aparatos.",
+                title="Protocolo general de laboratorios"),
+        passage(
+            "proto", 3,
+            "Disposición operativa 16.\n"
+            "El técnico responsable inmoviliza de inmediato la unidad y coloca un precinto rojo.",
+            title="Protocolo general de laboratorios",
+        ),
+        passage(
+            "proto", 4,
+            "Mesa de verificación. Sección de reincorporación de aparatos al servicio.",
+            title="Protocolo general de laboratorios",
+        ),
+        passage(
+            "proto", 5,
+            "Disposición operativa 32.\n"
+            "La especialista principal firma la liberación una vez contrastados los patrones.",
+            title="Protocolo general de laboratorios",
+        ),
+    ]
+    distractor_infos = [
+        ("Cronograma de sesiones",
+         "Se agenda una reunión ordinaria al semestre; el horario se comunica mediante circular."),
+        ("Convocatoria de representantes",
+         "Las invitaciones se remiten a los participantes por la ventanilla institucional."),
+        ("Archivo de solicitudes",
+         "Los formatos recibidos se ordenan por volumen y por año de registro."),
+        ("Formato de novedades",
+         "La oficina habilita un formulario electrónico de novedades al inicio del trimestre."),
+        ("Acceso a expedientes",
+         "La reproducción de informes anteriores se solicita por el portal de consultas."),
+        ("Medición del servicio",
+         "Se recopilan encuestas y se consolidan indicadores de satisfacción por trimestre."),
+    ]
+    distractors = []
+    for idx, (subj, info) in enumerate(distractor_infos):
+        sid = f"lab-circ-{idx}"
+        distractors.extend([
+            passage(
+                sid, 1,
+                f"{subj}.\nComité de instrumentos. Suspensión del uso de aparatos. {info}",
+                title=f"{subj} de Comité de instrumentos",
+            ),
+            passage(
+                sid, 2,
+                f"{subj}.\nMesa de verificación. Reincorporación de aparatos al servicio. {info}",
+                title=f"{subj} de Comité de instrumentos",
+            ),
+            passage(
+                sid, 3,
+                f"{subj} del Comité de instrumentos y la Mesa de verificación. {info}",
+                title=f"{subj} de Comité de instrumentos",
+            ),
+        ])
+    corpus = [*protocol, *distractors]
+    part_a = "¿Quién ordena en el Comité de instrumentos suspender el uso de los aparatos?"
+    part_b = "¿Quién en la Mesa de verificación autoriza su reincorporación al servicio?"
+    for query in (f"{part_a} {part_b}", f"{part_b} {part_a}"):
+        req = {
+            "id": "Q-HEADING-CONT",
+            "title": query,
+            "description": query,
+            "allowed_collection_ids": ["public"],
+        }
+        selected = retrieve(req, corpus, limit=24)
+        ids = {row["chunk_id"] for row in selected}
+        assert protocol[2]["chunk_id"] in ids
+        assert protocol[4]["chunk_id"] in ids
+
+
+def test_requirement_rescue_located_sources_do_not_suffer_alphabetical_source_id_bias():
+    from pqrs_claro.source_retrieval import _rescue_uncovered_requirements
+
+    # Create 10 located annex copies sorting alphabetically before the canonical primary norm.
+    annexes = []
+    for idx in range(10):
+        sid = f"00-anexo-{idx:02d}"
+        annexes.extend([
+            passage(
+                sid, 1,
+                "Artículo 36. Actas del Consejo de Control firmadas por el Secretario.",
+                title=f"ANEXO {idx}. Estatuto Institucional",
+            ),
+            passage(
+                sid, 2,
+                "Artículo 59. De las sesiones del Consejo Territorial se elaboran actas "
+                "numeradas y firmadas por el Decano y el Vicedecano.",
+                title=f"ANEXO {idx}. Estatuto Institucional",
+            ),
+        ])
+    canonical = [
+        passage(
+            "zz-canonico", 1,
+            "Artículo 36. Actas del Consejo de Control firmadas por el Secretario.",
+            title="Acuerdo Superior 1 · Estatuto Institucional",
+        ),
+        passage(
+            "zz-canonico", 2,
+            "Artículo 59. De las sesiones del Consejo Territorial se elaboran actas "
+            "numeradas y firmadas por el Decano y el Vicedecano.",
+            title="Acuerdo Superior 1 · Estatuto Institucional",
+        ),
+    ]
+    current = [
+        {**canonical[0], "retrieval_channel": "document_content"},
+        *[
+            {
+                **passage(f"tail-{i}", 1, f"Oficio histórico sin relación número {i}.",
+                          category="historical_response"),
+                "retrieval_channel": "lexical",
+            }
+            for i in range(5)
+        ],
+    ]
+    all_rows = [*annexes, *canonical, *current[1:]]
+    passages = _PassageGroups(all_rows)
+    located = {f"00-anexo-{idx:02d}" for idx in range(10)} | {"zz-canonico"}
+    req = {
+        "id": "Q-LOC-BIAS",
+        "title": "Actas del Consejo Territorial y Consejo de Control",
+        "description": (
+            "¿Quiénes firman las actas de las sesiones del Consejo Territorial según el "
+            "Estatuto Institucional y quién firma las actas del Consejo de Control?"
+        ),
+    }
+    rescued = _rescue_uncovered_requirements(
+        req,
+        current,
+        limit=6,
+        passages=passages,
+        index=RetrievalIndex(all_rows),
+        statistics=None,
+        semantic=None,
+        named_ids={"zz-canonico"},
+        located=located,
+    )
+    rescued_hits = [row for row in rescued if row.get("retrieval_channel") == "requirement_rescue"]
+    assert rescued_hits
+    assert rescued_hits[0]["source_id"] == "zz-canonico"
+    assert rescued_hits[0]["page"] == 2

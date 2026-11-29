@@ -1258,7 +1258,37 @@ _REQUIREMENT_FILLER = frozenset({
     "identifique", "identificar", "mencione", "mencionar", "detalle", "detallar",
     "aclare", "aclarar", "describa", "describir", "diga", "decir", "saber",
     "conocer", "favor", "respecto", "sobre", "acerca", "relativo", "relacion",
+    "quien", "quienes", "cual", "cuales", "como", "cuando", "donde",
+    "cuanto", "cuanta", "cuantos", "cuantas", "segun", "conforme", "acorde",
+    "mediante", "vigente", "vigentes", "actual", "actuales",
+    "establece", "establecen", "dispone", "disponen", "indica", "indican",
+    "regula", "regulan", "aplica", "aplican",
+    "previsto", "prevista", "previstos", "previstas",
+    "puede", "pueden", "debe", "deben", "tiene", "tienen",
 })
+_REQUIREMENT_DOC_FRAMING = frozenset({
+    "estatuto", "reglamento", "acuerdo", "resolucion", "decreto", "manual",
+    "protocolo", "ley", "norma", "normativa", "guia", "general", "nacional",
+    "institucional", "codigo", "circular", "instructivo",
+})
+_QUALIFIER_LINK = frozenset({"de", "del", "la", "el", "los", "las", "al"})
+_LEADING_PERIOD_FRAMING = re.compile(
+    r"^\s*(?:(?:para|en|durante|respecto\s+de(?:l)?)\s+)?"
+    r"(?:(?:el|la)\s+)?(?:per[ií]odo|periodo|semestre|convocatoria|a[nñ]o)"
+    r"(?:\s+acad[eé]mic[oa])?\s+(?:19|20)\d{2}(?:\s*[-–/]\s*[12])?\s*[,;:\-–]*\s*",
+    re.IGNORECASE,
+)
+_INLINE_PERIOD_FRAMING = re.compile(
+    r"\b(?:(?:para|en|durante|de|del)\s+)?(?:(?:el|la)\s+)?"
+    r"(?:per[ií]odo|periodo|semestre|convocatoria)(?:\s+acad[eé]mic[oa])?\s+"
+    r"(?:19|20)\d{2}(?:\s*[-–/]\s*[12])?\b|"
+    r"\b(?:19|20)\d{2}\s*[-–/]\s*[12]\b",
+    re.IGNORECASE,
+)
+_CALENDAR_QUERY_HINT = re.compile(
+    r"\b(?:fecha|fechas|calendario|convocatoria|cu[aá]ndo|cronograma)\b",
+    re.IGNORECASE,
+)
 _TEMPORAL_REQUEST = re.compile(
     r"\b(?:cu[aá]ndo|qu[eé]\s+fechas?|fechas?\s+(?:l[ií]mite|m[aá]xima|de\b)|"
     r"plazos?|(?<!en\s)t[eé]rmino|venc[ea]\w*|vigencias?|duraci[oó]n|caduc\w*|"
@@ -1269,6 +1299,13 @@ _TEMPORAL_REQUEST = re.compile(
 _MONETARY_REQUEST = re.compile(
     r"\b(?:tarifas?|valor(?:es)?|costos?|montos?|precios?|cuotas?|pesos|"
     r"descuentos?|recargos?|multas?|cu[aá]nto\s+(?:cuesta|vale|se\s+paga))\b",
+    re.IGNORECASE,
+)
+_ACTOR_REQUEST = re.compile(
+    r"\b(?:qui[eé]n(?:es)?|"
+    r"qu[eé]\s+(?:autoridad|dependencia|[oó]rgano|instancia|funcionario|cargo|"
+    r"persona|comit[eé]|consejo|entidad)|"
+    r"a\s+cargo\s+de\s+qui[eé]n|responsable\s+de)\b",
     re.IGNORECASE,
 )
 _QUANTITY_REQUEST = re.compile(
@@ -1316,6 +1353,30 @@ _MONETARY_SIGNAL = re.compile(
     r"\b(?:gratuit[oa]s?|sin\s+costo|exent[oa]s?|exonerad[oa]s?)\b",
     re.IGNORECASE,
 )
+_ACTOR_SIGNAL = re.compile(
+    r"\b(?:firmad|suscrit|rubricad|aprobad|autorizad|expedid|emitid|certificad|"
+    r"ordenad|validad|decidid|resuelt|otorgad|concedid|designad|nombrad|"
+    r"evaluad|verificad|revisad|refrendad|convocad|presidid|dirigid|elaborad|"
+    r"sancionad|impuest|dictaminad|ejecutad|rendid|presentad|interpuest)\w*"
+    r"\s+por\s+(?:el|la|los|las)\b|"
+    r"\b(?:corresponde|compete|incumbe|pertenece)\s+a(?:l|\s+(?:el|la|los|las))?\b|"
+    r"\b(?:a\s+cargo\s+de|bajo\s+(?:la\s+)?responsabilidad\s+de|"
+    r"responsable(?:\s+(?:de|es|ser[aá]))?|competencia\s+de|"
+    r"potestad\s+de|atribuci[oó]n\s+de)\b|"
+    r"\bante\s+(?:el|la|los|las)\s+[a-záéíóúñ]{3,}\b|"
+    r"(?<!\bse\s)\b(?:firma[nr]?|firmar[aá]n?|firmad[oa]s?|suscribe[n]?|suscribir[aá]n?|"
+    r"rubrica[n]?|autoriza[n]?|autorizar[aá]n?|aprueba[n]?|aprobar[aá]n?|"
+    r"certifica[n]?|certificar[aá]n?|expide[n]?|expida[n]?|expedir[aá]n?|"
+    r"emite[n]?|emita[n]?|emitir[aá]n?|decide[n]?|decida[n]?|decidir[aá]n?|"
+    r"resuelve[n]?|resuelva[n]?|resolver[aá]n?|ordena[n]?|ordene[n]?|ordenar[aá]n?|"
+    r"valida[n]?|valide[n]?|validar[aá]n?|avala[n]?|refrenda[n]?|"
+    r"otorga[n]?|concede[n]?|designa[n]?|nombra[n]?|convoca[n]?|preside[n]?|"
+    r"sanciona[n]?|impone[n]?|verifica[n]?|dictamina[n]?|concept[uú]a[n]?|"
+    r"da[n]?\s+fe|dar[aá]n?\s+fe|"
+    r"podr[aá]n?\s+(?:solicitar|apelar|interponer|presentar|inscribirse|"
+    r"acceder|participar|recurrir)|tienen?\s+derecho)\b",
+    re.IGNORECASE,
+)
 _QUANTITY_SIGNAL = re.compile(
     r"\d+(?:[.,]\d+)?\s*%|"
     r"\bpor\s+ciento\b|"
@@ -1340,12 +1401,99 @@ _QUANTITY_SIGNAL = re.compile(
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?;])\s+|\n+")
 
 
+def _spanish_stem(word: str) -> str:
+    """Lightweight Spanish inflection stem for coverage matching (never alters quotes)."""
+    if len(word) < 5 or not word.isalpha():
+        return word
+    for suffix in (
+        "amiento", "imiento", "aciones", "iciones", "acion", "icion",
+        "ando", "iendo", "ados", "adas", "idos", "idas", "ado", "ada", "ido", "ida",
+        "aran", "eran", "iran", "aria", "eria", "iria",
+        "aron", "eron", "iron", "aban", "ian",
+        "an", "en", "ar", "er", "ir",
+    ):
+        if word.endswith(suffix) and len(word) - len(suffix) >= 4:
+            return word[: -len(suffix)]
+    if len(word) >= 5 and word[-1] in "ae":
+        return word[:-1]
+    if len(word) >= 6 and word[-1] == "o":
+        return word[:-1]
+    return word
+
+
+def _terms_matched(targets: set[str], words: set[str]) -> set[str]:
+    if not targets or not words:
+        return set()
+    direct = targets & words
+    if len(direct) == len(targets):
+        return direct
+    word_stems = {_spanish_stem(word) for word in words}
+    return {
+        term for term in targets
+        if term in direct or _spanish_stem(term) in word_stems
+    }
+
+
+def _strip_period_framing(text: str, *, leading_only: bool = False) -> str:
+    pattern = _LEADING_PERIOD_FRAMING if leading_only else _INLINE_PERIOD_FRAMING
+    cleaned = pattern.sub(" ", str(text or "")).strip()
+    return cleaned or str(text or "").strip()
+
+
+def _requirement_substantive_terms(text: str) -> set[str]:
+    cleaned = _strip_period_framing(text, leading_only=False)
+    terms = {
+        word
+        for word in tokenize(_search_words(cleaned))
+        if (
+            (len(word) >= 3 and not (word.isdigit() and len(word) == 4
+                                     and word[:2] in {"19", "20"}))
+            or (word.isdigit() and len(word) >= 2 and not (len(word) == 4
+                                                           and word[:2] in {"19", "20"}))
+        )
+        and word not in _REQUIREMENT_FILLER
+    }
+    if terms:
+        return terms
+    return {
+        word
+        for word in tokenize(_search_words(text))
+        if len(word) >= 3 and word not in _REQUIREMENT_FILLER
+    }
+
+
+def _clause_head_qualifiers(
+    text: str, terms: set[str], unique: set[str]
+) -> list[tuple[str, str]]:
+    """Extract (head, qualifier) pairs where a content noun takes a unique qualifier."""
+    cleaned = _strip_period_framing(text, leading_only=False)
+    raw = [word for word in re.findall(r"[a-z0-9]+", _plain_lexical_text(cleaned)) if word]
+    pairs: list[tuple[str, str]] = []
+    for idx, head_raw in enumerate(raw):
+        head_norm = _search_words(head_raw)
+        if not head_norm or head_norm not in terms or head_norm in _REQUIREMENT_FILLER:
+            continue
+        look = idx + 1
+        skipped = 0
+        while look < len(raw) and raw[look] in _QUALIFIER_LINK and skipped < 2:
+            look += 1
+            skipped += 1
+        if look >= len(raw):
+            continue
+        qual_norm = _search_words(raw[look])
+        if qual_norm and qual_norm in unique and qual_norm != head_norm:
+            pairs.append((head_norm, qual_norm))
+    return pairs
+
+
 def _requirement_data_kinds(text: str) -> frozenset[str]:
     kinds = set()
     if _TEMPORAL_REQUEST.search(text):
         kinds.add("temporal")
     if _MONETARY_REQUEST.search(text):
         kinds.add("monetary")
+    if _ACTOR_REQUEST.search(text):
+        kinds.add("actor")
     if not kinds and _QUANTITY_REQUEST.search(text):
         kinds.add("quantity")
     return frozenset(kinds)
@@ -1357,13 +1505,43 @@ def _passage_signal_kinds(quote: str) -> frozenset[str]:
         kinds.add("temporal")
     if _MONETARY_SIGNAL.search(quote):
         kinds.add("monetary")
+    if _ACTOR_SIGNAL.search(quote):
+        kinds.add("actor")
     if _QUANTITY_SIGNAL.search(quote):
         kinds.add("quantity")
     return frozenset(kinds)
 
 
+def _coalesce_heading_parts(parts: list[str]) -> list[str]:
+    """Attach tiny label/heading fragments (<=4 words) to the sentence they introduce."""
+    merged: list[str] = []
+    pending: list[str] = []
+    for part in parts:
+        is_short_heading = (
+            len(part.split()) <= 4
+            and not _TEMPORAL_SIGNAL.search(part)
+            and not _MONETARY_SIGNAL.search(part)
+            and not _ACTOR_SIGNAL.search(part)
+        )
+        if is_short_heading and len(pending) < 2:
+            pending.append(part)
+            continue
+        if pending:
+            merged.append(" ".join([*pending, part]))
+            pending.clear()
+        else:
+            merged.append(part)
+    if pending:
+        if merged:
+            merged[-1] = f"{merged[-1]} {' '.join(pending)}"
+        else:
+            merged.append(" ".join(pending))
+    return merged
+
+
 def _passage_data_windows(quote: str) -> list[tuple[set[str], frozenset[str]]]:
-    parts = [part.strip() for part in _SENTENCE_SPLIT.split(str(quote or "")) if part.strip()]
+    raw_parts = [part.strip() for part in _SENTENCE_SPLIT.split(str(quote or "")) if part.strip()]
+    parts = _coalesce_heading_parts(raw_parts)
     if len(parts) <= 2:
         joined = " ".join(parts)
         return [(set(tokenize(_search_words(joined))), _passage_signal_kinds(joined))]
@@ -1375,28 +1553,72 @@ def _passage_data_windows(quote: str) -> list[tuple[set[str], frozenset[str]]]:
 
 
 def _passage_has_local_data_for_terms(
-    windows, focus: set[str], required_kinds: frozenset[str]
+    windows,
+    focus: set[str],
+    required_kinds: frozenset[str],
+    *,
+    required_qualifiers: frozenset[str] = frozenset(),
+    other_unique: frozenset[str] = frozenset(),
 ) -> bool:
-    return any(
-        required_kinds <= wkinds and bool(focus & wterms)
-        for wterms, wkinds in windows
-    )
+    for wterms, wkinds in windows:
+        if not (required_kinds <= wkinds):
+            continue
+        if required_qualifiers and not _terms_matched(set(required_qualifiers), wterms):
+            continue
+        matched = _terms_matched(focus, wterms)
+        if not matched:
+            continue
+        if "actor" in required_kinds and len(focus) >= 2:
+            needed = 2
+            if other_unique and _terms_matched(set(other_unique), wterms):
+                needed = max(2, math.ceil(len(focus) * 0.75))
+            if len(matched) < min(needed, len(focus)):
+                continue
+        return True
+    return False
 
 
-def _requirement_covered(terms, unique, candidate_infos, *, required_kinds=frozenset()):
+def _requirement_covered(
+    terms,
+    unique,
+    candidate_infos,
+    *,
+    required_kinds=frozenset(),
+    required_qualifiers=frozenset(),
+    other_unique=frozenset(),
+):
     focus = unique or terms
     eligible_sets = [
         rterms
         for rterms, windows in candidate_infos
-        if not required_kinds or _passage_has_local_data_for_terms(windows, focus, required_kinds)
+        if (
+            not required_qualifiers
+            or _terms_matched(set(required_qualifiers), rterms)
+        )
+        and (
+            not required_kinds
+            or _passage_has_local_data_for_terms(
+                windows,
+                focus,
+                required_kinds,
+                required_qualifiers=required_qualifiers,
+                other_unique=other_unique,
+            )
+        )
     ]
     if not eligible_sets:
         return False
     if unique:
         needed = min(2, len(unique))
-        if max(len(unique & rterms) for rterms in eligible_sets) >= needed:
-            return True
-    return max(len(terms & rterms) / len(terms) for rterms in eligible_sets) >= 0.6
+        for rterms in eligible_sets:
+            matched = _terms_matched(unique, rterms)
+            if other_unique and _terms_matched(set(other_unique), rterms):
+                strict_needed = max(needed, math.ceil(len(unique) * 0.75))
+                if len(matched) >= min(strict_needed, len(unique)):
+                    return True
+            elif len(matched) >= needed:
+                return True
+    return max(len(_terms_matched(terms, rterms)) / len(terms) for rterms in eligible_sets) >= 0.6
 
 
 def _semantic_batch(semantic, queries, eligible, *, limit=20):
@@ -1409,6 +1631,41 @@ def _semantic_batch(semantic, queries, eligible, *, limit=20):
     if callable(rank):
         return [rank(query, eligible, limit=limit) for query in queries]
     return [[] for _ in queries]
+
+
+def _passage_info_pair(first_quote: str, second_quote: str) -> tuple[set[str], list]:
+    combined = f"{first_quote}\n{second_quote}"
+    return (
+        set(tokenize(_search_words(combined))),
+        _passage_data_windows(combined),
+    )
+
+
+def _selection_coverage_infos(rows, body_info, passages):
+    """Include forward heading->rule continuation pairs already present in `rows`."""
+    infos = [body_info[item["chunk_id"]] for item in rows if item["chunk_id"] in body_info]
+    by_id = {item["chunk_id"]: item for item in rows}
+    for item in rows:
+        item_kinds = _passage_signal_kinds(item["quote"])
+        for nxt in _source_continuation(item, passages):
+            if nxt["chunk_id"] not in by_id:
+                continue
+            nxt_row = by_id[nxt["chunk_id"]]
+            # A heading precedes its rule; never attach a previous section's
+            # rule to a following page that introduces a new heading without new data.
+            if _passage_signal_kinds(nxt_row["quote"]) - item_kinds:
+                infos.append(_passage_info_pair(item["quote"], nxt_row["quote"]))
+    return infos
+
+
+def _is_rescue_replaceable(old, *, protected_ids, named_ids, anchor_ids=frozenset()):
+    return (
+        old.get("retrieval_channel") in {"lexical", "context", "semantic"}
+        and old["chunk_id"] not in protected_ids
+        and old["chunk_id"] not in anchor_ids
+        and not old.get("document_identity_rank")
+        and old["source_id"] not in named_ids
+    )
 
 
 def _rescue_uncovered_requirements(
@@ -1428,9 +1685,11 @@ def _rescue_uncovered_requirements(
 
     Only activates when a multi-part request leaves one or more literal
     sub-requirements weakly covered in the already-selected passages. Reuses
-    cached corpus statistics and batched semantic ranking; replaces only weak
-    lexical/context tails without displacing named sources, targeted hits,
-    continuations, or the sole evidence covering another sub-requirement.
+    cached corpus statistics and batched semantic ranking; replaces weak
+    lexical/context tails first (and non-protected semantic tails only if
+    needed) without displacing named sources, targeted hits, continuations,
+    protected top semantic hits, or the sole evidence covering another
+    sub-requirement.
     """
     if limit < 4 or not current or not passages.rows:
         return current
@@ -1444,10 +1703,7 @@ def _rescue_uncovered_requirements(
         text = str(item.get("text") or "").strip()
         if not text:
             continue
-        terms = {
-            word for word in tokenize(_search_words(text))
-            if (len(word) >= 3 or word.isdigit()) and word not in _REQUIREMENT_FILLER
-        }
+        terms = _requirement_substantive_terms(text)
         if terms:
             specs.append((
                 str(item.get("id") or f"R{position}"),
@@ -1458,10 +1714,45 @@ def _rescue_uncovered_requirements(
     if len(specs) < 2:
         return current
 
-    enriched = []
+    named_title_terms = set()
+    for sid in named_ids:
+        siblings = passages.by_source.get(sid)
+        if siblings:
+            named_title_terms.update(tokenize(_search_words(str(siblings[0].get("title") or ""))))
+    doc_framing = _REQUIREMENT_DOC_FRAMING | (named_title_terms & _REQUIREMENT_DOC_FRAMING)
+
+    raw_enriched = []
     for i, (req_id, text, terms, req_kinds) in enumerate(specs):
         other_terms = set().union(*(t for j, (_, _, t, _) in enumerate(specs) if j != i))
-        enriched.append((req_id, text, terms, terms - other_terms, req_kinds))
+        raw_unique = terms - other_terms
+        non_doc = raw_unique - doc_framing
+        unique = non_doc if non_doc else raw_unique
+        raw_enriched.append((req_id, text, terms, unique, req_kinds))
+
+    # Identify contrasting qualifiers on a shared head noun across clauses
+    # (e.g., "Consejo de Facultad" vs "Consejo Académico", "plazo de X" vs "plazo de Y").
+    head_qualifiers_by_req = [
+        _clause_head_qualifiers(text, terms, unique)
+        for _, text, terms, unique, _ in raw_enriched
+    ]
+    qualifiers_by_head: dict[str, set[str]] = defaultdict(set)
+    for pairs in head_qualifiers_by_req:
+        for head, qual in pairs:
+            qualifiers_by_head[head].add(qual)
+
+    enriched = []
+    for i, (req_id, text, terms, unique, req_kinds) in enumerate(raw_enriched):
+        req_qualifiers = frozenset(
+            qual
+            for head, qual in head_qualifiers_by_req[i]
+            if len(qualifiers_by_head[head]) >= 2
+        )
+        other_unique = frozenset().union(
+            *(u for j, (_, _, _, u, _) in enumerate(raw_enriched) if j != i)
+        )
+        enriched.append(
+            (req_id, text, terms, unique, req_kinds, req_qualifiers, other_unique)
+        )
 
     body_info = {
         row["chunk_id"]: (
@@ -1470,21 +1761,34 @@ def _rescue_uncovered_requirements(
         )
         for row in current
     }
-    info_list = list(body_info.values())
+    info_list = _selection_coverage_infos(current, body_info, passages)
     uncovered = []
     covered_specs = []
     for spec in enriched:
-        req_id, text, terms, unique, req_kinds = spec
-        if _requirement_covered(terms, unique, info_list, required_kinds=req_kinds):
+        req_id, text, terms, unique, req_kinds, req_quals, other_unique = spec
+        if _requirement_covered(
+            terms,
+            unique,
+            info_list,
+            required_kinds=req_kinds,
+            required_qualifiers=req_quals,
+            other_unique=other_unique,
+        ):
             covered_specs.append(spec)
         else:
             focus = unique or terms
             best_hits = max(
                 (
-                    len(focus & rterms)
+                    len(_terms_matched(focus, rterms))
                     for rterms, windows in info_list
                     if not req_kinds
-                    or _passage_has_local_data_for_terms(windows, focus, req_kinds)
+                    or _passage_has_local_data_for_terms(
+                        windows,
+                        focus,
+                        req_kinds,
+                        required_qualifiers=req_quals,
+                        other_unique=other_unique,
+                    )
                 ),
                 default=0,
             )
@@ -1492,10 +1796,7 @@ def _rescue_uncovered_requirements(
     if not uncovered:
         return current
     if len(current) >= limit and not any(
-        old.get("retrieval_channel") in {"lexical", "context"}
-        and old["chunk_id"] not in protected_ids
-        and not old.get("document_identity_rank")
-        and old["source_id"] not in named_ids
+        _is_rescue_replaceable(old, protected_ids=protected_ids, named_ids=named_ids)
         for old in current
     ):
         return current
@@ -1507,12 +1808,19 @@ def _rescue_uncovered_requirements(
     ).strip()
     anchor_tokens = tokenize(anchor_text) if anchor_text else []
     rescue_queries = []
-    for _, text, terms, _, _ in targets:
+    for _, text, terms, _, req_kinds, _, _ in targets:
+        base_query = (
+            _strip_period_framing(text, leading_only=True)
+            if "temporal" not in req_kinds and not _CALENDAR_QUERY_HINT.search(text)
+            else text
+        )
         if len(terms) <= 4 and anchor_tokens:
             extra = [word for word in anchor_tokens if word not in terms][:8]
-            rescue_queries.append(f"{text} {' '.join(extra)}".strip() if extra else text)
+            rescue_queries.append(
+                f"{base_query} {' '.join(extra)}".strip() if extra else base_query
+            )
         else:
-            rescue_queries.append(text)
+            rescue_queries.append(base_query)
 
     authorized = passages.by_id
     semantic_batches = _semantic_batch(semantic, rescue_queries, passages.rows, limit=20)
@@ -1520,13 +1828,14 @@ def _rescue_uncovered_requirements(
     current_seen = {row["chunk_id"] for row in current}
     per_requirement: list[list[dict[str, Any]]] = []
 
-    for (req_id, _, terms, unique, req_kinds), rescue_query, raw_semantic in zip(
-        targets, rescue_queries, semantic_batches, strict=True
-    ):
+    for (
+        req_id, _, terms, unique, req_kinds, req_quals, other_unique
+    ), rescue_query, raw_semantic in zip(targets, rescue_queries, semantic_batches, strict=True):
         lexical_hits = _rank(
             {}, passages.rows, index=index, query=rescue_query, statistics=statistics
         )[:20]
-        located_hits = []
+        located_best_rank: dict[str, int] = {}
+        located_top_anchors: list[dict[str, Any]] = []
         if located:
             search_query = _search_words(rescue_query, expand=True)
             for sid in sorted(located):
@@ -1539,9 +1848,13 @@ def _rescue_uncovered_requirements(
                     else [{**row, "title": "", "quote": _search_words(row["quote"])}
                           for row in group]
                 )
-                located_hits.extend(
-                    _rank_context(body, search_query, index, {}, body=True)[:6]
-                )
+                ranked_local = _rank_context(body, search_query, index, {}, body=True)[:6]
+                for rank_pos, row in enumerate(ranked_local):
+                    cid = row["chunk_id"]
+                    if cid not in located_best_rank or rank_pos < located_best_rank[cid]:
+                        located_best_rank[cid] = rank_pos
+                    if rank_pos < 2:
+                        located_top_anchors.append(authorized[cid])
         semantic_hits = [
             {**authorized[row["chunk_id"]], "semantic_score": row["semantic_score"]}
             for row in raw_semantic
@@ -1552,46 +1865,147 @@ def _rescue_uncovered_requirements(
         ]
         semantic_top5 = {row["chunk_id"] for row in semantic_hits[:5]}
         fusion = Counter()
-        for channel_rows in (located_hits, lexical_hits, semantic_hits):
+        for cid, rank_pos in located_best_rank.items():
+            if cid not in current_seen:
+                fusion[cid] += 1 / (60 + rank_pos + 1)
+        for channel_rows in (lexical_hits, semantic_hits):
             counted = set()
             for rank_pos, row in enumerate(channel_rows):
                 cid = row["chunk_id"]
                 if cid not in counted and cid not in current_seen:
                     fusion[cid] += 1 / (60 + rank_pos + 1)
                     counted.add(cid)
+
         focus = unique or terms
-        local_data_by_cid = (
-            {
-                cid: _passage_has_local_data_for_terms(
-                    _passage_data_windows(authorized[cid]["quote"]), focus, req_kinds
+        # Check immediate forward continuations for strong heading/intro anchors
+        # (both already-selected and top rescue hits) that match the clause's topic
+        # without carrying its required data/actor signal on the heading page itself.
+        continuation_parent: dict[str, dict[str, Any]] = {}
+        if req_kinds:
+            anchor_pool: list[tuple[dict[str, Any], float]] = []
+            seen_anchors: set[str] = set()
+            for rank_pos, row in enumerate(lexical_hits[:5]):
+                cid = row["chunk_id"]
+                if cid not in seen_anchors:
+                    anchor_pool.append((authorized[cid], 1 / (60 + rank_pos + 1)))
+                    seen_anchors.add(cid)
+            for rank_pos, row in enumerate(semantic_hits[:5]):
+                cid = row["chunk_id"]
+                if cid not in seen_anchors:
+                    anchor_pool.append((authorized[cid], 1 / (60 + rank_pos + 1)))
+                    seen_anchors.add(cid)
+            for row in located_top_anchors:
+                cid = row["chunk_id"]
+                if cid not in seen_anchors:
+                    anchor_pool.append((row, 1 / (60 + located_best_rank.get(cid, 5) + 1)))
+                    seen_anchors.add(cid)
+            for row in current:
+                cid = row["chunk_id"]
+                if cid not in seen_anchors:
+                    anchor_pool.append((row, 1 / 64))
+                    seen_anchors.add(cid)
+            needed_anchor = min(2, len(focus))
+            for anchor, base_rrf in anchor_pool:
+                a_terms = set(tokenize(_search_words(anchor["quote"])))
+                if req_quals and not _terms_matched(set(req_quals), a_terms):
+                    continue
+                if len(_terms_matched(focus, a_terms)) < needed_anchor:
+                    continue
+                a_windows = _passage_data_windows(anchor["quote"])
+                if _passage_has_local_data_for_terms(
+                    a_windows,
+                    focus,
+                    req_kinds,
+                    required_qualifiers=req_quals,
+                    other_unique=other_unique,
+                ):
+                    continue
+                for nxt in _source_continuation(anchor, passages):
+                    ncid = nxt["chunk_id"]
+                    if ncid in current_seen or ncid not in authorized:
+                        continue
+                    nxt_row = authorized[ncid]
+                    if not (req_kinds <= _passage_signal_kinds(nxt_row["quote"])):
+                        continue
+                    fusion[ncid] += base_rrf
+                    continuation_parent.setdefault(ncid, anchor)
+
+        cand_infos: dict[str, tuple[set[str], list]] = {}
+        local_data_by_cid: dict[str, bool] = {}
+        covers_by_cid: dict[str, bool] = {}
+        focus_hits_by_cid: dict[str, int] = {}
+        other_conflict_by_cid: dict[str, bool] = {}
+        needed_focus = min(2, len(focus))
+        for cid in fusion:
+            row = authorized[cid]
+            parent = continuation_parent.get(cid)
+            if parent is not None:
+                c_terms, c_windows = _passage_info_pair(parent["quote"], row["quote"])
+            else:
+                c_terms = set(tokenize(_search_words(row["quote"])))
+                c_windows = _passage_data_windows(row["quote"])
+            cand_infos[cid] = (c_terms, c_windows)
+            matched_focus = _terms_matched(focus, c_terms)
+            focus_hits_by_cid[cid] = len(matched_focus)
+            local_ok = (
+                _passage_has_local_data_for_terms(
+                    c_windows,
+                    focus,
+                    req_kinds,
+                    required_qualifiers=req_quals,
+                    other_unique=other_unique,
                 )
-                for cid in fusion
-            }
-            if req_kinds
-            else {}
-        )
+                if req_kinds
+                else bool(matched_focus)
+            )
+            local_data_by_cid[cid] = local_ok
+            covers_by_cid[cid] = _requirement_covered(
+                terms,
+                unique,
+                [(c_terms, c_windows)],
+                required_kinds=req_kinds,
+                required_qualifiers=req_quals,
+                other_unique=other_unique,
+            )
+            other_conflict_by_cid[cid] = bool(
+                other_unique
+                and _terms_matched(set(other_unique), c_terms)
+                and (
+                    (req_quals and not _terms_matched(set(req_quals), c_terms))
+                    or len(matched_focus) < needed_focus
+                )
+            )
+
         chosen = []
         for cid in sorted(
             fusion,
             key=lambda key: (
                 _period_concordance(period_query, authorized[key], passages=passages) < 0,
-                bool(req_kinds) and not local_data_by_cid.get(key, False),
+                not covers_by_cid[key],
+                bool(req_kinds) and not local_data_by_cid[key],
+                other_conflict_by_cid[key],
                 authorized[key]["source_id"] not in located,
+                -min(3, focus_hits_by_cid[key]),
+                bool(_ANNEX_TITLE.match(str(authorized[key].get("title") or ""))),
                 -fusion[key],
+                authorized[key].get("method") == "ocr",
                 key,
             ),
         ):
             row = authorized[cid]
-            row_terms = set(tokenize(_search_words(row["quote"])))
-            if req_kinds and not local_data_by_cid.get(cid, False) and cid not in semantic_top5:
+            if req_kinds and not local_data_by_cid[cid] and cid not in semantic_top5:
                 continue
-            if not (focus & row_terms) and cid not in semantic_top5:
+            if not focus_hits_by_cid[cid] and cid not in semantic_top5:
                 continue
-            chosen.append({
+            payload = {
                 **row,
                 "retrieval_channel": "requirement_rescue",
                 "rescued_requirement_id": req_id,
-            })
+            }
+            parent = continuation_parent.get(cid)
+            if parent is not None:
+                payload["adjacent_to"] = parent["chunk_id"]
+            chosen.append(payload)
             if len(chosen) >= 2:
                 break
         per_requirement.append(chosen)
@@ -1607,6 +2021,9 @@ def _rescue_uncovered_requirements(
     result = list(current)
     seen = {row["chunk_id"] for row in result}
     counts = Counter(row["document_id"] for row in result)
+    rescue_anchors = {
+        row["adjacent_to"] for row in proposals if row.get("adjacent_to")
+    }
     added = 0
     for row in proposals:
         if added >= 3 or row["chunk_id"] in seen or counts[row["document_id"]] >= 8:
@@ -1614,21 +2031,25 @@ def _rescue_uncovered_requirements(
         if len(result) >= limit:
             removable = []
             for pos, old in enumerate(result):
-                if (
-                    old.get("retrieval_channel") not in {"lexical", "context"}
-                    or old["chunk_id"] in protected_ids
-                    or old.get("document_identity_rank")
-                    or old["source_id"] in named_ids
+                if not _is_rescue_replaceable(
+                    old,
+                    protected_ids=protected_ids,
+                    named_ids=named_ids,
+                    anchor_ids=rescue_anchors,
                 ):
                     continue
-                remaining_infos = [
-                    body_info[item["chunk_id"]]
-                    for j, item in enumerate(result)
-                    if j != pos and item["chunk_id"] in body_info
-                ]
+                remaining_rows = [item for j, item in enumerate(result) if j != pos]
+                remaining_infos = _selection_coverage_infos(remaining_rows, body_info, passages)
                 if any(
-                    not _requirement_covered(t, u, remaining_infos, required_kinds=rk)
-                    for _, _, t, u, rk in covered_specs
+                    not _requirement_covered(
+                        t,
+                        u,
+                        remaining_infos,
+                        required_kinds=rk,
+                        required_qualifiers=rq,
+                        other_unique=ou,
+                    )
+                    for _, _, t, u, rk, rq, ou in covered_specs
                 ):
                     continue
                 removable.append((pos, old))
@@ -1636,7 +2057,11 @@ def _rescue_uncovered_requirements(
                 continue
             position, replaced = max(
                 removable,
-                key=lambda pair: (pair[1].get("category") in HISTORICAL_CATEGORIES, pair[0]),
+                key=lambda pair: (
+                    pair[1].get("retrieval_channel") in {"lexical", "context"},
+                    pair[1].get("category") in HISTORICAL_CATEGORIES,
+                    pair[0],
+                ),
             )
             result.pop(position)
             seen.remove(replaced["chunk_id"])
