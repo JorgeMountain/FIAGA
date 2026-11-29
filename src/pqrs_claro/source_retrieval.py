@@ -12,6 +12,7 @@ from collections import Counter, OrderedDict, defaultdict
 from functools import lru_cache
 from typing import Any
 
+from .request_requirements import build_requirements
 from .source_context import _scope_quotes
 from .source_documents import (
     NORM_DOCUMENT_KINDS,
@@ -211,7 +212,7 @@ class RetrievalIndex:
         cached = identities.get(key)
         if cached and cached[0] == title and cached[1] == filename and cached[2] == quote:
             return cached[3]
-        identity = document_matches(request, chunk, kind)
+        identity = document_matches(request, chunk, kind, document_number=number)
         named = bool(identity and number and re.search(
             rf"(?<!\d){re.escape(number)}(?!\d)", f"{title} {filename}",
         ))
@@ -297,6 +298,7 @@ def _rank(request, eligible, *, index=None, query=None, statistics=None):
                 count + 1.5 * (0.25 + 0.75 * lengths[position] / average_length)
             )
             matches.setdefault(position, []).append(term)
+    check_identity = bool(document_kind and document_kind != "documento")
     ranked: list[dict[str, Any]] = []
     for position, score in scores.items():
         chunk = eligible[position]
@@ -305,7 +307,11 @@ def _rank(request, eligible, *, index=None, query=None, statistics=None):
             # Una petición repetida en un correo puede coincidir con más palabras
             # que el archivo pedido. Reservamos prioridad para indicios del objeto
             # y su número, sin atribuirle autenticidad, entrega ni revisión.
-            identity_rank = index.identity(request, chunk, document_kind, document_number)
+            identity_rank = (
+                index.identity(request, chunk, document_kind, document_number)
+                if check_identity
+                else 0
+            )
             ranked.append(
                 {
                     **chunk,
@@ -549,6 +555,8 @@ def _topic_passages(request, eligible, *, index=None, postings=None, originals=N
     pairs = list(zip(words, words[1:]))[:4]
     patterns = [re.compile(r"\b" + variants[left][0] + r"\b(?:\W+\w+){0,3}\W+\b"
                            + variants[right][0] + r"\b") for left, right in pairs]
+    combined_pattern = re.compile("|".join(f"(?:{pattern.pattern})" for pattern in patterns))
+    word_patterns = [re.compile(r"\b" + variants[word][0] + r"\b") for word in words]
     candidates = eligible
     if index is not None:
         required = dict.fromkeys(word for pair in pairs for word in pair)
@@ -575,15 +583,15 @@ def _topic_passages(request, eligible, *, index=None, postings=None, originals=N
     matches, expanded, seen = [], set(words), set()
     for row in candidates:
         body = _plain_lexical_text(row["quote"])
-        if any(pattern.search(body) for pattern in patterns):
+        if combined_pattern.search(body):
             normalized = " ".join(body.split())
             if normalized in seen:
                 continue
             seen.add(normalized)
             # Las formas que activaron la coincidencia también deben puntuar;
             # «certificados académicos» no contiene literalmente «constancia académica».
-            for word in words:
-                expanded.update(re.findall(r"\b" + variants[word][0] + r"\b", body))
+            for pattern in word_patterns:
+                expanded.update(pattern.findall(body))
             # Puntuar el contenido del pasaje; un nombre largo no añade evidencia.
             matches.append({**row, "title": ""})
     if not matches:
@@ -786,7 +794,7 @@ def _retrieve_base(request, chunks, limit=24, *, index=None, semantic=None, capt
         and row["quote"] == authorized[row["chunk_id"]]["quote"]
     ] for name, rows in channels.items()}
     if capture is not None:
-        capture.update(passages=passages, index=index, channels=channels)
+        capture.update(passages=passages, index=index, channels=channels, statistics=statistics)
     selected, seen, counts = [], set(), Counter()
     requested_documents = {c["document_id"] for c in general
                            if c.get("document_identity_rank", 0)}
@@ -920,7 +928,254 @@ def retrieve(request, chunks, limit=24, *, index=None, semantic=None):
     proposals.extend({**row, "retrieval_channel": "document_content"} for row in bodies)
     promoted = _promote_passages(baseline, proposals, limit=min(24, limit),
                                  named_ids=named_ids, query=_calendar_scope_query(request))
-    return _collapse_exact_duplicate_copies(promoted, passages=passages)
+    rescued = _rescue_uncovered_requirements(
+        request,
+        promoted,
+        limit=min(24, limit),
+        passages=passages,
+        index=index,
+        statistics=snapshot.get("statistics"),
+        semantic=semantic,
+        named_ids=named_ids,
+        located=located,
+    )
+    return _collapse_exact_duplicate_copies(rescued, passages=passages)
+
+
+_REQUIREMENT_FILLER = frozenset({
+    "explique", "explicar", "senale", "senalar", "precise", "precisar",
+    "identifique", "identificar", "mencione", "mencionar", "detalle", "detallar",
+    "aclare", "aclarar", "describa", "describir", "diga", "decir", "saber",
+    "conocer", "favor", "respecto", "sobre", "acerca", "relativo", "relacion",
+})
+
+
+def _requirement_covered(terms, unique, candidate_term_sets):
+    if not candidate_term_sets:
+        return False
+    if unique:
+        needed = min(2, len(unique))
+        if max(len(unique & rterms) for rterms in candidate_term_sets) >= needed:
+            return True
+    return max(len(terms & rterms) / len(terms) for rterms in candidate_term_sets) >= 0.6
+
+
+def _semantic_batch(semantic, queries, eligible, *, limit=20):
+    if not semantic or not queries:
+        return [[] for _ in queries]
+    rank_many = getattr(semantic, "rank_many", None)
+    if callable(rank_many):
+        return rank_many(queries, eligible, limit=limit)
+    rank = getattr(semantic, "rank", None)
+    if callable(rank):
+        return [rank(query, eligible, limit=limit) for query in queries]
+    return [[] for _ in queries]
+
+
+def _rescue_uncovered_requirements(
+    request,
+    current,
+    *,
+    limit,
+    passages,
+    index,
+    statistics,
+    semantic,
+    named_ids,
+    located,
+):
+    """Adaptive per-requirement gap rescue without reserving fixed quotas upfront.
+
+    Only activates when a multi-part request leaves one or more literal
+    sub-requirements weakly covered in the already-selected passages. Reuses
+    cached corpus statistics and batched semantic ranking; replaces only weak
+    lexical/context tails without displacing named sources, targeted hits,
+    continuations, or the sole evidence covering another sub-requirement.
+    """
+    if limit < 4 or not current or not passages.rows:
+        return current
+    raw_reqs = request.get("request_requirements") or build_requirements(request)
+    if not isinstance(raw_reqs, list) or len(raw_reqs) < 2:
+        return current
+    specs = []
+    for position, item in enumerate(raw_reqs[:6], 1):
+        if not isinstance(item, dict):
+            continue
+        text = str(item.get("text") or "").strip()
+        if not text:
+            continue
+        terms = {
+            word for word in tokenize(_search_words(text))
+            if (len(word) >= 3 or word.isdigit()) and word not in _REQUIREMENT_FILLER
+        }
+        if terms:
+            specs.append((str(item.get("id") or f"R{position}"), text, terms))
+    if len(specs) < 2:
+        return current
+
+    enriched = []
+    for i, (req_id, text, terms) in enumerate(specs):
+        other_terms = set().union(*(t for j, (_, _, t) in enumerate(specs) if j != i))
+        enriched.append((req_id, text, terms, terms - other_terms))
+
+    body_terms = {
+        row["chunk_id"]: set(tokenize(_search_words(row["quote"]))) for row in current
+    }
+    term_sets = list(body_terms.values())
+    uncovered = []
+    covered_specs = []
+    for spec in enriched:
+        req_id, text, terms, unique = spec
+        if _requirement_covered(terms, unique, term_sets):
+            covered_specs.append(spec)
+        else:
+            best_hits = max(
+                (len((unique or terms) & rterms) for rterms in term_sets), default=0
+            )
+            uncovered.append((best_hits, spec))
+    if not uncovered:
+        return current
+    if len(current) >= limit and not any(
+        old.get("retrieval_channel") in {"lexical", "context"}
+        and not old.get("document_identity_rank")
+        and old["source_id"] not in named_ids
+        for old in current
+    ):
+        return current
+    uncovered.sort(key=lambda pair: pair[0])
+    targets = [spec for _, spec in uncovered[:4]]
+
+    anchor_text = str(
+        (request.get("context") or {}).get("subject") or request.get("title") or ""
+    ).strip()
+    anchor_tokens = tokenize(anchor_text) if anchor_text else []
+    rescue_queries = []
+    for _, text, terms, _ in targets:
+        if len(terms) <= 4 and anchor_tokens:
+            extra = [word for word in anchor_tokens if word not in terms][:8]
+            rescue_queries.append(f"{text} {' '.join(extra)}".strip() if extra else text)
+        else:
+            rescue_queries.append(text)
+
+    authorized = passages.by_id
+    semantic_batches = _semantic_batch(semantic, rescue_queries, passages.rows, limit=20)
+    period_query = _calendar_scope_query(request)
+    current_seen = {row["chunk_id"] for row in current}
+    per_requirement: list[list[dict[str, Any]]] = []
+
+    for (req_id, _, terms, unique), rescue_query, raw_semantic in zip(
+        targets, rescue_queries, semantic_batches, strict=True
+    ):
+        lexical_hits = _rank(
+            {}, passages.rows, index=index, query=rescue_query, statistics=statistics
+        )[:20]
+        located_hits = []
+        if located:
+            search_query = _search_words(rescue_query, expand=True)
+            for sid in sorted(located):
+                group = passages.by_source.get(sid)
+                if not group:
+                    continue
+                body = (
+                    group
+                    if index is not None
+                    else [{**row, "title": "", "quote": _search_words(row["quote"])}
+                          for row in group]
+                )
+                located_hits.extend(
+                    _rank_context(body, search_query, index, {}, body=True)[:6]
+                )
+        semantic_hits = [
+            {**authorized[row["chunk_id"]], "semantic_score": row["semantic_score"]}
+            for row in raw_semantic
+            if row.get("chunk_id") in authorized
+            and row.get("source_id") == authorized[row["chunk_id"]]["source_id"]
+            and row.get("quote") == authorized[row["chunk_id"]]["quote"]
+            and "semantic_score" in row
+        ]
+        semantic_top5 = {row["chunk_id"] for row in semantic_hits[:5]}
+        fusion = Counter()
+        for channel_rows in (located_hits, lexical_hits, semantic_hits):
+            counted = set()
+            for rank_pos, row in enumerate(channel_rows):
+                cid = row["chunk_id"]
+                if cid not in counted and cid not in current_seen:
+                    fusion[cid] += 1 / (60 + rank_pos + 1)
+                    counted.add(cid)
+        focus = unique or terms
+        chosen = []
+        for cid in sorted(
+            fusion,
+            key=lambda key: (
+                _period_concordance(period_query, authorized[key]) < 0,
+                authorized[key]["source_id"] not in located,
+                -fusion[key],
+                key,
+            ),
+        ):
+            row = authorized[cid]
+            row_terms = set(tokenize(_search_words(row["quote"])))
+            if not (focus & row_terms) and cid not in semantic_top5:
+                continue
+            chosen.append({
+                **row,
+                "retrieval_channel": "requirement_rescue",
+                "rescued_requirement_id": req_id,
+            })
+            if len(chosen) >= 2:
+                break
+        per_requirement.append(chosen)
+
+    proposals = []
+    for slot in range(2):
+        for group in per_requirement:
+            if slot < len(group):
+                proposals.append(group[slot])
+    if not proposals:
+        return current
+
+    result = list(current)
+    seen = {row["chunk_id"] for row in result}
+    counts = Counter(row["document_id"] for row in result)
+    added = 0
+    for row in proposals:
+        if added >= 3 or row["chunk_id"] in seen or counts[row["document_id"]] >= 8:
+            continue
+        if len(result) >= limit:
+            removable = []
+            for pos, old in enumerate(result):
+                if (
+                    old.get("retrieval_channel") not in {"lexical", "context"}
+                    or old.get("document_identity_rank")
+                    or old["source_id"] in named_ids
+                ):
+                    continue
+                remaining_sets = [
+                    body_terms[item["chunk_id"]]
+                    for j, item in enumerate(result)
+                    if j != pos and item["chunk_id"] in body_terms
+                ]
+                if any(
+                    not _requirement_covered(t, u, remaining_sets)
+                    for _, _, t, u in covered_specs
+                ):
+                    continue
+                removable.append((pos, old))
+            if not removable:
+                continue
+            position, replaced = max(
+                removable,
+                key=lambda pair: (pair[1].get("category") in HISTORICAL_CATEGORIES, pair[0]),
+            )
+            result.pop(position)
+            seen.remove(replaced["chunk_id"])
+            counts[replaced["document_id"]] -= 1
+        result.append(row)
+        seen.add(row["chunk_id"])
+        counts[row["document_id"]] += 1
+        body_terms[row["chunk_id"]] = set(tokenize(_search_words(row["quote"])))
+        added += 1
+    return result
 
 
 _EXACT_COPY_MIN_CHARS = 120
@@ -1068,6 +1323,29 @@ def _promote_passages(baseline, proposals, *, limit, named_ids, query):
     return result
 
 
+_BULLET_LINE = re.compile(r"^\s*(?:[-•●◦▪]|\d+[.)]|[a-z][.)])\s+\S")
+_ARTICLE_HEADING_LINE = re.compile(
+    r"^\s*(?:art[ií]culo|cap[ií]tulo|t[ií]tulo|secci[oó]n)\b", re.IGNORECASE
+)
+_NORMATIVE_CONTINUATION_LINE = re.compile(
+    r"^\s*(?:par[aá]grafo(?:\s+(?:[uú]nico|\d+|transitorio))?\b|"
+    r"(?:excepci[oó]n(?:es)?|excepto|salvo|no\s+obstante|sin\s+embargo|"
+    r"sin\s+perjuicio|en\s+todo\s+caso|[uú]nicamente)\b|"
+    r"(?:literal|numeral)\s+[a-z0-9]+\b)",
+    re.IGNORECASE,
+)
+
+
+def _is_normative_continuation(lines):
+    """True when a chunk opens with a Parágrafo/exception before any new article."""
+    for line in lines[:10]:
+        if _ARTICLE_HEADING_LINE.match(line):
+            return False
+        if _NORMATIVE_CONTINUATION_LINE.match(line):
+            return True
+    return False
+
+
 def _retrieve(request, chunks, limit=24, *, index=None, semantic=None, snapshot=None):
     context = request.get("context") or {}
     original = context.get("document_context") or {}
@@ -1088,7 +1366,12 @@ def _retrieve(request, chunks, limit=24, *, index=None, semantic=None, snapshot=
     seen = {row["chunk_id"] for row in baseline}
     named_ids = _named_scope_sources(request, [rows[0] for rows in passages.by_source.values()])
     if snapshot is not None:
-        snapshot.update(passages=passages, index=index, named_ids=named_ids)
+        snapshot.update(
+            passages=passages,
+            index=index,
+            named_ids=named_ids,
+            statistics=capture["statistics"],
+        )
     bodies = ([row for row in _document_content(request, passages.rows, index=index,
                                                 passages=passages, named_ids=named_ids)
                if row["source_id"] in named_ids] if named_ids else [])
@@ -1102,7 +1385,7 @@ def _retrieve(request, chunks, limit=24, *, index=None, semantic=None, snapshot=
         proposals = proposals[:quota]
     proposals.extend({**row, "retrieval_channel": "document_content"} for row in missing_bodies)
     # The best body of a named policy precedes unrelated historical neighbours.
-    # Consider one anchor per source, with both sides when a list spans a cut.
+    # Consider one anchor per source, with both sides when a list or norm spans a cut.
     anchors, anchored = [], set()
     body_anchors = [row for row in baseline if row.get("retrieval_channel") == "document_content"]
     for row in [*bodies, *body_anchors, *baseline]:
@@ -1112,12 +1395,16 @@ def _retrieve(request, chunks, limit=24, *, index=None, semantic=None, snapshot=
     neighbours, structural = [], set()
     for anchor in anchors:
         forward = _source_continuation(anchor, passages)
-        bullet = re.compile(r"^\s*(?:[-•●◦▪]|\d+[.)]|[a-z][.)])\s+\S")
-        anchor_end = [line for line in anchor["quote"].splitlines() if line.strip()][-12:]
+        anchor_lines = [line for line in anchor["quote"].splitlines() if line.strip()]
+        anchor_end = anchor_lines[-12:]
+        anchor_start = anchor_lines[:10]
         for row in forward:
-            beginning = [line for line in row["quote"].splitlines() if line.strip()][:8]
-            if (any(bullet.match(line) for line in anchor_end)
-                    and any(bullet.match(line) for line in beginning)):
+            beginning = [line for line in row["quote"].splitlines() if line.strip()][:10]
+            if (
+                (any(_BULLET_LINE.match(line) for line in anchor_end)
+                 and any(_BULLET_LINE.match(line) for line in beginning[:8]))
+                or _is_normative_continuation(beginning)
+            ):
                 structural.add(row["chunk_id"])
         # following builds the same original-coordinate ordering used for both directions.
         passages.following(anchor, 1)
@@ -1129,6 +1416,16 @@ def _retrieve(request, chunks, limit=24, *, index=None, semantic=None, snapshot=
             following = _source_continuation(previous, passages)[0]
             if following["chunk_id"] == anchor["chunk_id"]:
                 backward = [{**previous, "adjacent_to": anchor["chunk_id"]}]
+                prev_end = [line for line in previous["quote"].splitlines() if line.strip()][-12:]
+                if _is_normative_continuation(anchor_start) or (
+                    bool(anchor_start)
+                    and _BULLET_LINE.match(anchor_start[0])
+                    and any(
+                        _BULLET_LINE.match(line) or _ARTICLE_HEADING_LINE.match(line)
+                        for line in prev_end
+                    )
+                ):
+                    structural.add(previous["chunk_id"])
         options = [row for row in [*forward, *backward] if row["chunk_id"] not in seen]
         # Scope is never used to rank the neighbour's body, only the atomic question.
         query = " ".join(str(request.get(k) or "") for k in ("title", "description"))
@@ -1188,6 +1485,17 @@ _EXPLICIT_DATE = re.compile(
     r"(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)\b"
     r"|\b\d{1,2}[/.-]\d{1,2}[/.-]\d{4}\b"
 )
+_EXPLICIT_DATE_CI = re.compile(
+    r"\b\d{1,2}(?:\s+(?:y\s+\d{1,2}\s+)?de\s+"
+    r"(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)"
+    r"|[/.-]\d{1,2}[/.-]\d{4})\b",
+    re.IGNORECASE,
+)
+_WORD_RE = re.compile(r"\w+")
+_PERIOD_RE = re.compile(r"(?<!\d)(?:19|20|21)\d{2}\s*[-/]\s*[1-4](?![\d/-])")
+_YEAR_RE = re.compile(r"(?<!\d)(?:19|20|21)\d{2}(?!\d)")
+_WHITESPACE_RE = re.compile(r"\s+")
+_NAMED_MAIL_RE = re.compile(r"\b(?:correo|gmail|fwd|remision|notificacion)\b")
 
 
 @lru_cache(maxsize=8192)
@@ -1196,13 +1504,40 @@ def _calendar_word_tokens(word):
     return tuple(tokenize(_search_words(word)))
 
 
+@lru_cache(maxsize=16384)
+def _title_token_counts(title: str) -> Counter[str]:
+    return Counter(tokenize(title))
+
+
+@lru_cache(maxsize=32768)
+def _search_tokens_short(text: str) -> tuple[str, ...]:
+    return tuple(tokenize(_search_words(text)))
+
+
+def _search_tokens(text: str) -> tuple[str, ...]:
+    return _search_tokens_short(text) if len(text) <= 256 else tuple(tokenize(_search_words(text)))
+
+
+_TRIMMED_TO_STOPWORD = frozenset(
+    word
+    for stop in _STOPWORDS
+    for word in (
+        ((stop + "es",) if stop.endswith("ion") else ())
+        + ((stop + "s",) if len(stop) >= 4 and stop.endswith(("a", "o")) else ())
+    )
+    if word not in _STOPWORDS and not _calendar_word_tokens(word)
+)
+
+
 def _calendar_features(quote):
+    if not _EXPLICIT_DATE_CI.search(quote):
+        return ()
     features = []
     for match in _EXPLICIT_DATE.finditer(quote.casefold()):
         offset = max(0, match.start() - 180)
         nearby = quote[offset:match.end() + 180]
         words = []
-        for word in re.finditer(r"\w+", nearby):
+        for word in _WORD_RE.finditer(nearby):
             tokens = _calendar_word_tokens(word[0])
             if tokens:
                 distance = max(0, match.start() - offset - word.end(),
@@ -1317,6 +1652,16 @@ def _is_standing_general_norm(row):
     return True
 
 
+@lru_cache(maxsize=256)
+def _query_period_scope(query: str):
+    requested = frozenset(
+        _WHITESPACE_RE.sub("", value).replace("/", "-") for value in _PERIOD_RE.findall(query)
+    )
+    requested_years = frozenset(_YEAR_RE.findall(query))
+    requested_period_years = tuple(sorted({int(value[:4]) for value in requested}))
+    return requested, requested_years, requested_period_years
+
+
 def _period_concordance(query, row):
     """Literal scope hint, never an inference about which date applies.
 
@@ -1325,16 +1670,14 @@ def _period_concordance(query, row):
     without a conflicting period are not demoted solely for their enactment year.
     Unknown scope remains eligible and the caller retains relevance tie-breaks.
     """
-    period = re.compile(r"(?<!\d)(?:19|20|21)\d{2}\s*[-/]\s*[1-4](?![\d/-])")
-    year = re.compile(r"(?<!\d)(?:19|20|21)\d{2}(?!\d)")
-
-    def periods(text):
-        return {re.sub(r"\s+", "", value).replace("/", "-") for value in period.findall(text)}
-
-    requested = periods(query)
+    requested, requested_years, requested_period_years = _query_period_scope(query)
+    if not requested and not requested_years:
+        return 0
     text = " ".join(str(row.get(key) or "") for key in (
         "title", "filename", "historical_group", "document_date_text", "quote"))
-    observed = periods(text)
+    observed = {
+        _WHITESPACE_RE.sub("", value).replace("/", "-") for value in _PERIOD_RE.findall(text)
+    }
     if requested:
         if requested.intersection(observed):
             return 2
@@ -1346,23 +1689,178 @@ def _period_concordance(query, row):
             return 0
         # A document dated strictly outside the requested period's era (e.g. an
         # act from decades earlier) should not tie with current-era sources.
-        requested_years = {int(value[:4]) for value in requested}
-        observed_years = {int(value) for value in year.findall(text)}
+        observed_years = {int(value) for value in _YEAR_RE.findall(text)}
         if observed_years and not any(
-            abs(obs - req) <= 1 for obs in observed_years for req in requested_years
+            abs(obs - req) <= 1 for obs in observed_years for req in requested_period_years
         ):
             return -1
         # A bare matching year cannot establish the requested qualified period.
         return 0
-    requested_years = set(year.findall(query))
-    observed_years = set(year.findall(text))
+    observed_years = set(_YEAR_RE.findall(text))
     if requested_years.intersection(observed_years):
         return 1
-    if requested_years and observed:
+    if observed:
         return -1
-    if requested_years and observed_years:
+    if observed_years:
         return 0 if _is_standing_general_norm(row) else -1
     return 0
+
+
+def _inverse_calendar_query_words(query_terms):
+    qterm_to_words = {}
+    word_to_qterm = {}
+    for term in query_terms:
+        forms = []
+        candidates = [term]
+        if term.endswith("ion"):
+            candidates.append(term + "es")
+        if len(term) >= 4 and term.endswith(("a", "o")):
+            candidates.append(term + "s")
+        for form in candidates:
+            if _calendar_word_tokens(form) == (term,):
+                forms.append(form)
+                word_to_qterm[form] = term
+        qterm_to_words[term] = tuple(forms)
+    return qterm_to_words, word_to_qterm
+
+
+def _body_row_stats(row, index, qterm_to_words, sorted_query_terms):
+    document = index._prepared_terms.get(terms_key(row))
+    if document is not None:
+        title_counts = _title_token_counts(str(row.get("title", "")))
+        doc_len = sum(document.values()) - sum(
+            min(document.get(word, 0), count) for word, count in title_counts.items()
+        )
+        for dropped in _TRIMMED_TO_STOPWORD:
+            if dropped in document:
+                diff = document[dropped] - title_counts.get(dropped, 0)
+                if diff > 0:
+                    doc_len -= diff
+        tfs = {}
+        for term in sorted_query_terms:
+            total = 0
+            for form in qterm_to_words[term]:
+                count = document.get(form, 0)
+                if count:
+                    diff = count - title_counts.get(form, 0)
+                    if diff > 0:
+                        total += diff
+            if total > 0:
+                tfs[term] = total
+        return doc_len, tfs
+    terms = index.body_context_terms(row)
+    return sum(terms.values()), {
+        term: terms[term] for term in sorted_query_terms if term in terms
+    }
+
+
+def _select_top_date_passages(
+    candidates, originals, proximity, period_query, query_text, index, prepared, prefer_period
+):
+    """Exact top-2 calendar selection avoiding full-vocabulary postings on large sets."""
+    sorted_query_terms = sorted(set(tokenize(query_text)))
+    if not candidates or not sorted_query_terms:
+        return []
+    qterm_to_words, word_to_qterm = _inverse_calendar_query_words(sorted_query_terms)
+
+    def has_query_match(row):
+        if index is None:
+            return any(term in sorted_query_terms for term in tokenize(row["quote"]))
+        document = index._prepared_terms.get(terms_key(row))
+        if document is not None:
+            title_counts = None
+            for form in word_to_qterm:
+                count = document.get(form, 0)
+                if count:
+                    if title_counts is None:
+                        title_counts = _title_token_counts(str(row.get("title", "")))
+                    if count > title_counts.get(form, 0):
+                        return True
+            return False
+        terms = index.body_context_terms(row)
+        return any(term in terms for term in sorted_query_terms)
+
+    if prefer_period:
+        req_periods, req_years, _ = _query_period_scope(period_query)
+        max_conc = 2 if req_periods else (1 if req_years else 0)
+    else:
+        max_conc = 1
+
+    ordered = sorted(candidates, key=lambda r: proximity[r["chunk_id"]], reverse=True)
+    groups: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+    max_conc_proxs: list[tuple[int, int]] = []
+    cutoff_prox: tuple[int, int] | None = None
+    for row in ordered:
+        cid = row["chunk_id"]
+        prox = proximity[cid]
+        if cutoff_prox is not None and prox < cutoff_prox:
+            break
+        conc_raw = _period_concordance(period_query, originals[cid])
+        conc_key = conc_raw if prefer_period else int(conc_raw >= 0)
+        if not has_query_match(row):
+            continue
+        key = (conc_key, prox)
+        groups.setdefault(key, []).append(row)
+        if conc_key == max_conc:
+            max_conc_proxs.append(prox)
+            if len(max_conc_proxs) >= 2:
+                # ordered iterates prox descending, so index 1 is always the 2nd highest.
+                cutoff_prox = max_conc_proxs[1]
+    if not groups:
+        return []
+    ordered_keys = sorted(groups, reverse=True)
+    first_group = groups[ordered_keys[0]]
+    second_group = groups[ordered_keys[1]] if len(ordered_keys) > 1 else []
+    if len(first_group) == 1 and len(second_group) <= 1:
+        winners = first_group + second_group
+        return [originals[row["chunk_id"]] for row in winners]
+    # Tie within top-2 (concordance, proximity): break ties with exact BM25 over all candidates.
+    if index is None:
+        ranked = _rank_context(candidates, query_text, index, prepared, body=True)
+        ranked.sort(key=lambda r: (
+            _period_concordance(period_query, originals[r["chunk_id"]])
+            if prefer_period
+            else int(_period_concordance(period_query, originals[r["chunk_id"]]) >= 0),
+            proximity[r["chunk_id"]],
+        ), reverse=True)
+        return [originals[r["chunk_id"]] for r in ranked[:2]]
+
+    tied_rows = first_group if len(first_group) >= 2 else second_group
+    tied_ids = {row["chunk_id"] for row in tied_rows}
+    df = Counter()
+    total_length = 0
+    tied_stats = {}
+    for row in candidates:
+        doc_len, tfs = _body_row_stats(row, index, qterm_to_words, sorted_query_terms)
+        total_length += doc_len
+        for term in tfs:
+            df[term] += 1
+        cid = row["chunk_id"]
+        if cid in tied_ids:
+            tied_stats[cid] = (doc_len, tfs)
+    n_docs = len(candidates)
+    average_length = total_length / max(1, n_docs) or 1
+    idfs = {
+        term: math.log1p((n_docs - df[term] + 0.5) / (df[term] + 0.5))
+        for term in sorted_query_terms
+        if df[term] > 0
+    }
+
+    def bm25_key(row):
+        cid = row["chunk_id"]
+        doc_len, tfs = tied_stats[cid]
+        score = 0.0
+        for term in sorted_query_terms:
+            count = tfs.get(term, 0)
+            if count:
+                score += idfs[term] * count * 2.5 / (
+                    count + 1.5 * (0.25 + 0.75 * doc_len / average_length)
+                )
+        return (-round(score, 8), str(cid))
+
+    ranked_tied = sorted(tied_rows, key=bm25_key)
+    winners = ranked_tied[:2] if len(first_group) >= 2 else [first_group[0], ranked_tied[0]]
+    return [originals[row["chunk_id"]] for row in winners]
 
 
 def _date_passages(request, eligible, *, index=None, postings=None, prefer_period=False):
@@ -1393,8 +1891,11 @@ def _date_passages(request, eligible, *, index=None, postings=None, prefer_perio
         features = (index.calendar_features(row["quote"]) if index is not None
                     else _calendar_features(row["quote"]))
         for words_near_date in features:
-            hits = [(tokens[0], distance) for tokens, distance in words_near_date
-                    if event.intersection(tokens)]
+            hits = [
+                (tokens[0], distance)
+                for tokens, distance in words_near_date
+                if (tokens[0] in event if len(tokens) == 1 else any(t in event for t in tokens))
+            ]
             if hits:
                 relations.append((len({word for word, distance in hits}),
                                   -min(distance for word, distance in hits)))
@@ -1403,19 +1904,16 @@ def _date_passages(request, eligible, *, index=None, postings=None, prefer_perio
         proximity[row["chunk_id"]] = max(relations)
         originals[row["chunk_id"]] = row
         candidates.append(_normalized_passage(row, row["quote"], index, prepared, body=True))
-    ranked = _rank_context(candidates, _search_words(query, expand=True),
-                           index, prepared, body=True)
-    # Relate the date to the requested event, not to repeated words elsewhere
-    # on the page (e.g. historical regulations or registration deadlines).
-    # In baseline mode, still demote provably wrong-period/wrong-era rows (< 0)
-    # without overriding event proximity between compatible passages.
-    ranked.sort(key=lambda r: (
-        _period_concordance(period_query, originals[r["chunk_id"]])
-        if prefer_period
-        else int(_period_concordance(period_query, originals[r["chunk_id"]]) >= 0),
-        proximity[r["chunk_id"]],
-    ), reverse=True)
-    return [originals[r["chunk_id"]] for r in ranked[:2]]
+    return _select_top_date_passages(
+        candidates,
+        originals,
+        proximity,
+        period_query,
+        _search_words(query, expand=True),
+        index,
+        prepared,
+        prefer_period,
+    )
 
 
 def _named_scope_sources(request, rows):
@@ -1437,17 +1935,20 @@ def _named_scope_sources(request, rows):
 
     def matches(text):
         located = {row["source_id"] for row in named_document_candidates(text, candidates)}
-        words = " " + _search_words(text) + " "
+        search_text = _search_words(text)
+        present_kinds = kinds.intersection(search_text.split())
+        if not present_kinds:
+            return located
+        words = " " + search_text + " "
         scores, best = {}, Counter()
         for row in candidates:
             names = [str(row.get(key) or "") for key in ("title", "filename")]
-            if re.search(r"\b(?:correo|gmail|fwd|remision|notificacion)\b",
-                         _plain_lexical_text(" ".join(names))):
+            if _NAMED_MAIL_RE.search(_plain_lexical_text(" ".join(names))):
                 continue
             for name in names:
-                tokens = tokenize(_search_words(name))
+                tokens = _search_tokens(name)
                 for start, kind in enumerate(tokens):
-                    if kind not in kinds:
+                    if kind not in present_kinds:
                         continue
                     identity = tokens[start:start + 8]
                     minimum = 1 if kind in named_policies else 2
@@ -1478,12 +1979,14 @@ def _named_scope_sources(request, rows):
     requested_kinds = named_policies.intersection(shared_words | atomic_words)
     if {"norma", "normativa", "regla"}.intersection(shared_words | atomic_words):
         requested_kinds.update(named_policies)
+    if not requested_kinds:
+        return set()
     generic = {"general", "institucional", "normativa", "universitario", "academico",
                "superior", "vigente", "documento", "procedimiento", "pdf"}
     scored, strongest = {}, {}
     for row in candidates:
         for key in ("title", "filename"):
-            tokens = tokenize(_search_words(str(row.get(key) or "")))
+            tokens = _search_tokens(str(row.get(key) or ""))
             for position, kind in enumerate(tokens):
                 if kind not in requested_kinds:
                     continue

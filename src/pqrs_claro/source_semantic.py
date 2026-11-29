@@ -226,6 +226,8 @@ class SemanticIndex:
         self._vectors: dict[str, Any] = {}
         self._queries: OrderedDict[str, Any] = OrderedDict()
         self._matrices: OrderedDict[tuple[str, ...], Any] = OrderedDict()
+        self._scope_keys: tuple[tuple[Any, ...], tuple[Any, ...], tuple[str, ...]] | None = None
+        self._last_matrix: tuple[tuple[str, ...], Any] | None = None
         self._matrix_budget = max(0, matrix_cache_bytes)
         self._failed = False
         self._lock = threading.RLock()
@@ -408,6 +410,62 @@ class SemanticIndex:
     ) -> list[dict[str, Any]]:
         return self._rank(query, eligible, limit, cache_matrix=True)
 
+    def rank_many(
+        self, queries: list[str], eligible: list[dict[str, Any]], limit: int = 60
+    ) -> list[list[dict[str, Any]]]:
+        """Rank multiple queries against one authorized scope, reusing matrix and batch embed."""
+        with self._lock:
+            if not queries:
+                return []
+            if self._failed or self._cancelled() or not eligible or limit <= 0:
+                return [[] for _ in queries]
+            non_empty = [q for q in queries if isinstance(q, str) and q.strip()]
+            if not non_empty:
+                return [[] for _ in queries]
+            try:
+                resolved = self._resolve_matrix(eligible, cache_matrix=True)
+                if resolved is None:
+                    return [[] for _ in queries]
+                prepared_eligible, matrix = resolved
+                missing = list(dict.fromkeys(q for q in non_empty if q not in self._queries))
+                query_vectors = {q: self._queries[q] for q in non_empty if q in self._queries}
+                if missing:
+                    vectors = list(
+                        self._embedding_model().embed(
+                            [f"query: {q}" for q in missing],
+                            batch_size=min(max(1, len(missing)), max(1, self.batch_size)),
+                        )
+                    )
+                    if len(vectors) != len(missing):
+                        raise ValueError("El modelo no devolvió todos los vectores de consulta")
+                    for q, vector in zip(missing, vectors, strict=True):
+                        normalized = self._normalize(vector)
+                        query_vectors[q] = normalized
+                        self._queries[q] = normalized
+                        self.diagnostics["queries"] += 1
+                        if len(self._queries) > 128:
+                            self._queries.popitem(last=False)
+                results: list[list[dict[str, Any]]] = []
+                for query in queries:
+                    if not isinstance(query, str) or not query.strip():
+                        results.append([])
+                        continue
+                    if query in self._queries:
+                        self._queries.move_to_end(query)
+                    scores = matrix @ query_vectors[query]
+                    positions = _top_positions(scores, prepared_eligible, limit)
+                    results.append([
+                        {
+                            **prepared_eligible[index],
+                            "semantic_score": round(float(scores[index]), 8),
+                        }
+                        for index in positions
+                    ])
+                return results
+            except Exception as error:
+                self._fail(error)
+                return [[] for _ in queries]
+
     def rank_passages(
         self, query: str, eligible: list[dict[str, Any]], limit: int = 60
     ) -> list[dict[str, Any]]:
@@ -418,6 +476,82 @@ class SemanticIndex:
         """
         return self._rank(query, eligible, limit, cache_matrix=False)
 
+    def _resolve_matrix(
+        self, eligible: list[dict[str, Any]], *, cache_matrix: bool
+    ) -> tuple[list[dict[str, Any]], Any] | None:
+        import numpy as np
+
+        keys: tuple[str, ...] | None = None
+        if cache_matrix and self._scope_keys is not None:
+            cached_titles, cached_quotes, cached_keys = self._scope_keys
+            if len(eligible) == len(cached_keys) and all(
+                chunk.get("title", "") == title and chunk.get("quote", "") == quote
+                for chunk, title, quote in zip(eligible, cached_titles, cached_quotes)
+            ):
+                keys = cached_keys
+        if keys is None:
+            keys = tuple(_text_key(_document_text(chunk)) for chunk in eligible)
+            if cache_matrix and self._matrix_budget > 0:
+                self._scope_keys = (
+                    tuple(chunk.get("title", "") for chunk in eligible),
+                    tuple(chunk.get("quote", "") for chunk in eligible),
+                    keys,
+                )
+        if (cache_matrix and not self._preparation_deferred
+                and any(key not in self._vectors for key in keys)):
+            self.prepare(eligible)
+        if self._failed or self._cancelled():
+            return None
+        # A bounded prepare must not be undone by rank implicitly encoding
+        # the rest of the library. Only cached vectors in this call's scope
+        # can contribute; metadata and citations still come from eligible.
+        if all(key in self._vectors for key in keys):
+            prepared_eligible, prepared_keys = eligible, keys
+        else:
+            prepared = [(chunk, key) for chunk, key in zip(eligible, keys)
+                        if key in self._vectors]
+            if not prepared:
+                return None
+            prepared_eligible = [chunk for chunk, _ in prepared]
+            prepared_keys = tuple(key for _, key in prepared)
+        if (cache_matrix and self._last_matrix is not None
+                and prepared_keys is self._last_matrix[0]):
+            matrix = self._last_matrix[1]
+            if len(self._matrices) > 1:
+                self._matrices.move_to_end(prepared_keys)
+            self.diagnostics["matrix_hits"] += 1
+            return prepared_eligible, matrix
+        matrix = self._matrices.get(prepared_keys) if cache_matrix else None
+        if matrix is None:
+            # Budget the full matrix before allocating it. Evict first,
+            # including when this scope is too large to retain, so an old
+            # scope does not coexist unnecessarily with the new matrix.
+            size = (len(prepared_keys) * self._vectors[prepared_keys[0]].nbytes
+                    + sum(len(key) + 64 for key in prepared_keys) + 128)
+            while cache_matrix and self._matrices and (
+                self.diagnostics["matrix_cache_bytes"] + size > self._matrix_budget
+                or len(self._matrices) >= 4
+            ):
+                old_keys, old_matrix = self._matrices.popitem(last=False)
+                if self._last_matrix is not None and self._last_matrix[0] is old_keys:
+                    self._last_matrix = None
+                self.diagnostics["matrix_cache_bytes"] -= (
+                    old_matrix.nbytes + sum(len(key) + 64 for key in old_keys) + 128
+                )
+                del old_matrix, old_keys
+            matrix = np.stack([self._vectors[key] for key in prepared_keys])
+            counter = "matrix_builds" if cache_matrix else "passage_matrix_builds"
+            self.diagnostics[counter] = self.diagnostics.get(counter, 0) + 1
+            if cache_matrix and size <= self._matrix_budget:
+                self._matrices[prepared_keys] = matrix
+                self._last_matrix = (prepared_keys, matrix)
+                self.diagnostics["matrix_cache_bytes"] += size
+        else:
+            self._matrices.move_to_end(prepared_keys)
+            self._last_matrix = (prepared_keys, matrix)
+            self.diagnostics["matrix_hits"] += 1
+        return prepared_eligible, matrix
+
     def _rank(
         self, query: str, eligible: list[dict[str, Any]], limit: int, *, cache_matrix: bool
     ) -> list[dict[str, Any]]:
@@ -425,48 +559,10 @@ class SemanticIndex:
             if self._failed or self._cancelled() or not query.strip() or not eligible or limit <= 0:
                 return []
             try:
-                import numpy as np
-
-                keys = tuple(_text_key(_document_text(chunk)) for chunk in eligible)
-                if (cache_matrix and not self._preparation_deferred
-                        and any(key not in self._vectors for key in keys)):
-                    self.prepare(eligible)
-                if self._failed or self._cancelled():
+                resolved = self._resolve_matrix(eligible, cache_matrix=cache_matrix)
+                if resolved is None:
                     return []
-                # A bounded prepare must not be undone by rank implicitly encoding
-                # the rest of the library. Only cached vectors in this call's scope
-                # can contribute; metadata and citations still come from eligible.
-                prepared = [(chunk, key) for chunk, key in zip(eligible, keys)
-                            if key in self._vectors]
-                if not prepared:
-                    return []
-                eligible = [chunk for chunk, _ in prepared]
-                keys = tuple(key for _, key in prepared)
-                matrix = self._matrices.get(keys) if cache_matrix else None
-                if matrix is None:
-                    # Budget the full matrix before allocating it. Evict first,
-                    # including when this scope is too large to retain, so an old
-                    # scope does not coexist unnecessarily with the new matrix.
-                    size = (len(keys) * self._vectors[keys[0]].nbytes
-                            + sum(len(key) + 64 for key in keys) + 128)
-                    while cache_matrix and self._matrices and (
-                        self.diagnostics["matrix_cache_bytes"] + size > self._matrix_budget
-                        or len(self._matrices) >= 4
-                    ):
-                        old_keys, old_matrix = self._matrices.popitem(last=False)
-                        self.diagnostics["matrix_cache_bytes"] -= (
-                            old_matrix.nbytes + sum(len(key) + 64 for key in old_keys) + 128
-                        )
-                        del old_matrix, old_keys
-                    matrix = np.stack([self._vectors[key] for key in keys])
-                    counter = "matrix_builds" if cache_matrix else "passage_matrix_builds"
-                    self.diagnostics[counter] = self.diagnostics.get(counter, 0) + 1
-                    if cache_matrix and size <= self._matrix_budget:
-                        self._matrices[keys] = matrix
-                        self.diagnostics["matrix_cache_bytes"] += size
-                else:
-                    self._matrices.move_to_end(keys)
-                    self.diagnostics["matrix_hits"] += 1
+                eligible, matrix = resolved
                 if query not in self._queries:
                     vectors = list(self._embedding_model().embed([f"query: {query}"], batch_size=1))
                     if len(vectors) != 1:

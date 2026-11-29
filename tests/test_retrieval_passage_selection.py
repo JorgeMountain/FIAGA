@@ -521,3 +521,249 @@ def test_near_identical_passages_with_substantive_difference_are_never_collapsed
     ocr = passage("ocr", 1, calendario, title="Anexo OCR", method="ocr", needs_review=True)
     collapsed = _collapse_exact_duplicate_copies([native, ocr])
     assert [row["source_id"] for row in collapsed] == ["native", "ocr"]
+
+
+def test_adaptive_requirement_rescue_recovers_missed_subrequirement_without_displacing_named_norm():
+    named_rule = passage(
+        "reglamento-practicas", 1,
+        "Reglamento de prácticas: la matrícula académica obligatoria y los créditos "
+        "aprobados del semestre vigente son requisito para iniciar prácticas profesionales.",
+        title="Reglamento de prácticas",
+    )
+    # Distinct historical responses match all R1 terms heavily so R2 falls outside limit=8.
+    fillers = [
+        passage(
+            f"oficio-{i}", 1,
+            f"Concepto matrícula académica obligatoria créditos aprobados semestre vigente "
+            f"prácticas profesionales exige iniciar "
+            f"alfa{chr(97 + i)} beta{chr(97 + i)} gamma{chr(97 + i)} delta{chr(97 + i)} "
+            f"epsilon{chr(97 + i)} zeta{chr(97 + i)} eta{chr(97 + i)} theta{chr(97 + i)}.",
+            title=f"Oficio {i}",
+            category="historical_response",
+            collection_id="archivo",
+        )
+        for i in range(12)
+    ]
+    # Background docs each mention one term so global IDF stays realistic without answering R2.
+    background = [
+        passage(
+            f"bg-{i}", 1,
+            f"Informe anual de archivo general sobre póliza vehicular institucional "
+            f"y renovación de contratos administrativos en sede{chr(97 + i)}.",
+            title=f"Boletín {i}",
+        )
+        for i in range(10)
+    ]
+    missed_r2 = passage(
+        "guia-induccion", 2,
+        "Lineamientos operativos de bienestar y trámites administrativos generales "
+        "del campus universitario para los programas de pregrado y posgrado. "
+        "Se recuerda que la póliza estudiantil de prácticas vence cada doce meses "
+        "cuando no se radica el acta de inicio ante coordinación administrativa.",
+        title="Guía operativa",
+    )
+    req = {
+        "title": "Matrícula obligatoria en prácticas",
+        "description": (
+            "Según el Reglamento de prácticas, ¿qué exige la matrícula académica obligatoria "
+            "de créditos aprobados en el semestre vigente para iniciar prácticas profesionales "
+            "y cuándo vence la póliza estudiantil?"
+        ),
+        "allowed_collection_ids": ["public", "archivo"],
+        "request_requirements": [
+            {
+                "id": "R1",
+                "text": (
+                    "¿qué exige la matrícula académica obligatoria de créditos aprobados "
+                    "en el semestre vigente para iniciar prácticas profesionales"
+                ),
+            },
+            {"id": "R2", "text": "cuándo vence la póliza estudiantil?"},
+        ],
+    }
+    rows = [named_rule, *fillers, *background, missed_r2]
+    without_rescue = _retrieve(req, rows, limit=8)
+    assert missed_r2["chunk_id"] not in {row["chunk_id"] for row in without_rescue}
+
+    selected = retrieve(req, rows, limit=8)
+    ids = {row["chunk_id"] for row in selected}
+    assert len(selected) <= 8
+    assert named_rule["chunk_id"] in ids
+    assert missed_r2["chunk_id"] in ids
+    rescued = next(row for row in selected if row["chunk_id"] == missed_r2["chunk_id"])
+    assert rescued["retrieval_channel"] == "requirement_rescue"
+    assert rescued["rescued_requirement_id"] == "R2"
+
+
+def test_adaptive_requirement_rescue_skips_when_all_subrequirements_already_covered():
+    class TrackingSemantic:
+        def __init__(self):
+            self.rank_many_calls = 0
+
+        def rank(self, query, eligible, limit=60):
+            return []
+
+        def rank_many(self, queries, eligible, limit=60):
+            self.rank_many_calls += 1
+            return [[] for _ in queries]
+
+    covered_chunk = passage(
+        "regla", 1,
+        "La matrícula académica exige crédito completo y la inducción pierde vigencia al año.",
+        title="Reglamento",
+    )
+    req = {
+        "title": "Matrícula e inducción",
+        "description": "¿Qué exige la matrícula académica y cuándo pierde vigencia la inducción?",
+        "allowed_collection_ids": ["public"],
+        "request_requirements": [
+            {"id": "R1", "text": "¿Qué exige la matrícula académica"},
+            {"id": "R2", "text": "cuándo pierde vigencia la inducción?"},
+        ],
+    }
+    semantic = TrackingSemantic()
+    selected = retrieve(req, [covered_chunk], limit=10, semantic=semantic)
+    assert [row["chunk_id"] for row in selected] == [covered_chunk["chunk_id"]]
+    assert semantic.rank_many_calls == 0
+
+
+def test_adaptive_requirement_rescue_skips_semantic_when_no_replaceable_slot_exists():
+    from pqrs_claro.source_retrieval import _rescue_uncovered_requirements
+
+    class TrackingSemantic:
+        def __init__(self):
+            self.rank_many_calls = 0
+
+        def rank_many(self, queries, eligible, limit=60):
+            self.rank_many_calls += 1
+            return [[] for _ in queries]
+
+    protected = [
+        passage(f"doc-{i}", 1, f"Reglamento matrícula obligatoria {i}.",
+                retrieval_channel="document_content")
+        for i in range(4)
+    ]
+    missed = passage("other", 1, "La póliza estudiantil vence cada doce meses.")
+    req = {
+        "title": "Matrícula y póliza",
+        "description": "¿Qué exige la matrícula y cuándo vence la póliza?",
+        "request_requirements": [
+            {"id": "R1", "text": "¿Qué exige la matrícula obligatoria"},
+            {"id": "R2", "text": "cuándo vence la póliza estudiantil?"},
+        ],
+    }
+    passages = _PassageGroups([*protected, missed])
+    semantic = TrackingSemantic()
+    result = _rescue_uncovered_requirements(
+        req,
+        protected,
+        limit=4,
+        passages=passages,
+        index=RetrievalIndex([*protected, missed]),
+        statistics=None,
+        semantic=semantic,
+        named_ids=set(),
+        located=set(),
+    )
+    assert result == protected
+    assert semantic.rank_many_calls == 0
+
+
+def test_normative_paragrafo_continuation_beats_unrelated_neighbor():
+    # Build enough other anchors to fill the 4-slot continuation budget if unordered,
+    # then verify the Parágrafo exception right after the article is prioritized.
+    article = passage(
+        "norma-excepcion", 1,
+        "Artículo 15. El estudiante dispondrá de cinco días para solicitar revisión de notas.",
+        chunk_id="norma-excepcion:1:1", title="Estatuto académico", line_start=1, line_end=10,
+    )
+    paragrafo = passage(
+        "norma-excepcion", 1,
+        "Parágrafo 1. Salvo en pruebas prácticas, el término será de dos días.",
+        chunk_id="norma-excepcion:1:2", title="Estatuto académico", line_start=11, line_end=16,
+    )
+    decoys = []
+    for i in range(6):
+        decoys.append(passage(
+            f"decoy-{i}", 1,
+            f"Nota general {i} sobre revisión de notas académicas del curso {i}.",
+            chunk_id=f"decoy-{i}:1:1", title=f"Circular {i}", line_start=1, line_end=10,
+        ))
+        decoys.append(passage(
+            f"decoy-{i}", 1,
+            f"Información administrativa complementaria del archivo {i}.",
+            chunk_id=f"decoy-{i}:1:2", title=f"Circular {i}", line_start=11, line_end=16,
+        ))
+    req = {
+        "title": "Revisión de notas",
+        "description": "¿Cuál es el término para solicitar revisión de notas?",
+        "allowed_collection_ids": ["public"],
+    }
+    selected = retrieve(req, [article, paragrafo, *decoys], limit=12)
+    selected_ids = {row["chunk_id"] for row in selected}
+    assert article["chunk_id"] in selected_ids
+    assert paragrafo["chunk_id"] in selected_ids
+
+
+def test_backward_parent_article_rescued_when_hit_starts_at_paragrafo():
+    parent_article = passage(
+        "norma-retro", 2,
+        "Artículo 20. Todo trámite ordinario de homologación se radicará por el portal.",
+        chunk_id="norma-retro:2:1", title="Estatuto académico", line_start=1, line_end=8,
+    )
+    paragrafo_hit = passage(
+        "norma-retro", 2,
+        "Parágrafo único. Salvo fuerza mayor comprobada, la homologación especial aplica.",
+        chunk_id="norma-retro:2:2", title="Estatuto académico", line_start=9, line_end=14,
+    )
+    req = {
+        "title": "Fuerza mayor en homologación especial",
+        "description": "¿Cómo aplica la fuerza mayor comprobada en homologación especial?",
+        "allowed_collection_ids": ["public"],
+    }
+    selected = retrieve(req, [parent_article, paragrafo_hit], limit=4)
+    selected_ids = {row["chunk_id"] for row in selected}
+    assert paragrafo_hit["chunk_id"] in selected_ids
+    assert parent_article["chunk_id"] in selected_ids
+
+
+@pytest.mark.parametrize("prefer_period", [False, True])
+def test_fast_date_passages_matches_reference_bm25_including_ties_and_prepared_terms(prefer_period):
+    from collections import Counter
+
+    from pqrs_claro.source_retrieval import RetrievalIndex, _date_passages, terms_key, tokenize
+
+    rows = [
+        passage(
+            "cal-a", 1,
+            "Convocatoria 2027-1: inscripción de examen el 14 de mayo. Informaciones adicionales.",
+            title="Calendario examen inscripción 2027-1",
+        ),
+        passage(
+            "cal-b", 1,
+            "Convocatoria 2027-1: inscripción de examen el 18 de mayo. Requisitos de inscripción.",
+            title="Calendario examen 2027-1",
+        ),
+        passage(
+            "cal-c", 1,
+            "Convocatoria 2027-1: inscripción de examen el 20 de mayo. Examen examen examen.",
+            title="Calendario 2027-1",
+        ),
+        passage(
+            "cal-old", 1,
+            "Convocatoria 2023-2: inscripción de examen el 10 de noviembre.",
+            title="Calendario 2023-2",
+        ),
+    ]
+    prepared = {
+        terms_key(row): Counter(tokenize(f"{row['title']} {row['quote']}"))
+        for row in rows[:-1]
+    }
+    request = {
+        "title": "Fecha de inscripción de examen 2027-1",
+        "description": "¿Cuándo es la fecha de inscripción de examen para 2027-1?",
+    }
+    index = RetrievalIndex(rows, prepared_terms=prepared)
+    reference = _date_passages(request, rows, index=None, prefer_period=prefer_period)
+    fast = _date_passages(request, rows, index=index, prefer_period=prefer_period)
+    assert [row["chunk_id"] for row in fast] == [row["chunk_id"] for row in reference]
