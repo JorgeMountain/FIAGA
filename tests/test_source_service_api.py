@@ -974,3 +974,85 @@ def test_sector_label_swap_invalidates_saved_search_while_identical_save_reuses_
         assert second["results"][0]["supports"][0]["source_id"] == src_b["id"]
         assert second["results"][0]["supports"][0]["page"] == 2
         assert assessor.calls == 2
+
+
+def test_catalog_period_filter_matches_legacy_and_canonical_spellings_empty_and_free_text(
+    source_app,
+):
+    app, client, _, _ = source_app
+    legacy = upload_source(
+        client, title="Guía antigua 2027/2", content="Contenido guía antigua 2027/2."
+    )
+    assert legacy.status_code == 201
+    legacy_id = legacy.json()["id"]
+    modern = upload_source(
+        client, title="Guía nueva 2027-2", content="Contenido guía nueva 2027-2."
+    )
+    assert modern.status_code == 201
+    modern_id = modern.json()["id"]
+    free_text = upload_source(
+        client, title="Reglamento permanente", content="Contenido de vigencia permanente."
+    )
+    assert free_text.status_code == 201
+    free_text_id = free_text.json()["id"]
+    unregistered = upload_source(
+        client, title="Acta sin período", content="Contenido sin período asignado."
+    )
+    assert unregistered.status_code == 201
+    unregistered_id = unregistered.json()["id"]
+
+    # Simulate a pre-existing legacy DB row stored verbatim as '2027/2'.
+    with app.state.library.connect() as conn:
+        conn.execute(
+            "INSERT INTO source_sector_labels(source_id,topics,issuer,period,revision,basis) "
+            "VALUES (?,?,?,?,?,?)",
+            (legacy_id, '["Admisiones"]', "Admisiones", "2027/2", 1, "Registro previo."),
+        )
+
+    assert client.put(
+        f"/api/sources/{modern_id}/sector",
+        json={
+            "topics": ["Admisiones"],
+            "issuer": "Admisiones",
+            "period": "2027-2",
+            "expected_revision": 0,
+        },
+    ).status_code == 200
+    assert client.put(
+        f"/api/sources/{free_text_id}/sector",
+        json={
+            "topics": ["Normativa"],
+            "issuer": "Consejo Superior",
+            "period": "Vigencia permanente",
+            "expected_revision": 0,
+        },
+    ).status_code == 200
+
+    # Filtering by any equivalent spelling must return BOTH the legacy '2027/2' and '2027-2' rows.
+    for query_period in ("2027/2", "2027\u20132", "2027 - 2", "2027-2"):
+        res = client.get("/api/sources", params={"period": query_period})
+        assert res.status_code == 200
+        rows = res.json()["sources"]
+        assert {row["id"] for row in rows} == {legacy_id, modern_id}
+        assert all(row["sector"]["period"] == "2027-2" for row in rows)
+
+    # Catalog listing with labels exposes one canonical period ('2027-2') for both sources.
+    all_rows = client.get("/api/sources", params={"with_labels": True}).json()["sources"]
+    by_id = {row["id"]: row for row in all_rows}
+    assert by_id[legacy_id]["sector"]["period"] == "2027-2"
+    assert by_id[modern_id]["sector"]["period"] == "2027-2"
+    assert by_id[free_text_id]["sector"]["period"] == "Vigencia permanente"
+    assert by_id[unregistered_id]["sector"]["period"] is None
+    assert client.get(
+        f"/api/sources/{legacy_id}", params={"with_labels": True}
+    ).json()["sector"]["period"] == "2027-2"
+
+    # Empty period ('Sin registrar') returns only the unregistered source.
+    empty_rows = client.get("/api/sources", params={"period": ""}).json()["sources"]
+    assert [row["id"] for row in empty_rows] == [unregistered_id]
+
+    # Free-text period filter continues to match verbatim.
+    free_rows = client.get(
+        "/api/sources", params={"period": "Vigencia permanente"}
+    ).json()["sources"]
+    assert [row["id"] for row in free_rows] == [free_text_id]
