@@ -187,9 +187,13 @@ _GENERIC_FRAME = re.compile(
     r"^(?:según\s+" + _DOCUMENT_SUBJECT + r",\s*|" + _DOCUMENT_SUBJECT
     + r"\s+(?:" + _ATTRIBUTION_VERBS + r")\s+(?:que\s+)?)"
 )
-_REPORTED_IN_PAST = re.compile(
-    r"^(" + _DOCUMENT_SUBJECT + r")\s+(?:consignó|indicó|señaló|estableció|fijó|dispuso|"
-    r"previó|contempló|definió|determinó|precisó|especificó|mencionó)(?=\s)"
+_PAST_ATTRIBUTION_VERBS = (
+    r"consignó|indicó|señaló|estableció|fijó|dispuso|previó|contempló|definió|"
+    r"determinó|precisó|especificó|mencionó"
+)
+_REPORTED_IN_PAST = re.compile(rf"^({_DOCUMENT_SUBJECT})\s+(?:{_PAST_ATTRIBUTION_VERBS})(?=\s)")
+_CITED_REPORT = re.compile(
+    rf"^(?:el|la)\s+([^,;.?!]+?)\s+(?:{_ATTRIBUTION_VERBS}|{_PAST_ATTRIBUTION_VERBS})\s+"
 )
 _PERIOD_CLAUSE = re.compile(
     r"\b(?:en|para|de|del)\s+"
@@ -276,10 +280,12 @@ _SPANISH_MONTHS = frozenset({
     "enero", "febrero", "marzo", "abril", "mayo", "junio",
     "julio", "agosto", "septiembre", "setiembre", "octubre", "noviembre", "diciembre",
 })
-_DATE_THEN_EVENT = re.compile(
-    r"(\d{1,2}(?: (?:y|al) \d{1,2})? de (?:" + "|".join(sorted(_SPANISH_MONTHS)) +
-    r") de \d{4}) para ([^\d]+)"
-)
+_MONTH_NAME = "|".join(sorted(_SPANISH_MONTHS))
+_CALENDAR_DATE = rf"\d{{1,2}}(?: (?:y|al) \d{{1,2}})? de (?:{_MONTH_NAME}) de \d{{4}}"
+_DATE_LIST = rf"{_CALENDAR_DATE}(?: y {_CALENDAR_DATE})*"
+_DATE_THEN_EVENT = re.compile(rf"({_DATE_LIST}) para ([^\d]+)")
+_EVENT_THEN_DATE = re.compile(rf"(?:el |la |los |las )?([^\d]+?) ({_DATE_LIST})")
+_DATED_DAYS = re.compile(rf"(\d{{1,2}})(?: (y|al) (\d{{1,2}}))? de ({_MONTH_NAME}) de (\d{{4}})")
 _WRITTEN_NUMBERS = {
     "cero": "0", "dos": "2", "tres": "3", "cuatro": "4", "cinco": "5",
     "seis": "6", "siete": "7", "ocho": "8", "nueve": "9", "diez": "10",
@@ -650,7 +656,7 @@ def _claim_words(claim, source_titles, *, narrowed_periods=()):
     text = re.sub(
         r"\b(?:se (?:efectuar|realizar|celebrar|presentar)(?:á|ía)"
         r"|se llevar(?:á|ía) a cabo|tendr(?:á|ía) lugar"
-        r"|est(?:á|aba) programad[oa] para|para)" + day,
+        r"|est(?:á|aba) (?:programad[oa]|previst[oa]) para|para)" + day,
         "",
         text,
     )
@@ -676,19 +682,81 @@ def _claim_values(finding):
     return values
 
 
+def _cited_title_alias(name, titles):
+    """An abbreviated attribution must name the cited title, in its original word order."""
+    def identifying_words(text):
+        return [
+            word for word in _document_name_tokens(text).split()
+            if word not in {"el", "la", "los", "las", "de", "del", "para"}
+        ]
+
+    words = identifying_words(name)
+    if len(words) < 2:
+        return False
+    for title in titles:
+        original = identifying_words(title)
+        if original and original[0] == words[0] and original[-1] == words[-1]:
+            remaining = iter(original)
+            if all(word in remaining for word in words):
+                return True
+    return False
+
+
 def _reported_fact_words(claim, titles, *, narrowed_periods=()):
-    # Only a recognized document can introduce this reporting verb. Keep the event verb.
     normalized, substitutions = _REPORTED_IN_PAST.subn(
         r"\1 indica", _normalize_claim_text(claim), count=1
     )
+    report = _CITED_REPORT.match(normalized)
+    if report and (report[1] in titles or _cited_title_alias(report[1], titles)):
+        titles = titles | {report[1]}
+        normalized = f"el {report[1]} indica {normalized[report.end():]}"
+        substitutions = 1
     tokens, periods = _claim_words(normalized, titles, narrowed_periods=narrowed_periods)
     words = " ".join(tokens)
-    # A single date may precede its event ("15 de mayo de 2025 para la visita").
-    # Keep word order within the date and the event, including all modifiers.
+    # Dates may precede their event ("15 de mayo de 2025 para la visita").
     date_first = _DATE_THEN_EVENT.fullmatch(words)
     if date_first:
         words = f"{date_first[2]} {date_first[1]}"
     return (words, periods), bool(substitutions)
+
+
+def _schedule(words):
+    match = _EVENT_THEN_DATE.fullmatch(words)
+    if not match:
+        return None
+    # Independent dates can be listed in either order for this single event.
+    # Keep each day attached to its month/year and keep a range as one interval.
+    dates = []
+    for start, joiner, end, month, year in _DATED_DAYS.findall(match[2]):
+        month = "septiembre" if month == "setiembre" else month
+        dates.append((year, month, int(start), int(end) if joiner == "al" else int(start)))
+        if joiner == "y":
+            dates.append((year, month, int(end), int(end)))
+    return match[1], tuple(sorted(dates))
+
+
+def _cited_schedules(citations, titles):
+    # Keep an event and its date in one cited clause. A heading for another
+    # activity, or a date elsewhere on the page, cannot complete the short name.
+    for citation in citations:
+        for sentence in re.split(r"[.;!?]|\n\s*\n", citation):
+            clauses = re.split(r",\s+(?:el|la|los|las) cual(?:es)?\b", sentence,
+                               maxsplit=1, flags=re.I)
+            if len(clauses) == 2:
+                tail = _strip_accents(clauses[1].casefold())
+                if re.search(r"\d", tail) or any(
+                    w in _STRICT_NEGATIONS or w in _BOUNDARY_WORDS or w == "si"
+                    or w.startswith(_RESCHEDULE_STEMS) for w in tail.split()
+                ):
+                    continue
+            (words, _), _ = _reported_fact_words(clauses[0], titles)
+            schedule = _schedule(words)
+            # A verb still attached to the apparent subject is an unparsed
+            # sentence ("las fechas para ... son"), not the name of a rival event.
+            if schedule and not re.search(
+                r"\b(?:son|es|eran?|ser[aá]n?|fueron|fue|se)\b", schedule[0]
+            ):
+                yield schedule
 
 
 def _light_stem(word):
@@ -797,6 +865,7 @@ def _invariant_mismatches(
     alternate_titles,
     *,
     primary_narrowed_periods=(),
+    native_quotes=(),
 ):
     left = _claim_invariants(
         primary_claim, primary_titles, narrowed_periods=primary_narrowed_periods
@@ -815,6 +884,42 @@ def _invariant_mismatches(
         if left[key] != right[key]:
             mismatches.append(key)
 
+    # A high bag-of-words overlap cannot establish which object an event
+    # concerns (e.g. inspections of lifts vs boilers). Bind simple schedules
+    # before falling back to the general comparison used for other claims.
+    primary_words, primary_reported = _reported_fact_words(
+        primary_claim, primary_titles, narrowed_periods=primary_narrowed_periods
+    )
+    alternate_words, alternate_reported = _reported_fact_words(alternate_claim, alternate_titles)
+    scheduled = _schedule(primary_words[0])
+    other = _schedule(alternate_words[0])
+    if scheduled and other:
+        event, dates = scheduled
+        other_event, other_dates = other
+        if dates != other_dates and "numbers_dates" not in mismatches:
+            mismatches.append("numbers_dates")
+        # Only an omitted complement of the same event can be recovered
+        # from native evidence. Never replace a different explicit object.
+        short, full = sorted((event, other_event), key=len)
+        cited = set(_cited_schedules(native_quotes, alternate_titles))
+        cited_dates = {days for name, days in cited if name == full}
+        if event == other_event and not cited_dates:
+            extensions = {
+                name for name, _ in cited if name.startswith((full + " de ", full + " del "))
+            }
+            if len(extensions) == 1:
+                cited_dates = {days for name, days in cited if name in extensions}
+        if event != other_event and not full.startswith((short + " de ", short + " del ")):
+            mismatches.append("topic_mismatch")
+        elif cited_dates and cited_dates != {other_dates}:
+            if "numbers_dates" not in mismatches:
+                mismatches.append("numbers_dates")
+        # Equivalent full event names can also be backed by a literal citation
+        # in prose or a table. Only an abbreviation requires positive matching.
+        elif not cited_dates and (event != other_event or cited):
+            mismatches.append("topic_mismatch")
+        return mismatches
+
     p_topic, a_topic = left["topic"], right["topic"]
     if p_topic or a_topic:
         if not p_topic or not a_topic:
@@ -824,12 +929,6 @@ def _invariant_mismatches(
             if overlap / len(p_topic) < 0.6 or overlap / len(a_topic) < 0.5:
                 mismatches.append("topic_mismatch")
     if mismatches == ["topic_mismatch"]:
-        primary_words, primary_reported = _reported_fact_words(
-            primary_claim, primary_titles, narrowed_periods=primary_narrowed_periods
-        )
-        alternate_words, alternate_reported = _reported_fact_words(
-            alternate_claim, alternate_titles
-        )
         if (primary_reported or alternate_reported) and primary_words == alternate_words:
             return []
     return mismatches
@@ -970,6 +1069,7 @@ def _verify_independent_hypotheses(primary, alternate):
                 primary_titles,
                 alternate_titles,
                 primary_narrowed_periods=_row_narrowed_periods(primary_row, primary),
+                native_quotes=[c["quote"] for row in alt_rows for c in row["citations"]],
             )
             for code in _native_evidence_scope_mismatches(
                 primary_row, primary, alt_rows, alternate

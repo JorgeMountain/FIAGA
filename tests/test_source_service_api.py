@@ -351,7 +351,7 @@ def test_legacy_saved_read_requires_new_context_and_coverage_policy(source_app, 
     assert second["status"] == "ready" and assessor.calls == {"P1": 2, "P2": 2}
 
 
-@pytest.mark.parametrize("previous_version", [10, 12, 14])
+@pytest.mark.parametrize("previous_version", [10, 12, 14, 15])
 def test_saved_reader_results_stay_visible_without_reusing_them_for_new_work(
     source_app, pdf_bytes, monkeypatch, previous_version,
 ):
@@ -379,7 +379,7 @@ def test_saved_reader_results_stay_visible_without_reusing_them_for_new_work(
     start_search(client, case)
     renewed = wait_search(app, client, case["id"])
     assert renewed["status"] == "ready" and renewed["id"] != saved["id"]
-    assert renewed["reader_policy"]["reader_version"] == 15
+    assert renewed["reader_policy"]["reader_version"] == 16
     assert retrieve.call_count == 4
     assert assessor.calls == {"P1": 2, "P2": 2}
     assert start_search(client, case)["id"] == renewed["id"]
