@@ -1923,8 +1923,42 @@ def test_rescue_looks_for_a_signatory_when_an_actor_is_unspecified(placeholder):
     assert cost in selected
 
 
+def test_signature_fields_and_repeated_questions_do_not_hide_a_rule_from_top_24():
+    signer = "¿Quién firma las autorizaciones de préstamo?"
+    fee = "¿Cuál es el costo de la inscripción?"
+    req = request(title=f"{signer} {fee}", description=f"{signer} {fee}", context={},
+                  request_requirements=[{"id": "R1", "text": signer}, {"id": "R2", "text": fee}])
+    rule = passage("zz-regla", 1, "Los permisos de préstamo son firmados por la directora.",
+                   title="Manual de atribuciones")
+    templates = [
+        "Firma: __________", "El expediente está a la espera de la firma.",
+        "¿Quién firma las autorizaciones?", "Firma electrónica obligatoria.",
+    ]
+    forms = [
+        passage(f"d{i}", 1, f"Registro de las autorizaciones de préstamo. {templates[i % 4]}",
+                title=f"Trámite de autorizaciones de préstamo {i}") for i in range(32)
+    ]
+    fees = [
+        passage(f"c{i}", 1, f"El costo de la inscripción es de 30.000 pesos. Control {i}.",
+                title=f"Manual de tarifas de inscripción {i}") for i in range(8)
+    ]
+
+    class SubquerySemantic:
+        def rank(self, query, eligible, limit=40):
+            rows = sorted(eligible, key=lambda row: row["chunk_id"] == rule["chunk_id"])
+            return [{**row, "semantic_score": .95 - i * .003} for i, row in enumerate(rows[:limit])]
+
+        def rank_many(self, queries, eligible, limit=20):
+            return [[{**rule, "semantic_score": 1.0}] for query in queries]
+
+    selected = retrieve(req, [*forms, *fees, rule], limit=24, semantic=SubquerySemantic())
+    assert any(row["chunk_id"] == rule["chunk_id"] and row.get("rescued_requirement_id") == "R1"
+               for row in selected)
+
+
 @pytest.mark.parametrize(("question", "text"), [
     ("¿Quién firma?", "La directora firma las autorizaciones."),
+    ("¿Quién firma?", "La directora firma de inmediato las autorizaciones."),
     ("¿Quién firma?", "Las autorizaciones las firma la directora."),
     ("¿Quién firma?", "Las autorizaciones fueron firmadas por la directora."),
     ("¿Quién inmoviliza?", "El técnico responsable inmoviliza los equipos."),

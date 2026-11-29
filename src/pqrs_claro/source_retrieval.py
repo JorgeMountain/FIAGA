@@ -1370,7 +1370,7 @@ _ACTOR_SIGNAL = re.compile(
     r"responsable\s+(?:es|ser[aá])|(?:es|son|ser[aá]n?)\s+responsables?\s+de|competencia\s+de|"
     r"potestad\s+de|atribuci[oó]n\s+de)\b|"
     r"\b(?:el|la|los|las)\s+(?!personas?\b|partes?\b)\w{3,}\s+responsables?\b|"
-    r"(?<!\bse\s)\b(?:firma(?!\s+(?:de|del)\b)|firman|firmar[aá]n?|suscribe[n]?|suscribir[aá]n?|"
+    r"(?<!\bse\s)\b(?:firman|firmar[aá]n?|suscribe[n]?|suscribir[aá]n?|"
     r"rubrica[n]?|autoriza[n]?|autorizar[aá]n?|aprueba[n]?|aprobar[aá]n?|"
     r"certifica[n]?|certificar[aá]n?|expide[n]?|expida[n]?|expedir[aá]n?|"
     r"emite[n]?|emita[n]?|emitir[aá]n?|decide[n]?|decida[n]?|decidir[aá]n?|"
@@ -1389,9 +1389,14 @@ _RECIPIENT_SIGNAL = re.compile(
     r"(?:al|a\s+(?:el|la|los|las))\s+\w{3,}\b", re.IGNORECASE,
 )
 _UNKNOWN_ACTOR_CLAUSE = re.compile(
-    r"\b(?:se\s+desconoce|no\s+se\s+(?:conoce|sabe|indica|especifica|identifica))\s+"
+    r"¿[^?¿]*\?|\b(?:se\s+desconoce|no\s+se\s+(?:conoce|sabe|indica|especifica|identifica))\s+"
     r"(?:(?:ante|a)\s+)?qui[eé]n(?:es)?\b[^.,;:!?\n]*", re.IGNORECASE,
 )
+_SIGNATURE_WORD = re.compile(r"(?:(\b\w+)\s+)?\bfirma\b(?:\s+(\w+))?", re.IGNORECASE)
+_NOT_A_SUBJECT = frozenset({
+    "", "el", "la", "los", "las", "una", "su", "mi", "de", "sin", "con", "para", "por", "que",
+    "requiere", "necesita", "falta", "pendiente",
+})
 _QUANTITY_SIGNAL = re.compile(
     r"\d+(?:[.,]\d+)?\s*%|"
     r"\bpor\s+ciento\b|"
@@ -1516,6 +1521,16 @@ def _requirement_data_kinds(text: str) -> frozenset[str]:
     return frozenset(kinds)
 
 
+def _signature_has_subject(text: str) -> bool:
+    # «Firma» can be a field label, a noun or a verb with the subject on either side.
+    for previous, following in _SIGNATURE_WORD.findall(text.casefold()):
+        if previous != "se" and (
+            previous not in _NOT_A_SUBJECT or following in {"el", "la", "los", "las"}
+        ):
+            return True
+    return False
+
+
 def _passage_signal_kinds(quote: str) -> frozenset[str]:
     kinds = set()
     if _TEMPORAL_SIGNAL.search(quote):
@@ -1523,7 +1538,7 @@ def _passage_signal_kinds(quote: str) -> frozenset[str]:
     if _MONETARY_SIGNAL.search(quote):
         kinds.add("monetary")
     identified = _UNKNOWN_ACTOR_CLAUSE.sub("", quote)
-    if _ACTOR_SIGNAL.search(identified):
+    if _ACTOR_SIGNAL.search(identified) or _signature_has_subject(identified):
         kinds.add("actor")
     if _RECIPIENT_SIGNAL.search(identified):
         kinds.add("recipient")
