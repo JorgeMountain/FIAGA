@@ -918,8 +918,118 @@ def retrieve(request, chunks, limit=24, *, index=None, semantic=None):
     proposals = [{**row, "retrieval_channel": "calendar"} for row in _date_passages(
         request, local_calendar, index=index, prefer_period=True)]
     proposals.extend({**row, "retrieval_channel": "document_content"} for row in bodies)
-    return _promote_passages(baseline, proposals, limit=min(24, limit),
-                             named_ids=named_ids, query=_calendar_scope_query(request))
+    promoted = _promote_passages(baseline, proposals, limit=min(24, limit),
+                                 named_ids=named_ids, query=_calendar_scope_query(request))
+    return _collapse_exact_duplicate_copies(promoted, passages=passages)
+
+
+_EXACT_COPY_MIN_CHARS = 120
+_ANNEX_TITLE = re.compile(r"^\s*anexos?\b", re.IGNORECASE)
+
+
+def _exact_copy_key(row):
+    normalized = " ".join(unicodedata.normalize("NFC", str(row.get("quote") or "")).split())
+    return normalized if len(normalized) >= _EXACT_COPY_MIN_CHARS else None
+
+
+def _is_explicitly_requested_copy(row):
+    return bool(
+        row.get("document_identity_rank")
+        or row.get("retrieval_channel") in {"requested_passage", "document_identity"}
+    )
+
+
+def _copy_provenance(row):
+    return {
+        "source_id": row.get("source_id"),
+        "document_id": row.get("document_id"),
+        "title": row.get("title"),
+        "page": row.get("page"),
+        "line_start": row.get("line_start"),
+        "line_end": row.get("line_end"),
+        "method": row.get("method"),
+    }
+
+
+def _exact_copy_quality(row, *, source_counts):
+    title = str(row.get("title") or row.get("filename") or "")
+    return (
+        row.get("method") == "native" and not row.get("needs_review"),
+        row.get("method") == "native",
+        row.get("validity") == "current",
+        row.get("review_status") == "reviewed",
+        row.get("category") not in HISTORICAL_CATEGORIES,
+        not bool(_ANNEX_TITLE.match(title)),
+        source_counts.get(row.get("source_id"), 0),
+    )
+
+
+def _collapse_exact_duplicate_copies(rows, *, passages=None):
+    """Collapse only character-identical passages across duplicate documents.
+
+    Any textual difference (e.g. 'días hábiles' vs. 'días calendario') keeps
+    both passages separate. Explicitly requested copies are never collapsed.
+    Duplicate provenances are preserved in ``duplicate_exact_sources`` for audit.
+    """
+    source_counts = Counter(row.get("source_id") for row in rows)
+    result = []
+    by_exact = {}
+    canonical_for = {}
+    for row in rows:
+        key = None if _is_explicitly_requested_copy(row) else _exact_copy_key(row)
+        if key is None or key not in by_exact:
+            entry = dict(row)
+            if key is not None:
+                by_exact[key] = len(result)
+            result.append(entry)
+            continue
+        index = by_exact[key]
+        existing = result[index]
+        if existing.get("document_id") == row.get("document_id"):
+            continue
+        if _exact_copy_quality(row, source_counts=source_counts) > _exact_copy_quality(
+            existing, source_counts=source_counts
+        ):
+            prior_copies = list(existing.get("duplicate_exact_sources") or [])
+            prior_copies.append(_copy_provenance(existing))
+            canonical_for[existing.get("source_id")] = row.get("source_id")
+            result[index] = {**row, "duplicate_exact_sources": prior_copies}
+        else:
+            canonical_for[row.get("source_id")] = existing.get("source_id")
+            existing.setdefault("duplicate_exact_sources", []).append(_copy_provenance(row))
+    if not canonical_for or passages is None:
+        return result
+    # Unify remaining passages of a collapsed duplicate into the surviving canonical
+    # copy whenever an exact character-identical counterpart exists in that copy.
+    target_by_quote = {}
+    for target_sid in set(canonical_for.values()):
+        index_map = {}
+        for candidate in passages.by_source.get(target_sid, ()):
+            ckey = _exact_copy_key(candidate)
+            if ckey is not None and ckey not in index_map:
+                index_map[ckey] = candidate
+        target_by_quote[target_sid] = index_map
+    used_chunk_ids = {row["chunk_id"] for row in result}
+    unified = []
+    for row in result:
+        target_sid = canonical_for.get(row.get("source_id"))
+        if target_sid and not _is_explicitly_requested_copy(row):
+            ckey = _exact_copy_key(row)
+            match = target_by_quote.get(target_sid, {}).get(ckey) if ckey else None
+            if match is not None and match["chunk_id"] not in used_chunk_ids:
+                used_chunk_ids.discard(row["chunk_id"])
+                used_chunk_ids.add(match["chunk_id"])
+                copies = list(row.get("duplicate_exact_sources") or [])
+                copies.append(_copy_provenance(row))
+                swapped = {
+                    **match,
+                    "retrieval_channel": row.get("retrieval_channel"),
+                    "duplicate_exact_sources": copies,
+                }
+                unified.append(swapped)
+                continue
+        unified.append(row)
+    return unified
 
 
 def _promote_passages(baseline, proposals, *, limit, named_ids, query):

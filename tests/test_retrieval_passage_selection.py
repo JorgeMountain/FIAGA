@@ -8,8 +8,10 @@ from pqrs_claro.source_retrieval import (
     RetrievalIndex,
     _baseline_document_content,
     _calendar_scope_query,
+    _collapse_exact_duplicate_copies,
     _date_passages,
     _DocumentPassageRanker,
+    _PassageGroups,
     _period_concordance,
     _promote_passages,
     _retrieve,
@@ -466,3 +468,56 @@ def test_body_selection_keeps_original_coordinates_under_local_normalization():
     assert len(actual) == 4
     assert all(row in rows for row in actual)
     assert rows == before
+
+
+def test_exact_duplicate_copies_collapse_to_canonical_norm_and_preserve_provenance():
+    art11 = (
+        "Artículo 11. El estudiante puede iniciar su práctica académica solo cuando esté "
+        "asentada la respectiva matrícula ante Admisiones y Registro de la Universidad."
+    )
+    art8 = (
+        "Artículo 8. Para iniciar el proceso de prácticas en cualquiera de sus modalidades "
+        "el estudiante debe haber aprobado el 80 % de los créditos y realizado la inducción."
+    )
+    annex_p5 = passage(
+        "anexo10", 5, art11,
+        title="Anexo 10. Reglamento de prácticas Acuerdo 958 de 2020",
+        validity="unknown", retrieval_channel="document_content",
+    )
+    norm_p5 = passage(
+        "norma958", 5, art11,
+        title="NORMA. Acuerdo CdF 958 del 7 octubre de 2020. Reglamento de Prácticas",
+        validity="unknown", retrieval_channel="document_content",
+    )
+    annex_p3 = passage(
+        "anexo10", 3, art8,
+        title="Anexo 10. Reglamento de prácticas Acuerdo 958 de 2020",
+        validity="unknown", retrieval_channel="semantic",
+    )
+    norm_p3 = passage(
+        "norma958", 3, art8,
+        title="NORMA. Acuerdo CdF 958 del 7 octubre de 2020. Reglamento de Prácticas",
+        validity="unknown", retrieval_channel="semantic",
+    )
+    passages = _PassageGroups([annex_p5, norm_p5, annex_p3, norm_p3])
+    collapsed = _collapse_exact_duplicate_copies([annex_p3, annex_p5, norm_p5], passages=passages)
+    assert [row["source_id"] for row in collapsed] == ["norma958", "norma958"]
+    assert [row["page"] for row in collapsed] == [3, 5]
+    assert all(
+        row["duplicate_exact_sources"][0]["source_id"] == "anexo10" for row in collapsed
+    )
+
+
+def test_near_identical_passages_with_substantive_difference_are_never_collapsed():
+    habiles = (
+        "Artículo 15. El estudiante cuenta con un plazo máximo de quince (15) días hábiles "
+        "para presentar la solicitud de revisión ante el comité correspondiente del programa."
+    )
+    calendario = (
+        "Artículo 15. El estudiante cuenta con un plazo máximo de quince (15) días calendario "
+        "para presentar la solicitud de revisión ante el comité correspondiente del programa."
+    )
+    native = passage("native", 1, habiles, title="Reglamento", method="native", needs_review=False)
+    ocr = passage("ocr", 1, calendario, title="Anexo OCR", method="ocr", needs_review=True)
+    collapsed = _collapse_exact_duplicate_copies([native, ocr])
+    assert [row["source_id"] for row in collapsed] == ["native", "ocr"]

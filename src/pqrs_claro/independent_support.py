@@ -168,7 +168,7 @@ _SUBJECT_FRAMED_VERBS = (
 _PERIOD_TOKEN = re.compile(r"\b\d{4}-[1-4]\b")
 _PERIOD_MODIFIER = (
     r"(?:\s+(?:(?:de|del|para|en)\s+)?"
-    r"(?:(?:el|la)\s+)?(?:(?:periodo|semestre|convocatoria|proceso(?:\s+de\s+admisión)?)"
+    r"(?:(?:el|la)\s+)?(?:(?:per[ií]odo|semestre|convocatoria|proceso(?:\s+de\s+admisión)?)"
     r"(?:\s+académic[oa])?\s+)?"
     r"\d{4}-[1-4])?"
 )
@@ -299,13 +299,41 @@ def _support_titles(finding):
     return titles
 
 
+_COORDINATED_FRAME_VERBS = (
+    r"presenta|presentaba|contiene|contenía|adopta|adoptaba|fija|fijaba|"
+    r"establece|establecía|recoge|recogía|publica|publicaba|incluye|incluía"
+)
+
+
 def _strip_attribution_prefixes(text, source_titles):
     prefixes = []
     for _ in range(2):
-        attributed = re.match(r"^según (?:la |el )?([^,]+),\s*", text)
+        attributed = re.match(
+            r"^(?:según|conforme a|de acuerdo con)\s+(?:la |el )?([^,]+),\s*", text
+        )
         if attributed and attributed[1] in source_titles:
             prefixes.append(attributed[0])
             text = text[attributed.end() :]
+            continue
+        coord_attr = re.match(
+            rf"^(?:la |el )?(.+?)\s+(?:{_COORDINATED_FRAME_VERBS})\s+"
+            rf"({_GENERIC_DOC}(?:\s+de\s+admisión)?{_PERIOD_MODIFIER})\s+"
+            rf"y\s+(?:{_ATTRIBUTION_VERBS})\s+(?:que\s+)?",
+            text,
+        )
+        if coord_attr and coord_attr[1] in source_titles:
+            prefixes.append(coord_attr[0])
+            text = text[coord_attr.end() :]
+            continue
+        appos_attr = re.match(
+            rf"^(?:la |el )?(.+?),\s*que\s+(?:{_COORDINATED_FRAME_VERBS})\s+"
+            rf"({_GENERIC_DOC}(?:\s+de\s+admisión)?{_PERIOD_MODIFIER}),\s+"
+            rf"(?:{_ATTRIBUTION_VERBS})\s+(?:que\s+)?",
+            text,
+        )
+        if appos_attr and appos_attr[1] in source_titles:
+            prefixes.append(appos_attr[0])
+            text = text[appos_attr.end() :]
             continue
         verb_attr = re.match(
             rf"^(?:la |el )?(.+?)\s+(?:{_ATTRIBUTION_VERBS})\s+(?:que\s+)?",
@@ -330,6 +358,63 @@ def _strip_attribution_prefixes(text, source_titles):
             continue
         break
     return " ".join(prefixes), text
+
+
+def _capitalize_first(text):
+    text = text.strip()
+    return text[0].upper() + text[1:] if text else text
+
+
+def _hypothesis_claim_for_verification(claim, primary_titles):
+    """Remove only the primary OCR source's own title framing from a hypothesis.
+
+    Only called after _native_candidates confirmed the user did not request a
+    specific act/document. Preserves every period, date, number, negation,
+    qualifier and any non-source authority unchanged.
+    """
+    raw = " ".join(unicodedata.normalize("NFC", str(claim)).split())
+    if not raw or not primary_titles:
+        return claim
+    coord = re.match(
+        rf"^(?:la |el )?(.+?)\s+(?:{_COORDINATED_FRAME_VERBS})\s+"
+        rf"({_GENERIC_DOC}(?:\s+de\s+admisi[oó]n)?{_PERIOD_MODIFIER})\s+"
+        rf"y\s+((?:{_ATTRIBUTION_VERBS})\s+(?:que\s+)?)",
+        raw,
+        re.IGNORECASE,
+    )
+    if coord and _normalize_claim_text(coord[1]) in primary_titles:
+        return _capitalize_first(f"{coord[2]} {raw[coord.start(3) :]}")
+    appos = re.match(
+        rf"^(?:la |el )?(.+?),\s*que\s+(?:{_COORDINATED_FRAME_VERBS})\s+"
+        rf"({_GENERIC_DOC}(?:\s+de\s+admisi[oó]n)?{_PERIOD_MODIFIER}),\s+"
+        rf"((?:{_ATTRIBUTION_VERBS})\s+(?:que\s+)?)",
+        raw,
+        re.IGNORECASE,
+    )
+    if appos and _normalize_claim_text(appos[1]) in primary_titles:
+        return _capitalize_first(f"{appos[2]} {raw[appos.start(3) :]}")
+    attributed = re.match(
+        r"^(?:seg[uú]n|conforme a|de acuerdo con)\s+(?:la |el )?([^,]+),\s*",
+        raw,
+        re.IGNORECASE,
+    )
+    if attributed and _normalize_claim_text(attributed[1]) in primary_titles:
+        return _capitalize_first(raw[attributed.end() :])
+    verb_que = re.match(
+        rf"^(?:la |el )?(.+?)\s+(?:{_ATTRIBUTION_VERBS})\s+que\s+",
+        raw,
+        re.IGNORECASE,
+    )
+    if verb_que and _normalize_claim_text(verb_que[1]) in primary_titles:
+        return _capitalize_first(raw[verb_que.end() :])
+    verb_direct = re.match(
+        rf"^(?:la |el )?(.+?)\s+((?:{_ATTRIBUTION_VERBS}|{_SUBJECT_FRAMED_VERBS})\b)",
+        raw,
+        re.IGNORECASE,
+    )
+    if verb_direct and _normalize_claim_text(verb_direct[1]) in primary_titles:
+        return f"La normativa {raw[verb_direct.start(2) :]}"
+    return claim
 
 
 def _claim_words(claim, source_titles):
@@ -623,11 +708,20 @@ def assess_with_independent_support(request, candidates, assess, *, check_scope=
     if check_scope:
         check_scope()
     sufficiency = primary["sufficiency"]
+    primary_titles = _support_titles(primary)
     targets = [
-        {"requirement_id": check["requirement_id"],
-         "claims": [{"claim": sufficiency["coverage"][index]["claim"],
-                     "use": sufficiency["coverage"][index]["use"]}
-                    for index in check["coverage_indexes"]]}
+        {
+            "requirement_id": check["requirement_id"],
+            "claims": [
+                {
+                    "claim": _hypothesis_claim_for_verification(
+                        sufficiency["coverage"][index]["claim"], primary_titles
+                    ),
+                    "use": sufficiency["coverage"][index]["use"],
+                }
+                for index in check["coverage_indexes"]
+            ],
+        }
         for check in sufficiency["requirement_checks"]
     ]
     try:

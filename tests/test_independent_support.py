@@ -919,3 +919,76 @@ def test_openai_assessor_materializes_and_repairs_hypothesis_verifications():
             "explanation": "Coinciden evento, período y fechas.",
         }
     ]
+
+
+def test_independent_read_strips_primary_ocr_title_framing_while_keeping_period_and_invariants():
+    req, (ocr, native) = example()
+    req["description"] = req["request_requirements"][0]["text"] = (
+        "Indicar qué fechas establecía el calendario de la convocatoria 2027-1 "
+        "para presentar el examen de admisión."
+    )
+    ocr.update(
+        title="Resolución Académica 00031 · 2026/08/14 · código 35233367",
+        quote="ARTICULO 1. Calendario de admisión semestre 2027-1: Examen 26 y 27 de octubre.",
+    )
+    native.update(
+        title="Guía técnica para aspirantes nuevos 2027-1 - V4",
+        quote="El examen de admisión se efectuará el 26 y el 27 de octubre de 2026.",
+    )
+    primary_claim = (
+        "La Resolución Académica 00031 presenta el calendario de admisión para el semestre "
+        "2027-1 y señala que el examen de admisión tendría lugar el 26 y 27 de octubre de 2026."
+    )
+    alternate_claim = (
+        "Según la Guía técnica para aspirantes nuevos 2027-1 - V4, el examen de admisión "
+        "se efectuará el 26 y el 27 de octubre de 2026."
+    )
+    primary = assessed(req, [ocr, native], primary_claim)
+    secondary = _confirmed(assessed(req, [native], alternate_claim))
+    seen_hypotheses = []
+
+    def read(current, rows):
+        if "_claims_to_verify" in current:
+            seen_hypotheses.append(current["_claims_to_verify"])
+            return secondary
+        return primary
+
+    result = assess_with_independent_support(req, [ocr, native], read)
+    assert len(seen_hypotheses) == 1
+    sent_claim = seen_hypotheses[0][0]["claims"][0]["claim"]
+    assert "Resolución Académica 00031" not in sent_claim
+    assert "2027-1" in sent_claim
+    assert "26 y 27 de octubre de 2026" in sent_claim
+    assert result["independent_read_status"] == "supported"
+    assert result["status"] == "references_found" and not result["missing"]
+    assert [s["source_id"] for s in result["supports"]] == [native["source_id"]]
+
+
+def test_independent_read_never_strips_non_support_authority_from_hypothesis():
+    req, (ocr, native) = example()
+    req["description"] = req["request_requirements"][0]["text"] = "Consulta sobre examen 2027-1."
+    ocr.update(title="Anexo escaneado", quote="El Consejo Académico fijó el 26 de octubre.")
+    native.update(
+        title="Guía técnica 2027-1",
+        quote="El examen de admisión para 2027-1 será el 26 de octubre de 2026.",
+    )
+    primary_claim = (
+        "El Consejo Académico señaló que el examen de admisión 2027-1 "
+        "será el 26 de octubre de 2026."
+    )
+    alternate_claim = "El examen de admisión 2027-1 será el 26 de octubre de 2026."
+    primary = assessed(req, [ocr, native], primary_claim)
+    secondary = _confirmed(assessed(req, [native], alternate_claim))
+    seen = []
+
+    def read(current, rows):
+        if "_claims_to_verify" in current:
+            seen.append(current["_claims_to_verify"][0]["claims"][0]["claim"])
+            return secondary
+        return primary
+
+    result = assess_with_independent_support(req, [ocr, native], read)
+    assert seen == [primary_claim]
+    assert result["independent_read_status"] == "insufficient"
+    assert result["independent_read_reason"] == "invariant_mismatch"
+    assert "authorities" in result["independent_read_detail"]["failed_invariants"]
