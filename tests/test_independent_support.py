@@ -680,6 +680,14 @@ def test_independent_read_passes_all_authorized_native_candidates_even_when_one_
             "La Circular 09 permite retirar hasta 3 libros en préstamo externo.",
             "En préstamo externo se pueden retirar hasta tres libros.",
         ),
+        (
+            "Cronograma de mantenimiento",
+            "Plan de inspecciones",
+            "¿Qué días se programó la inspección de ascensores?",
+            "El cronograma de mantenimiento consignó la inspección de ascensores "
+            "para el 4 y el 5 de marzo de 2027.",
+            "La inspección de ascensores estaba prevista para los días 4 y 5 de marzo de 2027.",
+        ),
     ],
 )
 def test_structured_independent_verification_works_across_domains(
@@ -706,6 +714,64 @@ _EXAM_SCHEDULE_CLAIM = (
     "El calendario de admisión para el semestre 2027-1 consignó el examen de admisión "
     "para el 26 y el 27 de octubre de 2026."
 )
+_SHORT_EXAM_CLAIM = (
+    "La guía de aspirantes nuevos 2027-1 fijaba el examen "
+    "para el 26 y el 27 de octubre de 2026."
+)
+_TWO_INSPECTION_DATES = (
+    "La inspección de ascensores se efectuará el 4 de marzo de 2027 y el 5 de abril de 2027."
+)
+
+
+@pytest.mark.parametrize(("native_claim", "native_quote", "supported"), [
+    (_SHORT_EXAM_CLAIM, "El examen de admisión se efectuará el 26 y el 27 de octubre de 2026.",
+     True),
+    (_SHORT_EXAM_CLAIM, "La actividad se efectuará el 26 y el 27 de octubre de 2026.", False),
+    (_SHORT_EXAM_CLAIM, "La inscripción se efectuará el 26 y el 27 de octubre de 2026.", False),
+    (_SHORT_EXAM_CLAIM, "El examen de admisión se efectuará el 26 de octubre de 2026.", False),
+    (_SHORT_EXAM_CLAIM, "El examen de admisión se efectuará el 26 y el 27 de octubre "
+     "de 2026, el cual fue aplazado posteriormente.", False),
+    pytest.param(_EXAM_SCHEDULE_CLAIM, "El examen de admisión se realizará el 26 y el 27 "
+                 "de octubre de 2026 en las sedes de la Universidad.", True, id="lugar-tras-fecha"),
+    pytest.param(_EXAM_SCHEDULE_CLAIM, "Las fechas para presentar el examen de admisión son "
+                 "el 26 y el 27 de octubre de 2026.", True, id="fechas-para-presentar"),
+    pytest.param(_EXAM_SCHEDULE_CLAIM, "El 26 y el 27 de octubre de 2026 se realizará "
+                 "el examen de admisión.", True, id="fecha-antes-del-evento"),
+    pytest.param(_EXAM_SCHEDULE_CLAIM, "El examen de admisión se efectuará los días lunes 26 "
+                 "y martes 27 de octubre de 2026.", True, id="dias-de-la-semana"),
+    (_EXAM_SCHEDULE_CLAIM, "El examen de admisión se efectuará el 25 y el 27 de octubre de 2026.",
+     False),
+    (_EXAM_SCHEDULE_CLAIM, "La inscripción al examen de admisión se efectuará "
+     "el 26 y el 27 de octubre de 2026.", False),
+])
+def test_independent_schedule_claim_requires_matching_native_quote(
+    native_claim, native_quote, supported
+):
+    req, (ocr, native) = example()
+    ocr.update(title="Resolución Académica 00031 · 2026/08/14 · código 35233367",
+               quote=_EXAM_SCHEDULE_CLAIM)
+    native.update(title="Guía técnica para aspirantes nuevos 2027-1 - V4", quote=native_quote)
+
+    def read(current, rows):
+        if "_claims_to_verify" in current:
+            return _confirmed(assessed(current, rows, native_claim))
+        return assessed(current, rows, _EXAM_SCHEDULE_CLAIM)
+
+    result = assess_with_independent_support(req, [ocr, native], read)
+    contracted = apply_evidence_contract(req, result)
+    if supported:
+        assert result["independent_read_status"] == "supported"
+        assert contracted["status"] == "references_found"
+        assert not contracted["missing"]
+        assert contracted["sufficiency"]["coverage"][0]["citations"] == [
+            {"chunk_id": native["chunk_id"], "quote": native_quote}
+        ]
+        assert not contracted["secondary_source_checks"][0]["blocks_approval"]
+    else:
+        assert result["independent_read_status"] == "insufficient"
+        assert contracted["status"] == "needs_evidence"
+        assert any(m["reason_code"] == "transcription" and m["blocks_approval"]
+                   for m in contracted["missing"])
 
 
 @pytest.mark.parametrize(("primary_claim", "alternate_claim", "supported"), [
@@ -721,6 +787,26 @@ _EXAM_SCHEDULE_CLAIM = (
      "el 26 y el 27 de octubre de 2026.", False),
     (_EXAM_SCHEDULE_CLAIM, "El examen de admisión para el semestre 2027-1 se efectuará "
      "el 25 y el 27 de octubre de 2026.", False),
+    (_EXAM_SCHEDULE_CLAIM, "El examen de admisión para el semestre 2027-1 estaba previsto "
+     "para los días 26 y 27 de octubre de 2026.", True),
+    (_EXAM_SCHEDULE_CLAIM, "El examen de admisión para el semestre 2027-1 se efectuará "
+     "el 26 de octubre de 2026.", False),
+    (_TWO_INSPECTION_DATES, "La inspección de ascensores se efectuará el 5 de marzo de 2027 "
+     "y el 4 de abril de 2027.", False),
+    (_TWO_INSPECTION_DATES, "La inspección de ascensores se efectuará el 5 de abril de 2027 "
+     "y el 4 de marzo de 2027.", True),
+    (
+        "El cronograma de mantenimiento consignó la inspección de ascensores "
+        "para el 4 y el 5 de marzo de 2027.",
+        "El cronograma de mantenimiento consignó la inspección de calderas "
+        "para el 4 y el 5 de marzo de 2027.", False,
+    ),
+    (
+        "El cronograma de mantenimiento consignó la inspección de ascensores averiados "
+        "para el 4 y el 5 de marzo de 2027.",
+        "El cronograma de mantenimiento consignó la inspección de ascensores "
+        "para el 4 y el 5 de marzo de 2027.", False,
+    ),
     (
         "El cronograma indicó la visita técnica para el 15 de mayo de 2025.",
         "La visita técnica se realizará el 15 de mayo de 2025.", True,
