@@ -32,7 +32,7 @@ from .source_retrieval import RetrievalIndex, retrieve
 from .source_semantic import SemanticIndex
 from .source_service import (
     INTERACTIVE_SEMANTIC_BUDGET_SECONDS,
-    _sector_labels_signature,
+    _library_sector_labels_snapshot,
     retrieval_signature,
 )
 from .workflow import build_graph
@@ -200,7 +200,9 @@ class PoolDrafts:
                 with self.library.lock:
                     collections = self.library.linked_collections(case_id)
                     sources, chunks = self.library.snapshot(case_id)
-                    sector_labels = self.library.sector_labels(case_id)
+                    sector_labels, (labels_digest, has_retrieval_labels) = (
+                        _library_sector_labels_snapshot(self.library, case_id)
+                    )
                     catalog = self.sources.catalog(case_id)
                     applications = (self.sources.verifications.active_applications(case, sources)
                                     if self.sources.verifications else [])
@@ -238,7 +240,6 @@ class PoolDrafts:
                 locate, assessor, read_saver, check_scope=lambda: self._require_scope(
                     case_id, collections), independent_ocr_read=self.settings.independent_ocr_read)
             draft_graph = build_draft_graph(writer, draft_saver)
-            labels_sig = _sector_labels_signature(sector_labels)
             catalog_parts = [
                 self.sources.reader_policy(),
                 sources,
@@ -247,8 +248,8 @@ class PoolDrafts:
                 retrieval_signature(self.settings.data_dir),
                 semantic.warning,
             ]
-            if labels_sig:
-                catalog_parts.append(labels_sig)
+            if has_retrieval_labels:
+                catalog_parts.append(labels_digest)
             catalog_key = digest(catalog_parts)
 
             def respond(request):

@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
+import threading
+from contextlib import contextmanager
 from io import BytesIO
 
 import pymupdf
@@ -336,3 +339,141 @@ def test_tampered_original_blocks_download_and_search_snapshot(library):
         library.original(source["id"])
     with pytest.raises(DomainError, match="original cambió"):
         library.snapshot("case-a")
+
+
+def test_sector_labels_cache_isolates_case_own_documents_and_external_edits(library):
+    library.save_collection({"id": "col-a", "name": "Colección A"})
+    library.save_collection({"id": "col-b", "name": "Colección B"})
+    shared = add_text(library, "Norma compartida.", title="Norma A", collection_id="col-a")
+    own_a = add_text(
+        library,
+        "Soporte privado del expediente A.",
+        title="Soporte A",
+        category="case_evidence",
+        case_id="case-a",
+    )
+    library.link_collections("case-a", ["col-a", "col-b"])
+    library.link_collections("case-b", ["col-a", "col-b"])
+
+    cat_rev_before = library.catalog_revision()
+    lbl_rev_before = library.sector_labels_revision()
+    library.update_sector_labels(
+        shared["id"], topics=["Admisiones"], issuer="Consejo Superior", period="2027-1",
+        expected_revision=0,
+    )
+    # Editing labels bumps sector_labels_revision without bumping catalog_revision.
+    assert library.catalog_revision() == cat_rev_before
+    assert library.sector_labels_revision() > lbl_rev_before
+
+    # Warm shared cache via case-b, then label case-a's own document.
+    dig_b_before = library.sector_labels_retrieval_digest("case-b")
+    assert set(library.sector_labels("case-b")) == {shared["id"]}
+
+    library.update_sector_labels(
+        own_a["id"],
+        topics=["Matrícula"],
+        issuer="Facultad de Ingeniería",
+        period="2027-2",
+        expected_revision=0,
+        case_id="case-a",
+    )
+    # Warm cache via case-a first, then confirm case-b NEVER sees case-a's own document.
+    labels_a = library.sector_labels("case-a")
+    dig_a = library.sector_labels_retrieval_digest("case-a")
+    labels_b = library.sector_labels("case-b")
+    dig_b_after = library.sector_labels_retrieval_digest("case-b")
+
+    assert set(labels_a) == {shared["id"], own_a["id"]}
+    assert set(labels_b) == {shared["id"]}
+    assert own_a["id"] not in labels_b
+    assert dig_a != dig_b_after
+    assert dig_b_after == dig_b_before
+
+    # Caller mutations to returned dicts/lists must never poison the shared cache.
+    labels_b[shared["id"]]["topics"].append("Mutación externa")
+    labels_b["inexistente"] = {"topics": ["X"], "issuer": "Y", "period": "2027-1"}
+    fresh_b = library.sector_labels("case-b")
+    assert fresh_b[shared["id"]]["topics"] == ["Admisiones"]
+    assert "inexistente" not in fresh_b
+
+    # External SQLite edits invalidate the cache via triggers on source_sector_labels.
+    lbl_rev_mid = library.sector_labels_revision()
+    with sqlite3.connect(library.db) as conn:
+        conn.execute(
+            "UPDATE source_sector_labels SET issuer=?, period=? WHERE source_id=?",
+            ("Consejo Académico", "2026/2", shared["id"]),
+        )
+    assert library.sector_labels_revision() > lbl_rev_mid
+    assert library.catalog_revision() == cat_rev_before
+    updated_b = library.sector_labels("case-b")
+    assert updated_b[shared["id"]]["issuer"] == "Consejo Académico"
+    assert updated_b[shared["id"]]["period"] == "2026-2"
+    assert library.sector_labels_retrieval_digest("case-b") != dig_b_after
+
+    # Verify covering index sources_scope_id is selected by SQLite for shared and own queries.
+    with library.connect() as conn:
+        shared_plan = [
+            row[3]
+            for row in conn.execute(
+                "EXPLAIN QUERY PLAN SELECT t.source_id,t.topics,t.issuer,t.period "
+                "FROM sources s CROSS JOIN source_sector_labels t ON t.source_id=s.id "
+                "WHERE json_extract(s.body,'$.case_id') IS NULL "
+                "AND COALESCE(json_extract(s.body,'$.collection_id'),'') IN ('','col-a','col-b')"
+            ).fetchall()
+        ]
+        own_plan = [
+            row[3]
+            for row in conn.execute(
+                "EXPLAIN QUERY PLAN SELECT t.source_id,t.topics,t.issuer,t.period "
+                "FROM sources s CROSS JOIN source_sector_labels t ON t.source_id=s.id "
+                "WHERE json_extract(s.body,'$.case_id')=? "
+                "AND COALESCE(json_extract(s.body,'$.collection_id'),'') IN ('','col-a','col-b')",
+                ("case-a",),
+            ).fetchall()
+        ]
+    assert any("COVERING INDEX sources_scope_id" in step for step in shared_plan)
+    assert any("COVERING INDEX sources_scope_id" in step for step in own_plan)
+
+
+def test_sector_labels_gracefully_reads_unmigrated_readonly_db(tmp_path):
+    lib = SourceLibrary(tmp_path / "data", PDFExtractor())
+    lib.save_collection({"id": "c1", "name": "C1"})
+    src = add_text(lib, "Texto.", title="Doc", collection_id="c1")
+    lib.link_collections("case-ro", ["c1"])
+    lib.update_sector_labels(
+        src["id"], topics=["Normativa"], issuer="Secretaría General", period="2027/1",
+        expected_revision=0,
+    )
+    expected_labels = lib.sector_labels("case-ro")
+    expected_ret = lib.sector_labels_retrieval_digest("case-ro")
+    expected_leg = lib.sector_labels_legacy_digest("case-ro")
+
+    # Drop new index & revision table to simulate an unmigrated read-only database.
+    with sqlite3.connect(lib.db) as conn:
+        conn.executescript("""
+            DROP TRIGGER IF EXISTS sector_labels_rev_added;
+            DROP TRIGGER IF EXISTS sector_labels_rev_changed;
+            DROP TRIGGER IF EXISTS sector_labels_rev_removed;
+            DROP TABLE IF EXISTS source_sector_labels_revision;
+            DROP INDEX IF EXISTS sources_scope_id;
+        """)
+
+    class ReadOnlyUnmigrated(SourceLibrary):
+        def __init__(self, db_path):
+            self.db = db_path
+            self.root = tmp_path / "data" / "library"
+            self.pdf_extractor = None
+            self.lock = threading.RLock()
+
+        @contextmanager
+        def connect(self):
+            conn = sqlite3.connect(f"file:{self.db.as_posix()}?mode=ro", uri=True, timeout=15)
+            try:
+                yield conn
+            finally:
+                conn.close()
+
+    ro = ReadOnlyUnmigrated(lib.db)
+    assert ro.sector_labels("case-ro") == expected_labels
+    assert ro.sector_labels_retrieval_digest("case-ro") == expected_ret
+    assert ro.sector_labels_legacy_digest("case-ro") == expected_leg

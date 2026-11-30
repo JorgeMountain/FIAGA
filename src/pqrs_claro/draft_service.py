@@ -18,7 +18,11 @@ from .procedure_scope import PROCEDURE_SCOPE_POLICY_HASH
 from .service import user_error
 from .source_context import build_source_requests
 from .source_library import SourceScopeError, digest
-from .source_service import _sector_labels_signature, retrieval_signature
+from .source_service import (
+    _library_legacy_labels_digest,
+    _library_retrieval_labels_digest,
+    retrieval_signature,
+)
 from .storage import Conflict, now
 
 DRAFT_VERSION = 30
@@ -102,12 +106,25 @@ class DraftService:
     def _validation_key(self, case_id):
         intake = getattr(self, "initial_review", None)
         case = self.cases.get(case_id)
-        labels_sig = _sector_labels_signature(self.library.sector_labels(case_id))
+        source_run = self.library.latest_run(case_id, compact=True)
+        labels_digest, has_retrieval_labels = _library_retrieval_labels_digest(
+            self.library, case_id
+        )
+        legacy_key = {}
+        if (
+            source_run
+            and "sector_labels_digest" in source_run
+            and source_run["sector_labels_digest"] != labels_digest
+        ):
+            legacy_key["legacy_sector_labels_digest"] = _library_legacy_labels_digest(
+                self.library, case_id
+            )
         return digest({
             "case": case,
             "catalog_revision": self.library.catalog_revision(),
-            **({"sector_labels": labels_sig} if labels_sig else {}),
-            "source_run": self.library.latest_run(case_id, compact=True),
+            **({"sector_labels_digest": labels_digest} if has_retrieval_labels else {}),
+            **legacy_key,
+            "source_run": source_run,
             "verifications": self.sources_service.verification_fingerprint(case_id, None),
             "initial_review": intake.saved(case_id) if intake and intake.required(case) else None,
             "management": self.cases.management.get(case_id) if self.cases.management else None,
