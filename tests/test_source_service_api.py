@@ -1421,12 +1421,15 @@ def test_legacy_pr15_and_pre_pr15_saved_runs_remain_backwards_compatible(tmp_pat
         assert wait_search(app, client, case_id)["id"] == "pr15-full-labels"
         assert assessor.calls == 0
 
-        # D) Changing issuer invalidates the legacy PR #15 run and recomputes a modern run.
+        # D) Legacy PR #15 compatibility boundary (matches master): editing ONLY topics
+        #    on a saved PR #15 run still marks it stale and re-invokes the reader once,
+        #    because the PR #15 fingerprint hashed topics together with issuer/period.
+        #    Once recomputed into the modern format, subsequent topics-only edits stay fresh.
         assert client.put(
             f"/api/sources/{src['id']}/sector",
             json={
-                "topics": ["Matrícula"],
-                "issuer": "Consejo Superior",
+                "topics": ["Matrícula", "Reglamento estudiantil"],
+                "issuer": "Consejo Académico",
                 "period": "2027-1",
                 "expected_revision": 2,
             },
@@ -1434,7 +1437,41 @@ def test_legacy_pr15_and_pre_pr15_saved_runs_remain_backwards_compatible(tmp_pat
         assert client.get(f"/api/cases/{case_id}/sources").json()["stale"] is True
         assert app.state.drafts._current(case_id)[3] is False
         start_search(client, case)
-        modern = wait_search(app, client, case_id)
-        assert modern["id"] != "pr15-full-labels"
-        assert modern["status"] == "ready" and modern["stale"] is False
+        migrated = wait_search(app, client, case_id)
+        assert migrated["id"] != "pr15-full-labels"
+        assert migrated["status"] == "ready" and migrated["stale"] is False
         assert assessor.calls == 1
+
+        # After migrating to the modern run, editing topics again reuses the saved run.
+        assert client.put(
+            f"/api/sources/{src['id']}/sector",
+            json={
+                "topics": ["Matrícula"],
+                "issuer": "Consejo Académico",
+                "period": "2027-1",
+                "expected_revision": 3,
+            },
+        ).status_code == 200
+        assert client.get(f"/api/cases/{case_id}/sources").json()["stale"] is False
+        assert app.state.drafts._current(case_id)[3] is True
+        start_search(client, case)
+        assert wait_search(app, client, case_id)["id"] == migrated["id"]
+        assert assessor.calls == 1
+
+        # E) Changing issuer on the modern run invalidates it and recomputes.
+        assert client.put(
+            f"/api/sources/{src['id']}/sector",
+            json={
+                "topics": ["Matrícula"],
+                "issuer": "Consejo Superior",
+                "period": "2027-1",
+                "expected_revision": 4,
+            },
+        ).status_code == 200
+        assert client.get(f"/api/cases/{case_id}/sources").json()["stale"] is True
+        assert app.state.drafts._current(case_id)[3] is False
+        start_search(client, case)
+        modern = wait_search(app, client, case_id)
+        assert modern["id"] != migrated["id"]
+        assert modern["status"] == "ready" and modern["stale"] is False
+        assert assessor.calls == 2

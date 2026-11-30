@@ -452,85 +452,103 @@ class SourceLibrary:
     def _load_sector_labels_bundle(self, case_id):
         """Load visible sector labels using the covering scope index and a revision-keyed
         shared-collection cache. Case-own documents (case_id != NULL) are queried separately
-        and never written into the shared cache entry."""
+        and never written into the shared cache entry.
+
+        All SQLite reads execute inside a single explicit WAL read transaction (BEGIN) so
+        revision counters, linked collections, own-case labels, and shared labels always
+        come from one consistent snapshot.
+        """
         self._ensure_labels_cache()
         with self.connect() as conn:
+            started_tx = not conn.in_transaction
+            if started_tx:
+                conn.execute("BEGIN")
             try:
-                catalog_rev = conn.execute(
-                    "SELECT revision FROM source_catalog_revision WHERE id=1"
-                ).fetchone()[0]
-                labels_rev = conn.execute(
-                    "SELECT revision FROM source_sector_labels_revision WHERE id=1"
-                ).fetchone()[0]
-            except sqlite3.OperationalError:
-                rows = conn.execute(
-                    "SELECT t.source_id,t.topics,t.issuer,t.period FROM source_sector_labels t "
-                    "CROSS JOIN sources s ON s.id=t.source_id "
-                    f"WHERE {_VISIBLE_SOURCE}",
-                    {"case_id": case_id},
-                ).fetchall()
-                labels = self._decode_sector_label_rows(rows)
-                return None, None, {"labels": labels, "retrieval": None, "legacy": None}, None
-
-            if case_id is None:
-                scope_key = None
-                own_rows = ()
-            else:
-                collections = tuple(
-                    row[0]
-                    for row in conn.execute(
-                        "SELECT collection_id FROM case_source_collections "
-                        "WHERE case_id=? ORDER BY collection_id",
-                        (case_id,),
+                try:
+                    catalog_rev, labels_rev = conn.execute(
+                        "SELECT "
+                        "(SELECT revision FROM source_catalog_revision WHERE id=1), "
+                        "(SELECT revision FROM source_sector_labels_revision WHERE id=1)"
+                    ).fetchone()
+                except sqlite3.OperationalError:
+                    rows = conn.execute(
+                        "SELECT t.source_id,t.topics,t.issuer,t.period FROM source_sector_labels t "
+                        "CROSS JOIN sources s ON s.id=t.source_id "
+                        f"WHERE {_VISIBLE_SOURCE}",
+                        {"case_id": case_id},
                     ).fetchall()
-                )
-                scope_key = collections
-                allowed = ("", *collections)
-                placeholders = ",".join("?" for _ in allowed)
-                own_rows = conn.execute(
-                    "SELECT t.source_id,t.topics,t.issuer,t.period "
-                    "FROM sources s CROSS JOIN source_sector_labels t ON t.source_id=s.id "
-                    "WHERE json_extract(s.body,'$.case_id')=? "
-                    f"AND COALESCE(json_extract(s.body,'$.collection_id'),'') IN ({placeholders})",
-                    (case_id, *allowed),
-                ).fetchall()
+                    labels = self._decode_sector_label_rows(rows)
+                    return None, None, {"labels": labels, "retrieval": None, "legacy": None}, None
 
-            rev_pair = (catalog_rev, labels_rev)
-            with self._labels_cache_lock:
-                if self._labels_cache_rev != rev_pair:
-                    self._shared_labels_cache.clear()
-                    self._case_labels_digest_cache.clear()
-                    self._labels_cache_rev = rev_pair
-                shared_entry = self._shared_labels_cache.get(scope_key)
-
-            if shared_entry is None:
-                if scope_key is None:
-                    shared_rows = conn.execute(
-                        "SELECT t.source_id,t.topics,t.issuer,t.period "
-                        "FROM sources s CROSS JOIN source_sector_labels t ON t.source_id=s.id "
-                        "WHERE json_extract(s.body,'$.case_id') IS NULL"
-                    ).fetchall()
+                if case_id is None:
+                    scope_key = None
+                    own_rows = ()
                 else:
-                    allowed = ("", *scope_key)
+                    collections = tuple(
+                        row[0]
+                        for row in conn.execute(
+                            "SELECT collection_id FROM case_source_collections "
+                            "WHERE case_id=? ORDER BY collection_id",
+                            (case_id,),
+                        ).fetchall()
+                    )
+                    scope_key = collections
+                    allowed = ("", *collections)
                     placeholders = ",".join("?" for _ in allowed)
-                    shared_rows = conn.execute(
+                    own_rows = conn.execute(
                         "SELECT t.source_id,t.topics,t.issuer,t.period "
                         "FROM sources s CROSS JOIN source_sector_labels t ON t.source_id=s.id "
-                        "WHERE json_extract(s.body,'$.case_id') IS NULL "
-                        "AND COALESCE(json_extract(s.body,'$.collection_id'),'') "
+                        "WHERE json_extract(s.body,'$.case_id')=? "
+                        f"AND COALESCE(json_extract(s.body,'$.collection_id'),'') "
                         f"IN ({placeholders})",
-                        allowed,
+                        (case_id, *allowed),
                     ).fetchall()
-                shared_labels = self._decode_sector_label_rows(shared_rows)
-                shared_entry = {"labels": shared_labels, "retrieval": None, "legacy": None}
+
+                rev_pair = (catalog_rev, labels_rev)
                 with self._labels_cache_lock:
-                    if self._labels_cache_rev == rev_pair:
-                        if (
-                            len(self._shared_labels_cache) >= _SECTOR_LABELS_CACHE_MAX
-                            and scope_key not in self._shared_labels_cache
-                        ):
-                            self._shared_labels_cache.pop(next(iter(self._shared_labels_cache)))
-                        self._shared_labels_cache[scope_key] = shared_entry
+                    if self._labels_cache_rev is None or rev_pair > self._labels_cache_rev:
+                        self._shared_labels_cache.clear()
+                        self._case_labels_digest_cache.clear()
+                        self._labels_cache_rev = rev_pair
+                    shared_entry = (
+                        self._shared_labels_cache.get(scope_key)
+                        if self._labels_cache_rev == rev_pair
+                        else None
+                    )
+
+                if shared_entry is None:
+                    if scope_key is None:
+                        shared_rows = conn.execute(
+                            "SELECT t.source_id,t.topics,t.issuer,t.period "
+                            "FROM sources s CROSS JOIN source_sector_labels t ON t.source_id=s.id "
+                            "WHERE json_extract(s.body,'$.case_id') IS NULL"
+                        ).fetchall()
+                    else:
+                        allowed = ("", *scope_key)
+                        placeholders = ",".join("?" for _ in allowed)
+                        shared_rows = conn.execute(
+                            "SELECT t.source_id,t.topics,t.issuer,t.period "
+                            "FROM sources s CROSS JOIN source_sector_labels t ON t.source_id=s.id "
+                            "WHERE json_extract(s.body,'$.case_id') IS NULL "
+                            "AND COALESCE(json_extract(s.body,'$.collection_id'),'') "
+                            f"IN ({placeholders})",
+                            allowed,
+                        ).fetchall()
+                    shared_labels = self._decode_sector_label_rows(shared_rows)
+                    shared_entry = {"labels": shared_labels, "retrieval": None, "legacy": None}
+                    with self._labels_cache_lock:
+                        if self._labels_cache_rev == rev_pair:
+                            if (
+                                len(self._shared_labels_cache) >= _SECTOR_LABELS_CACHE_MAX
+                                and scope_key not in self._shared_labels_cache
+                            ):
+                                self._shared_labels_cache.pop(
+                                    next(iter(self._shared_labels_cache))
+                                )
+                            self._shared_labels_cache[scope_key] = shared_entry
+            finally:
+                if started_tx and conn.in_transaction:
+                    conn.rollback()
 
         own_labels = self._decode_sector_label_rows(own_rows) if own_rows else None
         return rev_pair, scope_key, shared_entry, own_labels

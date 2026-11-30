@@ -201,7 +201,13 @@ class SourceService:
         if run.get("fingerprint") == fingerprint:
             return True
         # Backwards compatibility for runs saved under PR #15 whose fingerprint
-        # embedded the full topics+issuer+period map and stored its digest.
+        # embedded the full topics+issuer+period map and stored its digest:
+        # - Pre-PR #15 runs (no sector_labels_digest, no issuer/period labels) remain
+        #   valid when only topics are added because fingerprint omits sector_labels.
+        # - PR #15 runs remain valid while labels stay unchanged; editing even topics
+        #   alone marks a PR #15 run stale and re-runs the reader once (matching master),
+        #   because the stored legacy digest cannot separate topics from issuer/period.
+        # - Modern PR #18 runs hash only issuer+period, so topics-only edits stay fresh.
         saved_labels_digest = run.get("sector_labels_digest")
         if saved_labels_digest:
             legacy_digest = _library_legacy_labels_digest(
