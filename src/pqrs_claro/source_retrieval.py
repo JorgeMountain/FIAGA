@@ -2229,6 +2229,10 @@ def _same_document_copy_compatible(first, second, *, passages=None):
     strict_validities = {"current", "repealed", "superseded", "historical"}
     if val_a in strict_validities and val_b in strict_validities and val_a != val_b:
         return False
+    if (first.get("validity_from"), first.get("validity_until")) != (
+        second.get("validity_from"), second.get("validity_until")
+    ):
+        return False
     (
         periods_a, _cover_a, issuer_a, dates_a, years_a, acts_a, scope_a, date_a,
     ) = _copy_metadata_signature(first, passages=passages)

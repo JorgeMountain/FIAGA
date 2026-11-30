@@ -19,6 +19,8 @@ class SourceReview(BaseModel):
     reviewed_by: str = Field(min_length=1, max_length=200)
     review_note: str = Field(min_length=1, max_length=3000)
     validity: str
+    validity_from: str | None = Field(default=None, max_length=10)
+    validity_until: str | None = Field(default=None, max_length=10)
     case_id: str | None = None
 
 

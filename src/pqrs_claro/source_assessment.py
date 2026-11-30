@@ -45,6 +45,7 @@ from .source_sufficiency import (
     validated_coverage,
 )
 from .source_uncertainties import ApplicationAssessment, SourceUncertainty, uncertainty_pending
+from .source_validity import validity_check_outcome
 
 
 class _Missing(StrictModel):
@@ -1185,10 +1186,17 @@ class OpenAISourceAssessor:
                     "clarification", message, reason_code="provenance", basis="metadata_only",
                     catalog_check="review_status",
                 )
-            if is_norm and source.get("validity") != "current":
-                message = f"Comprobar la vigencia aplicable de «{title}»."
+            validity_check = validity_check_outcome(source, request)
+            if validity_check["required"]:
+                message = validity_check["message"]
                 add_warning(message)
-                add_missing("norm", message, reason_code="validity", basis="metadata_only")
+                add_missing(
+                    "norm",
+                    message,
+                    reason_code="validity",
+                    basis="metadata_only",
+                    catalog_check=validity_check["catalog_check"],
+                )
             if source.get("needs_review"):
                 location = "sección" if source.get("location_kind") == "section" else "página"
                 message = (

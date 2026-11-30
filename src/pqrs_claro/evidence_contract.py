@@ -365,8 +365,14 @@ def normalize_item(request, raw, sources=(), search_audit=None):
     material = item.get("basis") in {"content_gap", "contradiction"} and not (
         reason == "issued_version" and item.get("catalog_check") == "document_status"
     )
-    scope = ("document" if reason in DOCUMENT_CHECKS and links and not material
-             else request_scope(request))
+    scope = (
+        "document"
+        if reason in DOCUMENT_CHECKS
+        and links
+        and not material
+        and item.get("catalog_check") != "validity_period"
+        else request_scope(request)
+    )
     if reason == "transcription" and item.get("linked_chunk_ids"):
         scope = "passage"
     # Comprobaciones generales del mismo archivo se comparten entre preguntas;

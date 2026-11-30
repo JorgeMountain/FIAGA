@@ -32,6 +32,7 @@ from .source_semantic import (
     ResidentSemanticModel,
     SemanticIndex,
 )
+from .source_validity import case_reference_date
 from .storage import Conflict, now
 
 SOURCE_ANALYSIS_VERSION = 30
@@ -175,7 +176,7 @@ class SourceService:
         return self.verifications.fingerprint(case_id, sources) if self.verifications else None
 
     def _fingerprint_base_inputs(self, case, catalog, sources, collections):
-        return {
+        payload = {
             "identification": case["identification"],
             "document_context": document_context_signature(case),
             "catalog": catalog,
@@ -186,6 +187,9 @@ class SourceService:
             "retrieval": retrieval_signature(self.settings.data_dir),
             "collections": collections,
         }
+        if any(source.get("validity_from") or source.get("validity_until") for source in sources):
+            payload["reference_date"] = case_reference_date(case)
+        return payload
 
     def _matches_fingerprint(
         self,
@@ -465,6 +469,11 @@ class SourceService:
                 "retrieval": retrieval_signature(self.settings.data_dir),
                 "collections": case["allowed_collection_ids"],
             }
+            if any(
+                source.get("validity_from") or source.get("validity_until")
+                for source in sources
+            ):
+                analysis_payload["reference_date"] = case_reference_date(case)
             if has_retrieval_labels:
                 analysis_payload["sector_labels_digest"] = labels_digest
             analysis_fingerprint = digest(analysis_payload)

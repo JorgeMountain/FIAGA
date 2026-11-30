@@ -20,6 +20,7 @@ from .catalog_labels import ADMISSIONS_COLLECTION, admissions_labels, normalized
 from .image_ocr import IMAGE_FORMATS, normalized_image_png
 from .models import DomainError
 from .periods import normalize_period_token
+from .source_validity import parse_iso_date
 from .storage import Conflict, now, write_original
 
 CATEGORIES = {"national_norm", "institutional_norm", "case_evidence", "previous_response"}
@@ -935,13 +936,33 @@ class SourceLibrary:
                 raise
         return {**source, "is_latest": True}
 
-    def review(self, source_id, *, case_id=None, reviewed_by, review_note, validity):
+    def review(
+        self,
+        source_id,
+        *,
+        case_id=None,
+        reviewed_by,
+        review_note,
+        validity,
+        validity_from=None,
+        validity_until=None,
+    ):
         if not reviewed_by.strip() or not review_note.strip():
             raise DomainError(
                 "Indica quién revisó la fuente y cómo comprobó su contenido y procedencia."
             )
         if validity not in {"unknown", "current", "superseded", "not_applicable"}:
             raise DomainError("Selecciona un estado de vigencia válido.")
+        v_from = parse_iso_date(validity_from, label="la fecha inicial de vigencia")
+        v_until = parse_iso_date(validity_until, label="la fecha de corte de vigencia")
+        if (v_from or v_until) and validity != "current":
+            raise DomainError(
+                "El período de vigencia comprobada solo aplica cuando la norma está vigente."
+            )
+        if v_from and v_until and v_from > v_until:
+            raise DomainError(
+                "La fecha inicial de vigencia no puede ser posterior a la fecha de corte."
+            )
         with self.lock:
             source = self.get(source_id, case_id)["source"]
             if (
@@ -949,6 +970,14 @@ class SourceLibrary:
                 and validity == "not_applicable"
             ):
                 raise DomainError("Una norma requiere comprobar vigencia o dejarla pendiente.")
+            if (v_from or v_until) and source["category"] not in {
+                "national_norm",
+                "institutional_norm",
+            }:
+                raise DomainError(
+                    "El período de vigencia comprobada solo aplica a normas nacionales "
+                    "o institucionales."
+                )
             source.update(
                 reviewed_by=reviewed_by.strip()[:200],
                 review_note=review_note.strip()[:3000],
@@ -956,6 +985,14 @@ class SourceLibrary:
                 review_status="reviewed",
                 reviewed_at=now(),
             )
+            if v_from is not None:
+                source["validity_from"] = v_from
+            else:
+                source.pop("validity_from", None)
+            if v_until is not None:
+                source["validity_until"] = v_until
+            else:
+                source.pop("validity_until", None)
             if source.get("collection_id"):
                 source["verification_status"] = "documented"
                 source["verification_note"] = review_note.strip()[:3000]
