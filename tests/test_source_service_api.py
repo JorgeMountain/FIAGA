@@ -1065,3 +1065,413 @@ def test_catalog_period_filter_matches_legacy_and_canonical_spellings_empty_and_
         "/api/sources", params={"period": "Vigencia permanente"}
     ).json()["sources"]
     assert [row["id"] for row in free_rows] == [free_text_id]
+
+
+def test_topics_edit_preserves_saved_search_while_issuer_or_period_invalidates(tmp_path):
+    def make_pdf(text):
+        with pymupdf.open() as document:
+            page = document.new_page()
+            page.insert_textbox((40, 40, 550, 760), text, fontsize=11)
+            return document.tobytes()
+
+    class SingleIdentifier:
+        def identify(self, pages):
+            return Identification(
+                subject="Consulta sobre calendario 2027-1",
+                requests=[
+                    Request(
+                        id="P1",
+                        label="1",
+                        title="Calendario 2027-1",
+                        description="Informe las fechas del calendario 2027-1.",
+                        source_refs=[
+                            SourceRef(
+                                page=1,
+                                line_start=1,
+                                line_end=1,
+                                quote=source_quote(pages, 1, 1, 1),
+                            )
+                        ],
+                    )
+                ],
+            )
+
+    class CountingAssessor:
+        reader_cache_key = "counting-reader"
+
+        def __init__(self):
+            self.calls = 0
+
+        def assess(self, request, candidates):
+            self.calls += 1
+            chosen = candidates[0]
+            return dict(
+                request_id=request["id"],
+                status="references_found",
+                summary=f"Cita {chosen['source_id']}.",
+                supports=[{**chosen, "reason": "Regla vigente.", "role": "rule"}],
+                missing=[],
+                warnings=[],
+            )
+
+    assessor = CountingAssessor()
+    settings = Settings(data_dir=tmp_path / "data", api_key="test-not-real", model="test-model")
+    app = create_app(
+        settings,
+        extractor=PDFExtractor(),
+        identifier=SingleIdentifier(),
+        source_assessor=assessor,
+    )
+    with TestClient(app) as client:
+        lib = app.state.library
+        lib.save_collection({"id": "admisiones", "name": "Admisiones"})
+        src = lib.add(
+            "calendario.pdf",
+            make_pdf("Calendario oficial de admisiones 2027-1 con fechas de inscripción."),
+            title="Calendario 2027-1",
+            category="institutional_norm",
+            origin="Oficial",
+            collection_id="admisiones",
+        )
+        assert client.put(
+            f"/api/sources/{src['id']}/sector",
+            json={
+                "topics": ["Admisiones"],
+                "issuer": "Admisiones",
+                "period": "2027-1",
+                "expected_revision": 0,
+            },
+        ).status_code == 200
+
+        created = client.post(
+            "/api/cases",
+            files={"file": ("peticion.pdf", make_pdf("Fechas 2027-1."), "application/pdf")},
+        ).json()
+        case_id = created["id"]
+        assert client.post(f"/api/cases/{case_id}/analyze").status_code == 202
+        analyzed = wait_case(client, case_id)
+        case = client.post(
+            f"/api/cases/{case_id}/confirm", json={"version": analyzed["version"]}
+        ).json()
+
+        # 1) Initial search saves a valid run.
+        start_search(client, case)
+        first = wait_search(app, client, case_id)
+        assert first["status"] == "ready" and first["stale"] is False
+        assert assessor.calls == 1
+        assert app.state.drafts._current(case_id)[3] is True
+
+        # 2) Editing ONLY topics (adding and clearing) keeps the search valid & reused.
+        assert client.put(
+            f"/api/sources/{src['id']}/sector",
+            json={
+                "topics": ["Admisiones", "Calendario académico", "Examen de admisión"],
+                "issuer": "Admisiones",
+                "period": "2027-1",
+                "expected_revision": 1,
+            },
+        ).status_code == 200
+        after_topics = client.get(f"/api/cases/{case_id}/sources").json()
+        assert after_topics["status"] == "ready"
+        assert after_topics["stale"] is False
+        assert (
+            client.get(f"/api/cases/{case_id}/sources", params={"compact": True}).json()["stale"]
+            is False
+        )
+        assert app.state.drafts._current(case_id)[3] is True
+        start_search(client, case)
+        reused = wait_search(app, client, case_id)
+        assert reused["id"] == first["id"]
+        assert assessor.calls == 1
+
+        assert client.put(
+            f"/api/sources/{src['id']}/sector",
+            json={
+                "topics": [],
+                "issuer": "Admisiones",
+                "period": "2027-1",
+                "expected_revision": 2,
+            },
+        ).status_code == 200
+        assert client.get(f"/api/cases/{case_id}/sources").json()["stale"] is False
+        start_search(client, case)
+        assert wait_search(app, client, case_id)["id"] == first["id"]
+        assert assessor.calls == 1
+
+        # 3) Changing issuer invalidates the saved run and triggers a full recompute.
+        assert client.put(
+            f"/api/sources/{src['id']}/sector",
+            json={
+                "topics": [],
+                "issuer": "Vicerrectoría de Docencia",
+                "period": "2027-1",
+                "expected_revision": 3,
+            },
+        ).status_code == 200
+        after_issuer = client.get(f"/api/cases/{case_id}/sources").json()
+        assert after_issuer["status"] == "stale"
+        assert after_issuer["stale"] is True
+        assert app.state.drafts._current(case_id)[3] is False
+        start_search(client, case)
+        second = wait_search(app, client, case_id)
+        assert second["id"] != first["id"]
+        assert second["status"] == "ready" and second["stale"] is False
+        assert assessor.calls == 2
+
+        # 4) Changing period invalidates the saved run and triggers a full recompute.
+        assert client.put(
+            f"/api/sources/{src['id']}/sector",
+            json={
+                "topics": [],
+                "issuer": "Vicerrectoría de Docencia",
+                "period": "2026-2",
+                "expected_revision": 4,
+            },
+        ).status_code == 200
+        after_period = client.get(f"/api/cases/{case_id}/sources").json()
+        assert after_period["status"] == "stale"
+        assert after_period["stale"] is True
+        start_search(client, case)
+        third = wait_search(app, client, case_id)
+        assert third["id"] != second["id"]
+        assert third["status"] == "ready" and third["stale"] is False
+        assert assessor.calls == 3
+
+
+def test_legacy_pr15_and_pre_pr15_saved_runs_remain_backwards_compatible(tmp_path):
+    from pqrs_claro.source_library import digest
+    from pqrs_claro.source_service import (
+        SOURCE_ANALYSIS_VERSION,
+        _legacy_sector_labels_signature,
+        document_context_signature,
+        retrieval_signature,
+    )
+    from pqrs_claro.storage import now
+
+    def make_pdf(text):
+        with pymupdf.open() as document:
+            page = document.new_page()
+            page.insert_textbox((40, 40, 550, 760), text, fontsize=11)
+            return document.tobytes()
+
+    class SingleIdentifier:
+        def identify(self, pages):
+            return Identification(
+                subject="Consulta sobre matrícula",
+                requests=[
+                    Request(
+                        id="P1",
+                        label="1",
+                        title="Matrícula",
+                        description="Informe requisitos de matrícula.",
+                        source_refs=[
+                            SourceRef(
+                                page=1,
+                                line_start=1,
+                                line_end=1,
+                                quote=source_quote(pages, 1, 1, 1),
+                            )
+                        ],
+                    )
+                ],
+            )
+
+    class CountingAssessor:
+        def __init__(self):
+            self.calls = 0
+
+        def assess(self, request, candidates):
+            self.calls += 1
+            chosen = candidates[0]
+            return dict(
+                request_id=request["id"],
+                status="references_found",
+                summary=f"Cita {chosen['source_id']}.",
+                supports=[{**chosen, "reason": "Regla vigente.", "role": "rule"}],
+                missing=[],
+                warnings=[],
+            )
+
+    assessor = CountingAssessor()
+    settings = Settings(data_dir=tmp_path / "data", api_key="test-not-real", model="test-model")
+    app = create_app(
+        settings,
+        extractor=PDFExtractor(),
+        identifier=SingleIdentifier(),
+        source_assessor=assessor,
+    )
+    with TestClient(app) as client:
+        lib = app.state.library
+        lib.save_collection({"id": "normas", "name": "Normas"})
+        src = lib.add(
+            "reglamento.pdf",
+            make_pdf("Reglamento de matrícula institucional."),
+            title="Reglamento de matrícula",
+            category="institutional_norm",
+            origin="Oficial",
+            collection_id="normas",
+        )
+        created = client.post(
+            "/api/cases",
+            files={
+                "file": (
+                    "peticion.pdf",
+                    make_pdf("Requisitos de matrícula."),
+                    "application/pdf",
+                )
+            },
+        ).json()
+        case_id = created["id"]
+        assert client.post(f"/api/cases/{case_id}/analyze").status_code == 202
+        analyzed = wait_case(client, case_id)
+        case = client.post(
+            f"/api/cases/{case_id}/confirm", json={"version": analyzed["version"]}
+        ).json()
+
+        svc = app.state.sources
+        catalog = svc.catalog(case_id)
+        sources_list, chunks = lib.snapshot(case_id)
+        collections = lib.linked_collections(case_id)
+        base_inputs = {
+            "identification": case["identification"],
+            "document_context": document_context_signature(case),
+            "catalog": catalog,
+            "verifications": svc.verification_fingerprint(case_id, sources_list),
+            "sources": sources_list,
+            "model": settings.model,
+            "analysis_version": SOURCE_ANALYSIS_VERSION,
+            "retrieval": retrieval_signature(settings.data_dir),
+            "collections": collections,
+        }
+
+        def save_synthetic_run(run_id, fp, labels_digest=None):
+            run = dict(
+                id=run_id,
+                case_id=case_id,
+                status="ready",
+                stale=False,
+                fingerprint=fp,
+                analysis_version=SOURCE_ANALYSIS_VERSION,
+                reader_policy=svc.reader_policy(),
+                source_snapshot=sources_list,
+                source_count=len(sources_list),
+                allowed_collection_ids=collections,
+                searched_at=now(),
+                error=None,
+                completed_count=1,
+                total_count=1,
+                results=[
+                    {
+                        "request_id": "P1",
+                        "status": "references_found",
+                        "summary": "Cita previa.",
+                        "supports": [{**chunks[0], "reason": "Regla.", "role": "rule"}],
+                        "missing": [],
+                        "warnings": [],
+                    }
+                ],
+            )
+            if labels_digest is not None:
+                run["sector_labels_digest"] = labels_digest
+            lib.save_run(run)
+
+        # A) Pre-PR15 run (no labels_digest, no labels): adding ONLY topics keeps it valid!
+        save_synthetic_run("pre-pr15-run", digest(base_inputs))
+        assert client.get(f"/api/cases/{case_id}/sources").json()["stale"] is False
+        assert client.put(
+            f"/api/sources/{src['id']}/sector",
+            json={"topics": ["Matrícula"], "issuer": None, "period": None, "expected_revision": 0},
+        ).status_code == 200
+        assert client.get(f"/api/cases/{case_id}/sources").json()["stale"] is False
+        start_search(client, case)
+        assert wait_search(app, client, case_id)["id"] == "pre-pr15-run"
+        assert assessor.calls == 0
+
+        # B) Legacy PR #15 run (topics-only label included in fingerprint & sector_labels_digest):
+        legacy_sig_topics = _legacy_sector_labels_signature(lib.sector_labels(case_id))
+        save_synthetic_run(
+            "pr15-topics-only",
+            digest({**base_inputs, "sector_labels": legacy_sig_topics}),
+            labels_digest=digest(legacy_sig_topics),
+        )
+        assert client.get(f"/api/cases/{case_id}/sources").json()["stale"] is False
+        start_search(client, case)
+        assert wait_search(app, client, case_id)["id"] == "pr15-topics-only"
+        assert assessor.calls == 0
+
+        # C) Legacy PR #15 run (topics + issuer + period included in fingerprint):
+        assert client.put(
+            f"/api/sources/{src['id']}/sector",
+            json={
+                "topics": ["Matrícula"],
+                "issuer": "Consejo Académico",
+                "period": "2027-1",
+                "expected_revision": 1,
+            },
+        ).status_code == 200
+        legacy_sig_full = _legacy_sector_labels_signature(lib.sector_labels(case_id))
+        save_synthetic_run(
+            "pr15-full-labels",
+            digest({**base_inputs, "sector_labels": legacy_sig_full}),
+            labels_digest=digest(legacy_sig_full),
+        )
+        assert client.get(f"/api/cases/{case_id}/sources").json()["stale"] is False
+        assert app.state.drafts._current(case_id)[3] is True
+        start_search(client, case)
+        assert wait_search(app, client, case_id)["id"] == "pr15-full-labels"
+        assert assessor.calls == 0
+
+        # D) Legacy PR #15 compatibility boundary (matches master): editing ONLY topics
+        #    on a saved PR #15 run still marks it stale and re-invokes the reader once,
+        #    because the PR #15 fingerprint hashed topics together with issuer/period.
+        #    Once recomputed into the modern format, subsequent topics-only edits stay fresh.
+        assert client.put(
+            f"/api/sources/{src['id']}/sector",
+            json={
+                "topics": ["Matrícula", "Reglamento estudiantil"],
+                "issuer": "Consejo Académico",
+                "period": "2027-1",
+                "expected_revision": 2,
+            },
+        ).status_code == 200
+        assert client.get(f"/api/cases/{case_id}/sources").json()["stale"] is True
+        assert app.state.drafts._current(case_id)[3] is False
+        start_search(client, case)
+        migrated = wait_search(app, client, case_id)
+        assert migrated["id"] != "pr15-full-labels"
+        assert migrated["status"] == "ready" and migrated["stale"] is False
+        assert assessor.calls == 1
+
+        # After migrating to the modern run, editing topics again reuses the saved run.
+        assert client.put(
+            f"/api/sources/{src['id']}/sector",
+            json={
+                "topics": ["Matrícula"],
+                "issuer": "Consejo Académico",
+                "period": "2027-1",
+                "expected_revision": 3,
+            },
+        ).status_code == 200
+        assert client.get(f"/api/cases/{case_id}/sources").json()["stale"] is False
+        assert app.state.drafts._current(case_id)[3] is True
+        start_search(client, case)
+        assert wait_search(app, client, case_id)["id"] == migrated["id"]
+        assert assessor.calls == 1
+
+        # E) Changing issuer on the modern run invalidates it and recomputes.
+        assert client.put(
+            f"/api/sources/{src['id']}/sector",
+            json={
+                "topics": ["Matrícula"],
+                "issuer": "Consejo Superior",
+                "period": "2027-1",
+                "expected_revision": 4,
+            },
+        ).status_code == 200
+        assert client.get(f"/api/cases/{case_id}/sources").json()["stale"] is True
+        assert app.state.drafts._current(case_id)[3] is False
+        start_search(client, case)
+        modern = wait_search(app, client, case_id)
+        assert modern["id"] != migrated["id"]
+        assert modern["status"] == "ready" and modern["stale"] is False
+        assert assessor.calls == 2

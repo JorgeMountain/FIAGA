@@ -47,6 +47,47 @@ def digest(value):
     ).hexdigest()
 
 
+EMPTY_SECTOR_LABELS_DIGEST = digest({})
+_SECTOR_LABELS_CACHE_MAX = 16
+
+
+def sector_labels_retrieval_signature(labels: dict | None) -> dict:
+    """Canonical retrieval-relevant catalog labels (issuer and period) for RAG freshness."""
+    if not labels:
+        return {}
+    result = {}
+    for source_id in sorted(labels):
+        entry = labels[source_id]
+        if not isinstance(entry, dict):
+            continue
+        issuer = str(entry.get("issuer") or "").strip() or None
+        raw_period = str(entry.get("period") or "").strip()
+        period = normalize_period_token(raw_period) if raw_period else None
+        if issuer or period:
+            result[source_id] = {"issuer": issuer, "period": period}
+    return result
+
+
+def sector_labels_legacy_signature(labels: dict | None) -> dict:
+    """Legacy PR #15 label signature including topics, for reading saved runs."""
+    if not labels:
+        return {}
+    result = {}
+    for source_id in sorted(labels):
+        entry = labels[source_id]
+        if not isinstance(entry, dict):
+            continue
+        topics = sorted(
+            str(topic).strip() for topic in (entry.get("topics") or []) if str(topic).strip()
+        )
+        issuer = str(entry.get("issuer") or "").strip() or None
+        raw_period = str(entry.get("period") or "").strip()
+        period = normalize_period_token(raw_period) if raw_period else None
+        if topics or issuer or period:
+            result[source_id] = {"topics": topics, "issuer": issuer, "period": period}
+    return result
+
+
 def read_source(path, pdf_extractor):
     """PDF conserva páginas; DOCX, TXT e imágenes conservan secciones trazables."""
     path = Path(path)
@@ -212,6 +253,10 @@ class SourceLibrary:
         self.db = Path(data_dir) / "biblioteca.sqlite"
         self.pdf_extractor = pdf_extractor
         self.lock = threading.RLock()
+        self._labels_cache_lock = threading.RLock()
+        self._labels_cache_rev = None
+        self._shared_labels_cache = {}
+        self._case_labels_digest_cache = {}
         with self.connect() as conn:
             conn.executescript("""
                 CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY, document_id TEXT,
@@ -246,8 +291,27 @@ class SourceLibrary:
                     ON sources(COALESCE(json_extract(body,'$.collection_id'),''));
                 CREATE INDEX IF NOT EXISTS sources_case_scope
                     ON sources(json_extract(body,'$.case_id'));
+                CREATE INDEX IF NOT EXISTS sources_scope_id
+                    ON sources(json_extract(body,'$.case_id'),
+                               COALESCE(json_extract(body,'$.collection_id'),''),
+                               id);
                 CREATE INDEX IF NOT EXISTS source_reviews_id ON source_reviews(id);
                 CREATE INDEX IF NOT EXISTS source_runs_case ON source_runs(case_id);
+                CREATE TABLE IF NOT EXISTS source_sector_labels_revision(
+                    id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL);
+                INSERT OR IGNORE INTO source_sector_labels_revision VALUES(1,0);
+                CREATE TRIGGER IF NOT EXISTS sector_labels_rev_added
+                AFTER INSERT ON source_sector_labels BEGIN
+                    UPDATE source_sector_labels_revision SET revision=revision+1 WHERE id=1;
+                END;
+                CREATE TRIGGER IF NOT EXISTS sector_labels_rev_changed
+                AFTER UPDATE ON source_sector_labels BEGIN
+                    UPDATE source_sector_labels_revision SET revision=revision+1 WHERE id=1;
+                END;
+                CREATE TRIGGER IF NOT EXISTS sector_labels_rev_removed
+                AFTER DELETE ON source_sector_labels BEGIN
+                    UPDATE source_sector_labels_revision SET revision=revision+1 WHERE id=1;
+                END;
                 CREATE TABLE IF NOT EXISTS source_catalog_revision(
                     id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL);
                 -- The per-source OCR/index revision restarts on delete/re-import.
@@ -328,22 +392,227 @@ class SourceLibrary:
         collapsed = " ".join(unicodedata.normalize("NFC", str(value)).split())
         return normalize_period_token(collapsed) if collapsed else None
 
-    def sector_labels(self, case_id):
-        """Only version IDs and labels the case can currently read; no pages or chunks."""
+    def sector_labels_revision(self):
+        """Dedicated revision for catalog label changes, including external SQLite edits."""
         with self.connect() as conn:
-            rows = conn.execute(
-                "SELECT t.source_id,t.topics,t.issuer,t.period FROM source_sector_labels t "
-                "CROSS JOIN sources s ON s.id=t.source_id "
-                f"WHERE {_VISIBLE_SOURCE}", {"case_id": case_id},
-            ).fetchall()
+            return conn.execute(
+                "SELECT revision FROM source_sector_labels_revision WHERE id=1"
+            ).fetchone()[0]
+
+    def _ensure_labels_cache(self):
+        if not hasattr(self, "_labels_cache_lock"):
+            self._labels_cache_lock = threading.RLock()
+            self._labels_cache_rev = None
+            self._shared_labels_cache = {}
+            self._case_labels_digest_cache = {}
+
+    @classmethod
+    def _decode_sector_label_rows(cls, rows):
         return {
             sid: {
                 "topics": json.loads(topics),
                 "issuer": issuer,
-                "period": self._canonical_period(period),
+                "period": cls._canonical_period(period),
             }
             for sid, topics, issuer, period in rows
         }
+
+    @staticmethod
+    def _copy_sector_labels(shared_labels, own_labels=None):
+        copied = {
+            sid: {
+                "topics": list(entry["topics"]),
+                "issuer": entry["issuer"],
+                "period": entry["period"],
+            }
+            for sid, entry in shared_labels.items()
+        }
+        if own_labels:
+            for sid, entry in own_labels.items():
+                copied[sid] = {
+                    "topics": list(entry["topics"]),
+                    "issuer": entry["issuer"],
+                    "period": entry["period"],
+                }
+        return copied
+
+    @staticmethod
+    def _retrieval_digest_from_map(labels):
+        ret_sig = sector_labels_retrieval_signature(labels)
+        return (
+            digest(ret_sig) if ret_sig else EMPTY_SECTOR_LABELS_DIGEST,
+            bool(ret_sig),
+        )
+
+    @staticmethod
+    def _legacy_digest_from_map(labels):
+        leg_sig = sector_labels_legacy_signature(labels)
+        return digest(leg_sig) if leg_sig else EMPTY_SECTOR_LABELS_DIGEST
+
+    def _load_sector_labels_bundle(self, case_id):
+        """Load visible sector labels using the covering scope index and a revision-keyed
+        shared-collection cache. Case-own documents (case_id != NULL) are queried separately
+        and never written into the shared cache entry.
+
+        All SQLite reads execute inside a single explicit WAL read transaction (BEGIN) so
+        revision counters, linked collections, own-case labels, and shared labels always
+        come from one consistent snapshot.
+        """
+        self._ensure_labels_cache()
+        with self.connect() as conn:
+            started_tx = not conn.in_transaction
+            if started_tx:
+                conn.execute("BEGIN")
+            try:
+                try:
+                    catalog_rev, labels_rev = conn.execute(
+                        "SELECT "
+                        "(SELECT revision FROM source_catalog_revision WHERE id=1), "
+                        "(SELECT revision FROM source_sector_labels_revision WHERE id=1)"
+                    ).fetchone()
+                except sqlite3.OperationalError:
+                    rows = conn.execute(
+                        "SELECT t.source_id,t.topics,t.issuer,t.period FROM source_sector_labels t "
+                        "CROSS JOIN sources s ON s.id=t.source_id "
+                        f"WHERE {_VISIBLE_SOURCE}",
+                        {"case_id": case_id},
+                    ).fetchall()
+                    labels = self._decode_sector_label_rows(rows)
+                    return None, None, {"labels": labels, "retrieval": None, "legacy": None}, None
+
+                if case_id is None:
+                    scope_key = None
+                    own_rows = ()
+                else:
+                    collections = tuple(
+                        row[0]
+                        for row in conn.execute(
+                            "SELECT collection_id FROM case_source_collections "
+                            "WHERE case_id=? ORDER BY collection_id",
+                            (case_id,),
+                        ).fetchall()
+                    )
+                    scope_key = collections
+                    allowed = ("", *collections)
+                    placeholders = ",".join("?" for _ in allowed)
+                    own_rows = conn.execute(
+                        "SELECT t.source_id,t.topics,t.issuer,t.period "
+                        "FROM sources s CROSS JOIN source_sector_labels t ON t.source_id=s.id "
+                        "WHERE json_extract(s.body,'$.case_id')=? "
+                        f"AND COALESCE(json_extract(s.body,'$.collection_id'),'') "
+                        f"IN ({placeholders})",
+                        (case_id, *allowed),
+                    ).fetchall()
+
+                rev_pair = (catalog_rev, labels_rev)
+                with self._labels_cache_lock:
+                    if self._labels_cache_rev is None or rev_pair > self._labels_cache_rev:
+                        self._shared_labels_cache.clear()
+                        self._case_labels_digest_cache.clear()
+                        self._labels_cache_rev = rev_pair
+                    shared_entry = (
+                        self._shared_labels_cache.get(scope_key)
+                        if self._labels_cache_rev == rev_pair
+                        else None
+                    )
+
+                if shared_entry is None:
+                    if scope_key is None:
+                        shared_rows = conn.execute(
+                            "SELECT t.source_id,t.topics,t.issuer,t.period "
+                            "FROM sources s CROSS JOIN source_sector_labels t ON t.source_id=s.id "
+                            "WHERE json_extract(s.body,'$.case_id') IS NULL"
+                        ).fetchall()
+                    else:
+                        allowed = ("", *scope_key)
+                        placeholders = ",".join("?" for _ in allowed)
+                        shared_rows = conn.execute(
+                            "SELECT t.source_id,t.topics,t.issuer,t.period "
+                            "FROM sources s CROSS JOIN source_sector_labels t ON t.source_id=s.id "
+                            "WHERE json_extract(s.body,'$.case_id') IS NULL "
+                            "AND COALESCE(json_extract(s.body,'$.collection_id'),'') "
+                            f"IN ({placeholders})",
+                            allowed,
+                        ).fetchall()
+                    shared_labels = self._decode_sector_label_rows(shared_rows)
+                    shared_entry = {"labels": shared_labels, "retrieval": None, "legacy": None}
+                    with self._labels_cache_lock:
+                        if self._labels_cache_rev == rev_pair:
+                            if (
+                                len(self._shared_labels_cache) >= _SECTOR_LABELS_CACHE_MAX
+                                and scope_key not in self._shared_labels_cache
+                            ):
+                                self._shared_labels_cache.pop(
+                                    next(iter(self._shared_labels_cache))
+                                )
+                            self._shared_labels_cache[scope_key] = shared_entry
+            finally:
+                if started_tx and conn.in_transaction:
+                    conn.rollback()
+
+        own_labels = self._decode_sector_label_rows(own_rows) if own_rows else None
+        return rev_pair, scope_key, shared_entry, own_labels
+
+    def _cached_bundle_digest(self, case_id, bundle, kind):
+        rev_pair, scope_key, shared_entry, own_labels = bundle
+        compute = (
+            self._retrieval_digest_from_map
+            if kind == "retrieval"
+            else self._legacy_digest_from_map
+        )
+        if not own_labels:
+            cached = shared_entry[kind]
+            if cached is not None:
+                return cached
+            value = compute(shared_entry["labels"])
+            with self._labels_cache_lock:
+                shared_entry[kind] = value
+            return value
+
+        case_key = (scope_key, case_id)
+        if rev_pair is not None:
+            with self._labels_cache_lock:
+                if self._labels_cache_rev == rev_pair:
+                    entry = self._case_labels_digest_cache.get(case_key)
+                    if entry and entry.get(kind) is not None:
+                        return entry[kind]
+        merged = {**shared_entry["labels"], **own_labels}
+        value = compute(merged)
+        if rev_pair is not None:
+            with self._labels_cache_lock:
+                if self._labels_cache_rev == rev_pair:
+                    if (
+                        len(self._case_labels_digest_cache) >= _SECTOR_LABELS_CACHE_MAX
+                        and case_key not in self._case_labels_digest_cache
+                    ):
+                        self._case_labels_digest_cache.pop(
+                            next(iter(self._case_labels_digest_cache))
+                        )
+                    entry = self._case_labels_digest_cache.setdefault(case_key, {})
+                    entry[kind] = value
+        return value
+
+    def sector_labels(self, case_id):
+        """Only version IDs and labels the case can currently read; no pages or chunks."""
+        _, _, shared_entry, own_labels = self._load_sector_labels_bundle(case_id)
+        return self._copy_sector_labels(shared_entry["labels"], own_labels)
+
+    def sector_labels_retrieval_digest(self, case_id):
+        """Return (retrieval_digest, has_retrieval_labels) for issuer/period labels only."""
+        bundle = self._load_sector_labels_bundle(case_id)
+        return self._cached_bundle_digest(case_id, bundle, "retrieval")
+
+    def sector_labels_legacy_digest(self, case_id):
+        """Return the legacy PR #15 digest (including topics), computed lazily on demand."""
+        bundle = self._load_sector_labels_bundle(case_id)
+        return self._cached_bundle_digest(case_id, bundle, "legacy")
+
+    def sector_labels_snapshot(self, case_id):
+        """Return (labels_copy, (retrieval_digest, has_retrieval_labels)) from one snapshot."""
+        bundle = self._load_sector_labels_bundle(case_id)
+        _, _, shared_entry, own_labels = bundle
+        ret_info = self._cached_bundle_digest(case_id, bundle, "retrieval")
+        return self._copy_sector_labels(shared_entry["labels"], own_labels), ret_info
 
     def catalog_sources(self, case_id=None, *, topic=None, issuer=None, period=None):
         """An empty filter value selects documents whose corresponding field is unknown."""

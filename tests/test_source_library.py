@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
+import threading
+from contextlib import contextmanager
 from io import BytesIO
 
 import pymupdf
@@ -336,3 +339,331 @@ def test_tampered_original_blocks_download_and_search_snapshot(library):
         library.original(source["id"])
     with pytest.raises(DomainError, match="original cambió"):
         library.snapshot("case-a")
+
+
+def test_sector_labels_cache_isolates_case_own_documents_and_external_edits(library):
+    library.save_collection({"id": "col-a", "name": "Colección A"})
+    library.save_collection({"id": "col-b", "name": "Colección B"})
+    shared = add_text(library, "Norma compartida.", title="Norma A", collection_id="col-a")
+    own_a = add_text(
+        library,
+        "Soporte privado del expediente A.",
+        title="Soporte A",
+        category="case_evidence",
+        case_id="case-a",
+    )
+    library.link_collections("case-a", ["col-a", "col-b"])
+    library.link_collections("case-b", ["col-a", "col-b"])
+
+    cat_rev_before = library.catalog_revision()
+    lbl_rev_before = library.sector_labels_revision()
+    library.update_sector_labels(
+        shared["id"], topics=["Admisiones"], issuer="Consejo Superior", period="2027-1",
+        expected_revision=0,
+    )
+    # Editing labels bumps sector_labels_revision without bumping catalog_revision.
+    assert library.catalog_revision() == cat_rev_before
+    assert library.sector_labels_revision() > lbl_rev_before
+
+    # Warm shared cache via case-b, then label case-a's own document.
+    dig_b_before = library.sector_labels_retrieval_digest("case-b")
+    assert set(library.sector_labels("case-b")) == {shared["id"]}
+
+    library.update_sector_labels(
+        own_a["id"],
+        topics=["Matrícula"],
+        issuer="Facultad de Ingeniería",
+        period="2027-2",
+        expected_revision=0,
+        case_id="case-a",
+    )
+    # Warm cache via case-a first, then confirm case-b NEVER sees case-a's own document.
+    labels_a = library.sector_labels("case-a")
+    dig_a = library.sector_labels_retrieval_digest("case-a")
+    labels_b = library.sector_labels("case-b")
+    dig_b_after = library.sector_labels_retrieval_digest("case-b")
+
+    assert set(labels_a) == {shared["id"], own_a["id"]}
+    assert set(labels_b) == {shared["id"]}
+    assert own_a["id"] not in labels_b
+    assert dig_a != dig_b_after
+    assert dig_b_after == dig_b_before
+
+    # Caller mutations to returned dicts/lists must never poison the shared cache.
+    labels_b[shared["id"]]["topics"].append("Mutación externa")
+    labels_b["inexistente"] = {"topics": ["X"], "issuer": "Y", "period": "2027-1"}
+    fresh_b = library.sector_labels("case-b")
+    assert fresh_b[shared["id"]]["topics"] == ["Admisiones"]
+    assert "inexistente" not in fresh_b
+
+    # External SQLite edits invalidate the cache via triggers on source_sector_labels.
+    lbl_rev_mid = library.sector_labels_revision()
+    with sqlite3.connect(library.db) as conn:
+        conn.execute(
+            "UPDATE source_sector_labels SET issuer=?, period=? WHERE source_id=?",
+            ("Consejo Académico", "2026/2", shared["id"]),
+        )
+    assert library.sector_labels_revision() > lbl_rev_mid
+    assert library.catalog_revision() == cat_rev_before
+    updated_b = library.sector_labels("case-b")
+    assert updated_b[shared["id"]]["issuer"] == "Consejo Académico"
+    assert updated_b[shared["id"]]["period"] == "2026-2"
+    assert library.sector_labels_retrieval_digest("case-b") != dig_b_after
+
+    # Verify covering index sources_scope_id is selected by SQLite for shared and own queries.
+    with library.connect() as conn:
+        shared_plan = [
+            row[3]
+            for row in conn.execute(
+                "EXPLAIN QUERY PLAN SELECT t.source_id,t.topics,t.issuer,t.period "
+                "FROM sources s CROSS JOIN source_sector_labels t ON t.source_id=s.id "
+                "WHERE json_extract(s.body,'$.case_id') IS NULL "
+                "AND COALESCE(json_extract(s.body,'$.collection_id'),'') IN ('','col-a','col-b')"
+            ).fetchall()
+        ]
+        own_plan = [
+            row[3]
+            for row in conn.execute(
+                "EXPLAIN QUERY PLAN SELECT t.source_id,t.topics,t.issuer,t.period "
+                "FROM sources s CROSS JOIN source_sector_labels t ON t.source_id=s.id "
+                "WHERE json_extract(s.body,'$.case_id')=? "
+                "AND COALESCE(json_extract(s.body,'$.collection_id'),'') IN ('','col-a','col-b')",
+                ("case-a",),
+            ).fetchall()
+        ]
+    assert any("COVERING INDEX sources_scope_id" in step for step in shared_plan)
+    assert any("COVERING INDEX sources_scope_id" in step for step in own_plan)
+
+
+def test_sector_labels_gracefully_reads_unmigrated_readonly_db(tmp_path):
+    lib = SourceLibrary(tmp_path / "data", PDFExtractor())
+    lib.save_collection({"id": "c1", "name": "C1"})
+    src = add_text(lib, "Texto.", title="Doc", collection_id="c1")
+    lib.link_collections("case-ro", ["c1"])
+    lib.update_sector_labels(
+        src["id"], topics=["Normativa"], issuer="Secretaría General", period="2027/1",
+        expected_revision=0,
+    )
+    expected_labels = lib.sector_labels("case-ro")
+    expected_ret = lib.sector_labels_retrieval_digest("case-ro")
+    expected_leg = lib.sector_labels_legacy_digest("case-ro")
+
+    # Drop new index & revision table to simulate an unmigrated read-only database.
+    with sqlite3.connect(lib.db) as conn:
+        conn.executescript("""
+            DROP TRIGGER IF EXISTS sector_labels_rev_added;
+            DROP TRIGGER IF EXISTS sector_labels_rev_changed;
+            DROP TRIGGER IF EXISTS sector_labels_rev_removed;
+            DROP TABLE IF EXISTS source_sector_labels_revision;
+            DROP INDEX IF EXISTS sources_scope_id;
+        """)
+
+    class ReadOnlyUnmigrated(SourceLibrary):
+        def __init__(self, db_path):
+            self.db = db_path
+            self.root = tmp_path / "data" / "library"
+            self.pdf_extractor = None
+            self.lock = threading.RLock()
+
+        @contextmanager
+        def connect(self):
+            conn = sqlite3.connect(f"file:{self.db.as_posix()}?mode=ro", uri=True, timeout=15)
+            try:
+                yield conn
+            finally:
+                conn.close()
+
+    ro = ReadOnlyUnmigrated(lib.db)
+    assert ro.sector_labels("case-ro") == expected_labels
+    assert ro.sector_labels_retrieval_digest("case-ro") == expected_ret
+    assert ro.sector_labels_legacy_digest("case-ro") == expected_leg
+
+
+def test_sector_labels_snapshot_remains_coherent_under_concurrent_edit_and_scope_changes(tmp_path):
+    from pqrs_claro.source_library import digest, sector_labels_retrieval_signature
+
+    data_dir = tmp_path / "data"
+    writer = SourceLibrary(data_dir, PDFExtractor())
+    reader = SourceLibrary(data_dir, PDFExtractor())
+    writer.save_collection({"id": "col-a", "name": "Colección A"})
+    writer.save_collection({"id": "col-b", "name": "Colección B"})
+
+    shared_a = add_text(writer, "Norma A.", title="Norma A", collection_id="col-a")
+    shared_b = add_text(writer, "Norma B.", title="Norma B", collection_id="col-b")
+    own_a = writer.add(
+        "propio_a.txt",
+        b"Documento propio de case-a.",
+        title="Propio A",
+        category="case_evidence",
+        origin="Prueba local",
+        case_id="case-a",
+    )
+    own_b = writer.add(
+        "propio_b.txt",
+        b"Documento propio de case-b.",
+        title="Propio B",
+        category="case_evidence",
+        origin="Prueba local",
+        case_id="case-b",
+    )
+    writer.link_collections("case-a", ["col-a", "col-b"])
+    writer.link_collections("case-b", ["col-a", "col-b"])
+
+    writer.update_sector_labels(
+        shared_a["id"], topics=["Admisiones"], issuer="Consejo Académico", period="2027-1",
+        expected_revision=0,
+    )
+    writer.update_sector_labels(
+        shared_b["id"], topics=["Posgrado"], issuer="Consejo Superior", period="2026-2",
+        expected_revision=0,
+    )
+    writer.update_sector_labels(
+        own_a["id"], topics=["Trámite A"], issuer="Emisor A", period="2027-1",
+        expected_revision=0, case_id="case-a",
+    )
+    writer.update_sector_labels(
+        own_b["id"], topics=["Trámite B"], issuer="Emisor Propietario B", period="2026-1",
+        expected_revision=0, case_id="case-b",
+    )
+
+    # 1) Warm cache on reader and save pre-edit digest.
+    warm_labels, (warm_digest, has_warm) = reader.sector_labels_snapshot("case-a")
+    assert has_warm is True
+    assert warm_labels[own_a["id"]]["issuer"] == "Emisor A"
+    assert warm_digest == digest(sector_labels_retrieval_signature(warm_labels))
+
+    # 2) Deterministic concurrent edit during sector_labels_snapshot("case-a"):
+    #    fire writer.update_sector_labels() right as case_source_collections is queried.
+    fired = {"count": 0}
+    orig_connect = reader.connect
+
+    @contextmanager
+    def traced_connect():
+        with orig_connect() as conn:
+            def on_sql(sql):
+                if (
+                    fired["count"] == 0
+                    and "SELECT collection_id FROM case_source_collections" in sql
+                ):
+                    fired["count"] += 1
+                    writer.update_sector_labels(
+                        own_a["id"],
+                        topics=["Trámite A"],
+                        issuer="Emisor B",
+                        period="2027-1",
+                        expected_revision=1,
+                        case_id="case-a",
+                    )
+
+            conn.set_trace_callback(on_sql)
+            try:
+                yield conn
+            finally:
+                conn.set_trace_callback(None)
+
+    reader.connect = traced_connect
+    try:
+        labels, (returned_digest, has_labels) = reader.sector_labels_snapshot("case-a")
+    finally:
+        reader.connect = orig_connect
+
+    assert fired["count"] == 1
+    assert has_labels is True
+    assert labels[own_a["id"]]["issuer"] in {"Emisor A", "Emisor B"}
+    # Digest MUST match the exact labels map returned in this snapshot (never mixed!).
+    assert returned_digest == digest(sector_labels_retrieval_signature(labels))
+
+    # Next read observes the committed post-edit snapshot coherently.
+    after_labels, (after_digest, _) = reader.sector_labels_snapshot("case-a")
+    assert after_labels[own_a["id"]]["issuer"] == "Emisor B"
+    assert after_digest == digest(sector_labels_retrieval_signature(after_labels))
+    assert after_digest != warm_digest
+
+    # 3) Two cases with the same collections keep distinct own-case documents isolated.
+    labels_b, (digest_b, _) = reader.sector_labels_snapshot("case-b")
+    assert own_b["id"] in labels_b and own_a["id"] not in labels_b
+    assert own_a["id"] in after_labels and own_b["id"] not in after_labels
+    assert digest_b == digest(sector_labels_retrieval_signature(labels_b))
+    assert digest_b != after_digest
+
+    # 4) Topics-only edit leaves retrieval digest unchanged; issuer/period edits change it.
+    writer.update_sector_labels(
+        own_a["id"],
+        topics=["Trámite A", "Tema extra"],
+        issuer="Emisor B",
+        period="2027-1",
+        expected_revision=2,
+        case_id="case-a",
+    )
+    topics_labels, (topics_digest, _) = reader.sector_labels_snapshot("case-a")
+    assert topics_labels[own_a["id"]]["topics"] == ["Tema extra", "Trámite A"]
+    assert topics_digest == after_digest
+
+    writer.update_sector_labels(
+        own_a["id"],
+        topics=["Trámite A", "Tema extra"],
+        issuer="Emisor B",
+        period="2027-2",
+        expected_revision=3,
+        case_id="case-a",
+    )
+    period_labels, (period_digest, _) = reader.sector_labels_snapshot("case-a")
+    assert period_labels[own_a["id"]]["period"] == "2027-2"
+    assert period_digest == digest(sector_labels_retrieval_signature(period_labels))
+    assert period_digest != after_digest
+
+    # 5) Revoking a collection immediately drops its labels and updates the digest.
+    writer.link_collections("case-a", ["col-a"])
+    revoked_labels, (revoked_digest, _) = reader.sector_labels_snapshot("case-a")
+    assert shared_a["id"] in revoked_labels
+    assert shared_b["id"] not in revoked_labels
+    assert own_a["id"] in revoked_labels
+    assert revoked_digest == digest(sector_labels_retrieval_signature(revoked_labels))
+    assert revoked_digest != period_digest
+    # case-b still sees col-b unaffected.
+    still_b, (still_b_digest, _) = reader.sector_labels_snapshot("case-b")
+    assert shared_b["id"] in still_b
+    assert still_b_digest == digest_b
+
+    # 6) Concurrent edit on a shared document during a cold cache miss must never poison
+    #    the shared cache entry under the older revision.
+    fresh_reader = SourceLibrary(data_dir, PDFExtractor())
+    shared_fired = {"count": 0}
+    orig_fresh_connect = fresh_reader.connect
+
+    @contextmanager
+    def traced_shared_connect():
+        with orig_fresh_connect() as conn:
+            def on_sql(sql):
+                if (
+                    shared_fired["count"] == 0
+                    and "json_extract(s.body,'$.case_id') IS NULL" in sql
+                ):
+                    shared_fired["count"] += 1
+                    writer.update_sector_labels(
+                        shared_a["id"],
+                        topics=["Admisiones"],
+                        issuer="Rectoría",
+                        period="2027-1",
+                        expected_revision=1,
+                    )
+
+            conn.set_trace_callback(on_sql)
+            try:
+                yield conn
+            finally:
+                conn.set_trace_callback(None)
+
+    fresh_reader.connect = traced_shared_connect
+    try:
+        mid_labels, (mid_digest, _) = fresh_reader.sector_labels_snapshot("case-b")
+    finally:
+        fresh_reader.connect = orig_fresh_connect
+
+    assert shared_fired["count"] == 1
+    assert mid_labels[shared_a["id"]]["issuer"] in {"Consejo Académico", "Rectoría"}
+    assert mid_digest == digest(sector_labels_retrieval_signature(mid_labels))
+
+    final_labels, (final_digest, _) = fresh_reader.sector_labels_snapshot("case-b")
+    assert final_labels[shared_a["id"]]["issuer"] == "Rectoría"
+    assert final_digest == digest(sector_labels_retrieval_signature(final_labels))

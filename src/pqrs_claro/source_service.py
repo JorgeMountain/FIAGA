@@ -12,13 +12,17 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from .config import MAX_SOURCE_CONCURRENCY, Settings
 from .evidence_contract import apply_evidence_contract, catalog_audit, group_checks
 from .performance_metrics import operation, submit_context, track_case
-from .periods import normalize_period_token
 from .request_intent import classify_request_intent
 from .service import user_error
 from .source_assessment import OpenAISourceAssessor
 from .source_context import CONTEXT_VERSION, build_source_requests
 from .source_graph import build_source_graph
-from .source_library import digest
+from .source_library import (
+    EMPTY_SECTOR_LABELS_DIGEST,
+    digest,
+    sector_labels_legacy_signature,
+    sector_labels_retrieval_signature,
+)
 from .source_passages import PASSAGE_SELECTION_VERSION, diagnostic
 from .source_retrieval import RetrievalIndex, retrieve
 from .source_semantic import (
@@ -89,24 +93,51 @@ def _matches_reader(run, policy, *, viewing_saved=False):
             and (policy["provider"] == "openai" or policy["reader"] is None))
 
 
-def _sector_labels_signature(labels: dict | None) -> dict:
-    """Canonical semantic view of catalog labels for run freshness and cache keys."""
-    if not labels:
-        return {}
-    result = {}
-    for source_id in sorted(labels):
-        entry = labels[source_id]
-        if not isinstance(entry, dict):
-            continue
-        topics = sorted(
-            str(topic).strip() for topic in (entry.get("topics") or []) if str(topic).strip()
-        )
-        issuer = str(entry.get("issuer") or "").strip() or None
-        raw_period = str(entry.get("period") or "").strip()
-        period = normalize_period_token(raw_period) if raw_period else None
-        if topics or issuer or period:
-            result[source_id] = {"topics": topics, "issuer": issuer, "period": period}
-    return result
+_sector_labels_signature = sector_labels_retrieval_signature
+_legacy_sector_labels_signature = sector_labels_legacy_signature
+
+
+def _retrieval_labels_digest_from_map(labels: dict | None) -> tuple[str, bool]:
+    ret_sig = _sector_labels_signature(labels)
+    return (
+        digest(ret_sig) if ret_sig else EMPTY_SECTOR_LABELS_DIGEST,
+        bool(ret_sig),
+    )
+
+
+def _legacy_labels_digest_from_map(labels: dict | None) -> str:
+    leg_sig = _legacy_sector_labels_signature(labels)
+    return digest(leg_sig) if leg_sig else EMPTY_SECTOR_LABELS_DIGEST
+
+
+def _library_retrieval_labels_digest(library, case_id) -> tuple[str, bool]:
+    if hasattr(library, "sector_labels_retrieval_digest"):
+        return library.sector_labels_retrieval_digest(case_id)
+    return _retrieval_labels_digest_from_map(library.sector_labels(case_id))
+
+
+def _library_legacy_labels_digest(library, case_id, *, sector_labels=None) -> str:
+    if sector_labels is not None:
+        return _legacy_labels_digest_from_map(sector_labels)
+    if hasattr(library, "sector_labels_legacy_digest"):
+        return library.sector_labels_legacy_digest(case_id)
+    return _legacy_labels_digest_from_map(library.sector_labels(case_id))
+
+
+def _library_sector_labels_snapshot(library, case_id) -> tuple[dict, tuple[str, bool]]:
+    if hasattr(library, "sector_labels_snapshot"):
+        return library.sector_labels_snapshot(case_id)
+    labels = library.sector_labels(case_id)
+    return labels, _retrieval_labels_digest_from_map(labels)
+
+
+def _fingerprint_with_labels(
+    base_inputs: dict, labels_digest: str, has_retrieval_labels: bool
+) -> str:
+    payload = dict(base_inputs)
+    if has_retrieval_labels:
+        payload["sector_labels_digest"] = labels_digest
+    return digest(payload)
 
 
 class SourceService:
@@ -143,31 +174,93 @@ class SourceService:
     def verification_fingerprint(self, case_id, sources):
         return self.verifications.fingerprint(case_id, sources) if self.verifications else None
 
-    def inputs(self, case_id, *, _catalog=None, _sector_labels=None):
+    def _fingerprint_base_inputs(self, case, catalog, sources, collections):
+        return {
+            "identification": case["identification"],
+            "document_context": document_context_signature(case),
+            "catalog": catalog,
+            "verifications": self.verification_fingerprint(case["id"], sources),
+            "sources": sources,
+            "model": self.settings.model,
+            "analysis_version": SOURCE_ANALYSIS_VERSION,
+            "retrieval": retrieval_signature(self.settings.data_dir),
+            "collections": collections,
+        }
+
+    def _matches_fingerprint(
+        self,
+        run,
+        fingerprint,
+        base_inputs,
+        case_id,
+        *,
+        sector_labels=None,
+    ):
+        if not run:
+            return False
+        if run.get("fingerprint") == fingerprint:
+            return True
+        # Backwards compatibility for runs saved under PR #15 whose fingerprint
+        # embedded the full topics+issuer+period map and stored its digest:
+        # - Pre-PR #15 runs (no sector_labels_digest, no issuer/period labels) remain
+        #   valid when only topics are added because fingerprint omits sector_labels.
+        # - PR #15 runs remain valid while labels stay unchanged; editing even topics
+        #   alone marks a PR #15 run stale and re-runs the reader once (matching master),
+        #   because the stored legacy digest cannot separate topics from issuer/period.
+        # - Modern PR #18 runs hash only issuer+period, so topics-only edits stay fresh.
+        saved_labels_digest = run.get("sector_labels_digest")
+        if saved_labels_digest:
+            legacy_digest = _library_legacy_labels_digest(
+                self.library, case_id, sector_labels=sector_labels
+            )
+            if saved_labels_digest == legacy_digest:
+                labels = (
+                    self.library.sector_labels(case_id)
+                    if sector_labels is None
+                    else sector_labels
+                )
+                legacy_sig = _legacy_sector_labels_signature(labels)
+                legacy_inputs = dict(base_inputs)
+                if legacy_sig:
+                    legacy_inputs["sector_labels"] = legacy_sig
+                return run.get("fingerprint") == digest(legacy_inputs)
+        return False
+
+    def _inputs_bundle(self, case_id, *, _catalog=None, _sector_labels=None, _retrieval_info=None):
         with self.library.lock:
             case = self.cases.get(case_id)
             case["allowed_collection_ids"] = self.library.linked_collections(case_id)
             sources, chunks = self.library.snapshot(case_id)
-            labels = (
-                self.library.sector_labels(case_id)
-                if _sector_labels is None
-                else _sector_labels
+            catalog = self.catalog(case_id) if _catalog is None else _catalog
+            if _retrieval_info is not None:
+                labels_digest, has_retrieval_labels = _retrieval_info
+            elif _sector_labels is not None:
+                labels_digest, has_retrieval_labels = _retrieval_labels_digest_from_map(
+                    _sector_labels
+                )
+            else:
+                labels_digest, has_retrieval_labels = _library_retrieval_labels_digest(
+                    self.library, case_id
+                )
+            base_inputs = self._fingerprint_base_inputs(
+                case, catalog, sources, case["allowed_collection_ids"]
             )
-            labels_sig = _sector_labels_signature(labels)
-            fingerprint_payload = {
-                "identification": case["identification"],
-                "document_context": document_context_signature(case),
-                "catalog": self.catalog(case_id) if _catalog is None else _catalog,
-                "verifications": self.verification_fingerprint(case_id, sources),
-                "sources": sources,
-                "model": self.settings.model,
-                "analysis_version": SOURCE_ANALYSIS_VERSION,
-                "retrieval": retrieval_signature(self.settings.data_dir),
-                "collections": case["allowed_collection_ids"],
-            }
-            if labels_sig:
-                fingerprint_payload["sector_labels"] = labels_sig
-            fingerprint = digest(fingerprint_payload)
+            fingerprint = _fingerprint_with_labels(
+                base_inputs, labels_digest, has_retrieval_labels
+            )
+        return (
+            case,
+            sources,
+            chunks,
+            fingerprint,
+            base_inputs,
+            (labels_digest, has_retrieval_labels),
+        )
+
+    def inputs(self, case_id, *, _catalog=None, _sector_labels=None):
+        case, sources, chunks, fingerprint, _, _ = self._inputs_bundle(
+            case_id, _catalog=_catalog, _sector_labels=_sector_labels
+        )
         return case, sources, chunks, fingerprint
 
     def progress(self, case_id):
@@ -215,20 +308,13 @@ class SourceService:
                 source_count=len(sources), searched_at=run.get("searched_at"),
                 error=None, completed_count=0, total_count=case["request_count"],
             )
-        labels_sig = _sector_labels_signature(self.library.sector_labels(case_id))
-        fingerprint_inputs = {
-            "identification": case["identification"],
-            "document_context": document_context_signature(case),
-            "catalog": catalog,
-            "verifications": self.verification_fingerprint(case_id, sources),
-            "sources": sources,
-            "model": self.settings.model,
-            "analysis_version": SOURCE_ANALYSIS_VERSION,
-            "retrieval": retrieval_signature(self.settings.data_dir),
-            "collections": collections,
-        }
-        if labels_sig:
-            fingerprint_inputs["sector_labels"] = labels_sig
+        labels_digest, has_retrieval_labels = _library_retrieval_labels_digest(
+            self.library, case_id
+        )
+        base_inputs = self._fingerprint_base_inputs(case, catalog, sources, collections)
+        fingerprint_inputs = dict(base_inputs)
+        if has_retrieval_labels:
+            fingerprint_inputs["sector_labels_digest"] = labels_digest
         fingerprint = digest(fingerprint_inputs)
         if not run:
             return dict(
@@ -241,7 +327,12 @@ class SourceService:
                 total_count=case["request_count"],
                 stale=False,
             )
-        stale = run["fingerprint"] != fingerprint
+        stale = not self._matches_fingerprint(
+            run,
+            fingerprint,
+            base_inputs,
+            case_id,
+        )
         # Compatibilidad hacia atrás cuando un resultado válido de una versión previa
         # de análisis ya encontró respaldos completos sin errores bajo las mismas entradas.
         if (stale and SOURCE_ANALYSIS_VERSION in {15, 16, 17, 18, 19, 20}
@@ -274,11 +365,17 @@ class SourceService:
         }
 
     def validate_failed_retry(self, case_id, version):
-        case, _, _, fingerprint = self.inputs(case_id)
+        case, _, _, fingerprint, base_inputs, _ = self._inputs_bundle(case_id)
         previous = self.library.latest_run(case_id)
         if case["version"] != version or case["status"] != "confirmed":
             raise Conflict("El expediente cambió. Revisa las solicitudes antes de continuar.")
-        if (not previous or previous["fingerprint"] != fingerprint
+        if (not previous
+                or not self._matches_fingerprint(
+                    previous,
+                    fingerprint,
+                    base_inputs,
+                    case_id,
+                )
                 or not _matches_reader(previous, self.reader_policy())
                 or previous["status"] == "running"):
             raise Conflict("Las fuentes o el expediente cambiaron. Actualiza la búsqueda completa.")
@@ -298,12 +395,15 @@ class SourceService:
             # same permission snapshot, including catalog-only documents and checks.
             with self.library.lock:
                 catalog = self.catalog(case_id)
-                sector_labels = self.library.sector_labels(case_id)
-                case, sources, chunks, fingerprint = self.inputs(
-                    case_id, _catalog=catalog, _sector_labels=sector_labels
+                sector_labels, retrieval_info = _library_sector_labels_snapshot(
+                    self.library, case_id
+                )
+                case, sources, chunks, fingerprint, base_inputs, _ = self._inputs_bundle(
+                    case_id, _catalog=catalog, _retrieval_info=retrieval_info
                 )
                 applications = (self.verifications.active_applications(case, sources)
                                 if self.verifications else [])
+            labels_digest, has_retrieval_labels = retrieval_info
             if case["status"] != "confirmed":
                 raise Conflict("Confirma primero las solicitudes identificadas.")
             if case["version"] != version:
@@ -324,8 +424,15 @@ class SourceService:
                 raise Conflict("Elige reintentar los errores o actualizar todo el análisis.")
             if retry_failed_only:
                 previous = self.validate_failed_retry(case_id, version)
-                if previous["fingerprint"] != fingerprint:
-                    raise Conflict("Las fuentes cambiaron. Actualiza la búsqueda completa.")
+            matches_previous = self._matches_fingerprint(
+                previous,
+                fingerprint,
+                base_inputs,
+                case_id,
+                sector_labels=sector_labels,
+            )
+            if retry_failed_only and not matches_previous:
+                raise Conflict("Las fuentes cambiaron. Actualiza la búsqueda completa.")
             retry_semantic = (
                 previous and previous.get("retrieval_warning")
                 and retrieval_signature(self.settings.data_dir)["semantic_installed"]
@@ -334,21 +441,19 @@ class SourceService:
                 previous
                 and not retry_analysis
                 and not retry_failed_only
-                and previous["fingerprint"] == fingerprint
+                and matches_previous
                 and _matches_reader(previous, reader_policy)
                 and previous["status"] == "ready"
                 and not retry_semantic
             ):
                 return self.get(case_id)
             retrieval_attempt = ""
-            if previous and previous["fingerprint"] == fingerprint:
+            if previous and matches_previous:
                 retrieval_attempt = previous.get("retrieval_attempt", "")
             if retry_semantic or retry_analysis or retry_failed_only:
                 retrieval_attempt = uuid4().hex
             # La aplicación de una comprobación humana cambia el resultado, pero
             # no exige repetir recuperación/IA de fuentes idénticas.
-            labels_sig = _sector_labels_signature(sector_labels)
-            labels_digest = digest(labels_sig)
             analysis_payload = {
                 "analysis_version": SOURCE_ANALYSIS_VERSION,
                 "reader_policy": reader_policy,
@@ -360,17 +465,31 @@ class SourceService:
                 "retrieval": retrieval_signature(self.settings.data_dir),
                 "collections": case["allowed_collection_ids"],
             }
-            if labels_sig:
-                analysis_payload["sector_labels"] = labels_sig
+            if has_retrieval_labels:
+                analysis_payload["sector_labels_digest"] = labels_digest
             analysis_fingerprint = digest(analysis_payload)
             retained = ([deepcopy(r) for r in previous["results"] if r["status"] != "error"]
                         if retry_failed_only else [])
             retry_ids = ([r["request_id"] for r in previous["results"] if r["status"] == "error"]
                          if retry_failed_only else [])
             prior_read = None
-            same_labels = (
+            saved_labels_digest = (
+                previous.get("sector_labels_digest", EMPTY_SECTOR_LABELS_DIGEST)
+                if previous
+                else None
+            )
+            same_labels = bool(
                 previous
-                and previous.get("sector_labels_digest", digest({})) == labels_digest
+                and (
+                    saved_labels_digest == labels_digest
+                    or (
+                        "sector_labels_digest" in previous
+                        and saved_labels_digest
+                        == _library_legacy_labels_digest(
+                            self.library, case_id, sector_labels=sector_labels
+                        )
+                    )
+                )
             )
             if (reader_policy["reader"] and previous and previous.get("status") == "ready"
                     and previous.get("reader_policy") == reader_policy

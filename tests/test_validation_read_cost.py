@@ -180,3 +180,54 @@ def test_cached_validation_is_not_mutable_by_its_caller(validation):
     cached[1]["results"].clear()
     cached[0]["identification"]["requests"].clear()
     assert env.drafts._current(env.case["id"]) == expected
+
+
+def test_topics_only_edit_reuses_draft_validation_while_issuer_or_period_invalidates(
+    validation, monkeypatch
+):
+    env = validation
+    case_id = env.case["id"]
+    env.library.update_sector_labels(
+        env.source["id"],
+        topics=["Normativa"],
+        issuer="Consejo Superior",
+        period="2027-1",
+        expected_revision=0,
+    )
+    _, snapshot, _, fingerprint = env.sources.inputs(case_id)
+    ret_digest, _ = env.library.sector_labels_retrieval_digest(case_id)
+    env.library.save_run({
+        "id": "test-run-labeled",
+        "case_id": case_id,
+        "status": "ready",
+        "stale": False,
+        "fingerprint": fingerprint,
+        "sector_labels_digest": ret_digest,
+        "source_snapshot": snapshot,
+        "reader_policy": env.sources.reader_policy(),
+        "results": [{"request_id": "P1", "status": "references_found"}],
+    })
+
+    reads = count_catalog(monkeypatch, env)
+    assert env.drafts._current(case_id)[3] is True
+    assert len(reads) == 1
+
+    # Editing ONLY topics preserves both validity and DraftService's validation cache.
+    env.library.update_sector_labels(
+        env.source["id"],
+        topics=["Normativa", "Admisiones"],
+        issuer="Consejo Superior",
+        period="2027-1",
+        expected_revision=1,
+    )
+    assert env.drafts._current(case_id)[3] is True
+    assert len(reads) == 1
+
+    # External SQLite edit to issuer or period invalidates validation immediately.
+    with sqlite3.connect(env.library.db) as conn:
+        conn.execute(
+            "UPDATE source_sector_labels SET period=? WHERE source_id=?",
+            ("2027-2", env.source["id"]),
+        )
+    assert env.drafts._current(case_id)[3] is False
+    assert len(reads) == 2
