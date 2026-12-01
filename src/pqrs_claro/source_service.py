@@ -38,6 +38,8 @@ from .storage import Conflict, now
 SOURCE_ANALYSIS_VERSION = 30
 # Version the prompt, schema and validation policy used by a reader checkpoint.
 SOURCE_READER_POLICY_VERSION = 15
+# Only searches whose catalog includes a bounded edition depend on this policy.
+VALIDITY_PERIOD_POLICY_VERSION = 2
 INTERACTIVE_SEMANTIC_BUDGET_SECONDS = 15
 logger = logging.getLogger(__name__)
 
@@ -192,6 +194,7 @@ class SourceService:
         }
         if any(source.get("validity_from") or source.get("validity_until") for source in sources):
             payload["reference_date"] = self._case_reference_date(case)
+            payload["validity_period_policy"] = VALIDITY_PERIOD_POLICY_VERSION
         return payload
 
     def _matches_fingerprint(
@@ -472,11 +475,11 @@ class SourceService:
                 "retrieval": retrieval_signature(self.settings.data_dir),
                 "collections": case["allowed_collection_ids"],
             }
-            if any(
-                source.get("validity_from") or source.get("validity_until")
-                for source in sources
-            ):
-                analysis_payload["reference_date"] = self._case_reference_date(case)
+            temporal_inputs = {
+                key: base_inputs[key] for key in ("reference_date", "validity_period_policy")
+                if key in base_inputs
+            }
+            analysis_payload.update(temporal_inputs)
             if has_retrieval_labels:
                 analysis_payload["sector_labels_digest"] = labels_digest
             analysis_fingerprint = digest(analysis_payload)
@@ -506,12 +509,15 @@ class SourceService:
             if (reader_policy["reader"] and previous and previous.get("status") == "ready"
                     and previous.get("reader_policy") == reader_policy
                     and previous.get("analysis_version") == SOURCE_ANALYSIS_VERSION
+                    and previous.get("validity_period_policy")
+                    == base_inputs.get("validity_period_policy")
                     and previous.get("analysis_fingerprint")
                     and previous["analysis_fingerprint"] != analysis_fingerprint
                     and same_labels
                     and not (retry_analysis or retry_failed_only or retry_semantic)):
                 prior_read = (previous["analysis_fingerprint"], previous.get("retrieval_attempt"))
             run = dict(
+                **temporal_inputs,
                 id=uuid4().hex,
                 analysis_fingerprint=analysis_fingerprint,
                 sector_labels_digest=labels_digest,
@@ -599,7 +605,8 @@ class SourceService:
             requests = build_source_requests(
                 case,
                 allowed_collection_ids=run.get("allowed_collection_ids", []),
-                reference_date=self._case_reference_date(case),
+                reference_date=(run["reference_date"] if "reference_date" in run
+                                else self._case_reference_date(case)),
             )
             order = {request["id"]: i for i, request in enumerate(requests)}
             retrieval_lock = threading.RLock()

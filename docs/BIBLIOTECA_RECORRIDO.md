@@ -13,6 +13,12 @@ La biblioteca compartida incluye las colecciones importadas de ONMAN y Drive. No
 
 Las etiquetas organizan el catálogo. Para responder una petición, esta versión conserva la búsqueda híbrida clásica sobre las fuentes autorizadas y exige un pasaje verificable para respaldar la respuesta. La búsqueda sectorial, que prueba primero un subconjunto por tema, emisor y período, se evalúa en la rama `piloto/biblioteca-sectorial-fiaga`.
 
+## Cobertura temporal de una edición
+
+Al revisar una versión de una norma, `validity_from` y `validity_until` delimitan las fechas que acredita esa edición completa, inclusive. Una compilación puede incluir reformas y concordancias publicadas años después del acto principal. Para ampliar el intervalo hacia el pasado hace falta evidencia que cubra también esos pasajes.
+
+Si la única fecha acreditada para la edición completa es su corte de actualización, registra ese día en ambos límites. Por ejemplo, para una compilación certificada el 30 de junio de 2026, ambos campos quedan en `2026-06-30`. Una consulta histórica todavía puede recuperar la fuente y mostrar sus citas. El administrador verá el pendiente de vigencia para las fechas que requieran comprobación adicional. Si falta la certificación de la edición, conserva `unknown`.
+
 ## Operación y conservación
 
 Desde el 19 de septiembre de 2026, `scripts/start-recorrido.ps1` y `scripts/start.ps1` inician interfaz y API en un solo proceso (`pqrs_claro.unified_app`) en 8772, usando los mismos datos de `data/`. Si ya está activo, comprueban la instancia existente. No se inicia un backend adicional en 8770 ni se copia la biblioteca.

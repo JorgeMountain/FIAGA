@@ -23,6 +23,7 @@ from .source_service import (
     _library_retrieval_labels_digest,
     retrieval_signature,
 )
+from .source_validity import case_reference_date, effective_case_reference_date
 from .storage import Conflict, now
 
 DRAFT_VERSION = 30
@@ -76,6 +77,13 @@ class DraftService:
         self.reviews = None
         self._validation_cache = {}
 
+    def _case_snapshot(self, case_id):
+        case = self.cases.get(case_id)
+        received = effective_case_reference_date(case, self.cases)
+        if received != case_reference_date(case):
+            case["corrected_reference_date"] = received
+        return case
+
     def _fingerprint(self, case, source_run):
         intake = getattr(self, "initial_review", None)
         initial_inputs = {}
@@ -91,6 +99,8 @@ class DraftService:
                 "identification": case["identification"],
                 "case_version": case["version"],
                 "case_status": case["status"],
+                **({"corrected_reference_date": case["corrected_reference_date"]}
+                   if "corrected_reference_date" in case else {}),
                 "source_run_id": source_run.get("id"),
                 "source_results": source_run.get("results", []),
                 "source_fingerprint": source_run.get("fingerprint"),
@@ -105,7 +115,7 @@ class DraftService:
 
     def _validation_key(self, case_id):
         intake = getattr(self, "initial_review", None)
-        case = self.cases.get(case_id)
+        case = self._case_snapshot(case_id)
         source_run = self.library.latest_run(case_id, compact=True)
         labels_digest, has_retrieval_labels = _library_retrieval_labels_digest(
             self.library, case_id
@@ -139,7 +149,7 @@ class DraftService:
             cached = self._validation_cache.get(case_id)
             if cached and cached[0] == key:
                 return deepcopy(cached[1])
-            case = self.cases.get(case_id)
+            case = self._case_snapshot(case_id)
             catalog = self.sources_service.catalog(case_id)
             source_run = self.sources_service.get(case_id, compact=True, _catalog=catalog)
             current = (
@@ -542,7 +552,8 @@ class DraftService:
             requests = [
                 r
                 for r in build_source_requests(
-                    case, allowed_collection_ids=case["allowed_collection_ids"]
+                    case, allowed_collection_ids=case["allowed_collection_ids"],
+                    reference_date=case.get("corrected_reference_date"),
                 )
                 if r["id"] in findings
             ]
