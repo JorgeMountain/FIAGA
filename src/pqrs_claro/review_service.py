@@ -488,7 +488,8 @@ class ReviewService:
             ):
                 raise Conflict("Prepara primero los borradores actuales de todas las solicitudes.")
             for request in build_source_requests(
-                case, allowed_collection_ids=case["allowed_collection_ids"]
+                case, allowed_collection_ids=case["allowed_collection_ids"],
+                reference_date=case.get("corrected_reference_date"),
             ):
                 if request["id"] not in findings:
                     continue

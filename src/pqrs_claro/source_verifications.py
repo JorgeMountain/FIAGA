@@ -36,6 +36,7 @@ def request_fingerprint(case, request_id):
     if request is None:
         raise DomainError("No se encontró una de las preguntas de la comprobación.")
     request.pop("allowed_collection_ids", None)
+    request.pop("reference_date", None)
     # Los límites de lectura para la IA no deben ocultar cambios al invalidar una aplicación.
     context = request.get("context", {})
     related_ids = set(context.get("omitted_request_ids", []))

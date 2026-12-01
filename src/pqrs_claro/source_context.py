@@ -15,6 +15,7 @@ from typing import Any
 
 from .models import DomainError
 from .request_requirements import build_requirements
+from .source_validity import case_reference_date
 
 CONTEXT_VERSION = 2
 MAX_CONTEXT_CHARACTERS = 40000
@@ -282,7 +283,10 @@ def request_for_assessment(request):
 
 
 def build_source_requests(
-    case: dict[str, Any], *, allowed_collection_ids: list[str] | None = None
+    case: dict[str, Any],
+    *,
+    allowed_collection_ids: list[str] | None = None,
+    reference_date: str | None = None,
 ) -> list[dict[str, Any]]:
     """Devuelve copias atómicas enriquecidas, sin tocar caso ni ámbito de fuentes.
 
@@ -330,6 +334,9 @@ def build_source_requests(
 
     scopes = list(allowed_collection_ids if allowed_collection_ids is not None
                   else case.get("allowed_collection_ids", []))
+    resolved_reference_date = (
+        reference_date if reference_date is not None else case_reference_date(case)
+    )
     original_context = _document_context(case, requests)
     results = []
     for position, item in enumerate(requests):
@@ -397,8 +404,11 @@ def build_source_requests(
         )
         retrieval = _retrieval_fields(context)
         context["retrieval_truncated"] = _retrieval_parts(context)[2]
-        results.append({
+        entry_request = {
             **deepcopy(item), "case_id": case["id"], "allowed_collection_ids": list(scopes),
             "context": context, "request_requirements": build_requirements(item), **retrieval,
-        })
+        }
+        if resolved_reference_date is not None:
+            entry_request["reference_date"] = resolved_reference_date
+        results.append(entry_request)
     return results

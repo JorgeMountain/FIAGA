@@ -13,6 +13,7 @@ import unicodedata
 from copy import deepcopy
 
 from .source_documents import named_document_candidates, numbered_document_references
+from .source_validity import validity_check_outcome
 from .verification_policy import application_matches_check
 
 STATE_LABELS = {
@@ -365,14 +366,29 @@ def normalize_item(request, raw, sources=(), search_audit=None):
     material = item.get("basis") in {"content_gap", "contradiction"} and not (
         reason == "issued_version" and item.get("catalog_check") == "document_status"
     )
-    scope = ("document" if reason in DOCUMENT_CHECKS and links and not material
-             else request_scope(request))
+    scope = (
+        "document"
+        if reason in DOCUMENT_CHECKS
+        and links
+        and not material
+        and item.get("catalog_check") != "validity_period"
+        else request_scope(request)
+    )
     if reason == "transcription" and item.get("linked_chunk_ids"):
         scope = "passage"
     # Comprobaciones generales del mismo archivo se comparten entre preguntas;
     # aplicaciones de un hecho conservan pregunta/contexto y texto concreto.
     identity = {"reason": reason, "stage": stage, "versions": versions, "scope": scope}
-    if scope not in {"document", "passage"}:
+    if item.get("catalog_check") == "validity_period" and len(versions) == 1:
+        # Recompute even for a saved finding. Older checks displayed only the
+        # earliest/latest offending date and cannot prove coverage of other dates.
+        # Callers put the supports before the abbreviated candidate inventory.
+        period_check = validity_check_outcome(linked[0], request)
+        if period_check["message"]:
+            item["description"] = period_check["message"]
+        if "period_scope" in period_check:
+            identity["period_scope"] = period_check["period_scope"]
+    if scope not in {"document", "passage"} and "period_scope" not in identity:
         identity["description"] = _plain(item.get("description"))
     if material:
         # Dos discrepancias del mismo archivo no son un único cotejo humano.

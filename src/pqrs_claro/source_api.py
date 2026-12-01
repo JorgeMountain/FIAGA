@@ -19,6 +19,8 @@ class SourceReview(BaseModel):
     reviewed_by: str = Field(min_length=1, max_length=200)
     review_note: str = Field(min_length=1, max_length=3000)
     validity: str
+    validity_from: str | None = Field(default=None, max_length=10)
+    validity_until: str | None = Field(default=None, max_length=10)
     case_id: str | None = None
 
 
@@ -206,7 +208,7 @@ def source_router(library, service, cases):
 
     @router.put("/api/sources/{source_id}/review")
     def review(source_id: str, body: SourceReview, case_id: str | None = None):
-        values = body.model_dump(exclude={"case_id"})
+        values = body.model_dump(exclude={"case_id"}, exclude_unset=True)
         return library.review(source_id, case_id=case_id or body.case_id, **values)
 
     @router.get("/api/cases/{case_id}/sources")

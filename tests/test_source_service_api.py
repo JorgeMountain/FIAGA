@@ -251,6 +251,33 @@ def test_policy_change_does_not_reuse_completed_source_checkpoint(
     assert assessor.calls == {"P1": 2, "P2": 2}
 
 
+@pytest.mark.parametrize("bounded", [True, False])
+def test_temporal_policy_refreshes_only_maps_and_checkpoints_with_dated_sources(
+    source_app, pdf_bytes, monkeypatch, bounded,
+):
+    app, client, assessor, _ = source_app
+    assessor.reader_cache_key = "same-reader"
+    case = make_case(client, pdf_bytes)
+    source = upload_source(client).json()
+    if bounded:
+        response = client.put(f"/api/sources/{source['id']}/review", json={
+            "reviewed_by": "Gestor", "review_note": "Edición comprobada en el corte.",
+            "validity": "current", "validity_until": "2026-06-30",
+        })
+        assert response.status_code == 200
+    start_search(client, case)
+    first = wait_search(app, client, case["id"])
+    assert first["status"] == "ready"
+    monkeypatch.setattr(source_service, "VALIDITY_PERIOD_POLICY_VERSION",
+                        source_service.VALIDITY_PERIOD_POLICY_VERSION + 1)
+    assert client.get(f"/api/cases/{case['id']}/sources").json()["stale"] is bounded
+    start_search(client, case)
+    second = wait_search(app, client, case["id"])
+    assert second["status"] == "ready"
+    assert (second["id"] != first["id"]) is bounded
+    assert assessor.calls == dict.fromkeys(("P1", "P2"), 2 if bounded else 1)
+
+
 @pytest.mark.parametrize("reuse", [False, True], ids=["reader-without-cache", "exact-reader"])
 def test_changed_catalog_rereads_only_changed_evidence_and_refreshes_audit(
     source_app, pdf_bytes, reuse,

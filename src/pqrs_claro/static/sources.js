@@ -572,6 +572,16 @@ export function createSources({
     return block;
   }
 
+  function validityBadgeText(source) {
+    const base = validityLabels[source.validity] || "Estado por comprobar";
+    if (source.validity !== "current") return base;
+    if (source.validity_from && source.validity_until)
+      return `Vigente (${source.validity_from} a ${source.validity_until})`;
+    if (source.validity_until) return `Vigente hasta ${source.validity_until}`;
+    if (source.validity_from) return `Vigente desde ${source.validity_from}`;
+    return base;
+  }
+
   function reviewBadges(source) {
     return el(
       "div",
@@ -590,7 +600,7 @@ export function createSources({
         {
           className: `source-tag ${source.validity === "current" || source.validity === "not_applicable" ? "" : "pending"}`,
         },
-        validityLabels[source.validity] || "Estado por comprobar",
+        validityBadgeText(source),
       ),
     );
   }
@@ -1521,6 +1531,28 @@ export function createSources({
       ),
     );
     validity.value = source.validity || "unknown";
+    const validityFrom = el("input", {
+      type: "date",
+      value: source.validity_from || "",
+    });
+    const validityUntil = el("input", {
+      type: "date",
+      value: source.validity_until || "",
+    });
+    const periodFields = el(
+      "div",
+      { className: "source-validity-period" },
+      field("Vigente desde (opcional)", validityFrom),
+      field("Vigente comprobado hasta (opcional)", validityUntil),
+    );
+    const syncPeriodVisibility = () => {
+      const show = validity.value === "current";
+      periodFields.hidden = !show;
+      validityFrom.disabled = !show;
+      validityUntil.disabled = !show;
+    };
+    validity.addEventListener("change", syncPeriodVisibility);
+    syncPeriodVisibility();
     const note = el("textarea", {
       rows: 3,
       required: true,
@@ -1543,6 +1575,7 @@ export function createSources({
       ),
       field("Nombre del responsable de la revisión", name),
       field("Vigencia", validity),
+      periodFields,
       field("Qué comprobaste y con qué referencia", note),
       status,
       el(
@@ -1560,6 +1593,10 @@ export function createSources({
         reviewed_by: name.value.trim(),
         review_note: note.value.trim() || null,
         validity: validity.value,
+        validity_from:
+          validity.value === "current" ? validityFrom.value.trim() || null : null,
+        validity_until:
+          validity.value === "current" ? validityUntil.value.trim() || null : null,
       });
       form.querySelectorAll("input,select,textarea,button").forEach((node) => {
         node.disabled = true;
@@ -1589,6 +1626,7 @@ export function createSources({
           .forEach((node) => {
             node.disabled = false;
           });
+        syncPeriodVisibility();
       }
     });
     return el(

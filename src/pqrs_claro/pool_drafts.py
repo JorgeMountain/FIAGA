@@ -35,6 +35,7 @@ from .source_service import (
     _library_sector_labels_snapshot,
     retrieval_signature,
 )
+from .source_validity import effective_case_reference_date
 from .workflow import build_graph
 
 
@@ -206,7 +207,11 @@ class PoolDrafts:
                     catalog = self.sources.catalog(case_id)
                     applications = (self.sources.verifications.active_applications(case, sources)
                                     if self.sources.verifications else [])
-                requests = build_source_requests(case, allowed_collection_ids=collections)
+                requests = build_source_requests(
+                    case,
+                    allowed_collection_ids=collections,
+                    reference_date=effective_case_reference_date(case, self.cases),
+                )
                 assessor = _provider(
                     stack, self.sources.assessor, self.settings, OpenAISourceAssessor,
                     service_tier=self.settings.source_service_tier)

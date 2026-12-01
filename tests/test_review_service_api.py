@@ -94,6 +94,35 @@ def current(client, case, request_id="P1"):
     )
 
 
+def test_draft_and_review_follow_receipt_date_corrected_in_management(review_app, monkeypatch):
+    app, client, _, _ = review_app
+    case, _ = prepared_case(app, count=1, with_map=False)
+    case = app.state.store.update(case["id"], receipt={"received_date": "2026-05-15"})
+    ready_map(app, case)
+    dates = {}
+    monkeypatch.setattr(app.state.drafts.engine, "visit",
+                        lambda phase, request: dates.update({phase: request["reference_date"]}))
+
+    def prepare_and_review(expected):
+        dates.clear()
+        assert generate(client, case).status_code == 202
+        assert wait_drafts(app, client, case)["status"] == "ready"
+        assert dates == dict.fromkeys(("plan", "write", "check"), expected)
+        response = client.post(url(case, "/start"), json={"version": case["version"]})
+        assert response.status_code == 200, response.text
+        assert response.json()["requests"][0]["request_snapshot"]["reference_date"] == expected
+
+    prepare_and_review("2026-05-15")
+    management_url = f"/api/cases/{case['id']}/management"
+    changed = client.post(management_url, json={
+        "revision": client.get(management_url).json()["revision"], "action": "metadata",
+        "actor_id": "gestor-1", "received_date": "2026-09-15",
+    })
+    assert changed.status_code == 200, changed.text
+    assert client.get(f"/api/cases/{case['id']}/drafts").json()["stale"]
+    prepare_and_review("2026-09-15")
+
+
 @pytest.mark.parametrize("legacy", [False, True])
 def test_unlink_hides_persisted_citations_in_review_history_drafts_and_office(review_app, legacy):
     app, client, _, _ = review_app
