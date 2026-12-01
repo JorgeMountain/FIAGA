@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from types import SimpleNamespace
 
 import pytest
@@ -11,14 +12,16 @@ from pqrs_claro.app import create_app
 from pqrs_claro.config import Settings
 from pqrs_claro.evidence_contract import apply_evidence_contract, request_scope
 from pqrs_claro.extraction import PDFExtractor
+from pqrs_claro.management import ManagementAction, ManagementStore
 from pqrs_claro.models import DomainError
 from pqrs_claro.request_requirements import SourceRequirementCheck
 from pqrs_claro.source_assessment import OpenAISourceAssessor, _SourceSelection
 from pqrs_claro.source_context import build_source_requests
-from pqrs_claro.source_library import SourceLibrary
+from pqrs_claro.source_library import SourceLibrary, digest
 from pqrs_claro.source_retrieval import _same_document_copy_compatible
 from pqrs_claro.source_service import SourceService
 from pqrs_claro.source_validity import validity_check_outcome
+from pqrs_claro.source_verifications import SourceVerificationStore, request_fingerprint
 from pqrs_claro.storage import CaseStore
 
 
@@ -197,7 +200,7 @@ def test_library_review_validates_stores_and_clears_validity_period(tmp_path):
         {
             "reference_date": "2026-05-15",
             "description": (
-                "Según el Acuerdo Superior 419 del 29 de abril de 2014, "
+                "Según el Acuerdo Superior 419 del 29 de abril de 2014 (AS 419/2014), "
                 "¿cuál es el plazo en el período 2026-1?"
             ),
         },
@@ -241,7 +244,42 @@ def test_bounded_current_norm_clears_validity_pending_inside_period(req_changes)
         (
             {
                 "reference_date": "2026-05-15",
+                "description": "Para julio 2026, ¿cuál es el plazo máximo de liquidación?",
+            },
+            "julio de 2026",
+        ),
+        (
+            {
+                "reference_date": "2026-05-15",
+                "description": "Consulta sobre la vigencia en julio, 2026.",
+            },
+            "julio de 2026",
+        ),
+        (
+            {
+                "reference_date": "2026-05-15",
+                "description": "Para 2026-07, ¿cuál es el plazo máximo de liquidación?",
+            },
+            "2026-07",
+        ),
+        (
+            {
+                "reference_date": "2026-05-15",
+                "description": "¿Qué plazo aplica en el tercer trimestre de 2026?",
+            },
+            "T3 2026",
+        ),
+        (
+            {
+                "reference_date": "2026-05-15",
                 "description": "Para el año 2027, ¿cuál es el plazo de liquidación?",
+            },
+            "2027",
+        ),
+        (
+            {
+                "reference_date": "2026-05-15",
+                "description": "¿Qué regla aplicará a partir de 2027?",
             },
             "2027",
         ),
@@ -266,6 +304,27 @@ def test_bounded_current_norm_clears_validity_pending_inside_period(req_changes)
                 "description": "¿Qué disponía este reglamento en 2015?",
             },
             "2017-12-13",
+        ),
+        (
+            {
+                "reference_date": "2026-05-15",
+                "description": "¿Qué reglas rigieron entre 2015 y 2016?",
+            },
+            "2015-2016",
+        ),
+        (
+            {
+                "reference_date": "2026-05-15",
+                "description": "¿Qué aplicaba de 2015 a 2016 para liquidaciones?",
+            },
+            "2015-2016",
+        ),
+        (
+            {
+                "reference_date": "2026-05-15",
+                "description": "Reglas aplicables en los contratos 2015-2016.",
+            },
+            "2015-2016",
         ),
         (
             {
@@ -598,3 +657,285 @@ def test_unbounded_sources_keep_fingerprint_stable_across_received_date_change(t
         assert fp_before == fp_after
     finally:
         service.close()
+
+
+def test_legacy_review_put_omitting_dates_preserves_validity_bounds(tmp_path):
+    settings = Settings(data_dir=tmp_path / "data", api_key="", model="gpt-5-mini")
+    app = create_app(settings)
+    client = TestClient(app)
+
+    src = app.state.library.add(
+        "estatuto_419.txt",
+        b"ACUERDO SUPERIOR 419 DE 2014\nArticulo 29. Liquidacion: seis (6) meses.",
+        title="Estatuto de Contratación",
+        category="institutional_norm",
+        origin="Secretaría General",
+    )
+    first = client.put(
+        f"/api/sources/{src['id']}/review",
+        json={
+            "reviewed_by": "Auditoría",
+            "review_note": "Corte oficial al 30 de junio de 2026.",
+            "validity": "current",
+            "validity_from": "2017-12-13",
+            "validity_until": "2026-06-30",
+        },
+    )
+    assert first.status_code == 200
+    assert first.json()["validity_from"] == "2017-12-13"
+    assert first.json()["validity_until"] == "2026-06-30"
+
+    # Legacy payload omits validity_from / validity_until while keeping current: bounds stay!
+    note_only = client.put(
+        f"/api/sources/{src['id']}/review",
+        json={
+            "reviewed_by": "Segunda revisión",
+            "review_note": "Se aclaró únicamente la nota de revisión.",
+            "validity": "current",
+        },
+    )
+    assert note_only.status_code == 200
+    assert note_only.json()["validity_from"] == "2017-12-13"
+    assert note_only.json()["validity_until"] == "2026-06-30"
+
+    # Updating only validity_from past preserved validity_until must still fail validation.
+    invalid_partial = client.put(
+        f"/api/sources/{src['id']}/review",
+        json={
+            "reviewed_by": "Segunda revisión",
+            "review_note": "Inicio posterior al corte conservado.",
+            "validity": "current",
+            "validity_from": "2026-08-01",
+        },
+    )
+    assert invalid_partial.status_code == 422
+
+    # Explicitly sending null clears bounds intentionally.
+    cleared = client.put(
+        f"/api/sources/{src['id']}/review",
+        json={
+            "reviewed_by": "Segunda revisión",
+            "review_note": "Limpieza explícita de límites.",
+            "validity": "current",
+            "validity_from": None,
+            "validity_until": None,
+        },
+    )
+    assert cleared.status_code == 200
+    assert "validity_from" not in cleared.json()
+    assert "validity_until" not in cleared.json()
+
+
+def test_management_received_date_edit_invalidates_and_rechecks_validity(tmp_path):
+    settings = Settings(data_dir=tmp_path / "data", api_key="", model="gpt-5-mini")
+    cases = CaseStore(settings.data_dir)
+    management = ManagementStore(cases)
+    manager = management.add_manager("Gestor de prueba")
+    library = SourceLibrary(settings.data_dir, PDFExtractor())
+
+    class DeterministicRuleAssessor:
+        reader_cache_key = "deterministic-management-date-test"
+
+        def assess(self, request, candidates):
+            target = candidates[0]
+            reqs = request.get("request_requirements") or []
+            proposed = _rule_selection(chunk_id=target["chunk_id"], quote=target["quote"])
+            if reqs:
+                proposed = proposed.model_copy(
+                    update={
+                        "requirement_checks": [
+                            SourceRequirementCheck(
+                                requirement_id=r["id"],
+                                status="supported",
+                                coverage_indexes=[0],
+                                missing_indexes=[],
+                                explanation="Cubierto por el artículo 29.",
+                            )
+                            for r in reqs
+                        ]
+                    }
+                )
+            return OpenAISourceAssessor._materialize(proposed, request, candidates)
+
+    service = SourceService(settings, cases, library, assessor=DeterministicRuleAssessor())
+    try:
+        src = library.add(
+            "estatuto_419.txt",
+            b"ACUERDO SUPERIOR 419 DE 2014\nArticulo 29. Liquidacion: seis (6) meses.",
+            title="Estatuto de Contratación (AS 419/2014)",
+            category="institutional_norm",
+            origin="Secretaría General",
+        )
+        library.review(
+            src["id"],
+            reviewed_by="Auditoría",
+            review_note="Actualizada al 30 de junio de 2026.",
+            validity="current",
+            validity_from="2017-12-13",
+            validity_until="2026-06-30",
+        )
+        created = cases.create(
+            "peticion.pdf",
+            b"%PDF-1.4\nprueba",
+            receipt={"received_date": "2026-05-15"},
+        )
+        case = cases.update(
+            created["id"],
+            status="confirmed",
+            pages=[
+                {"number": 1, "text": "Consulto plazo de liquidacion.", "method": "native",
+                 "needs_review": False}
+            ],
+            identification={
+                "subject": "Liquidación contractual",
+                "document_date": None,
+                "warnings": [],
+                "requests": [
+                    {
+                        "id": "P1",
+                        "label": "1",
+                        "title": "Plazo de liquidación",
+                        "description": (
+                            "Según el Acuerdo Superior 419 de 2014, ¿cuál es el plazo "
+                            "para liquidar contratos?"
+                        ),
+                        "source_refs": [],
+                    }
+                ],
+            },
+            event="confirmed",
+        )
+
+        service.pool = SimpleNamespace(submit=lambda fn, *a, **kw: fn(*a, **kw))
+        service.start(case["id"], case["version"])
+        before_map = service.get(case["id"])
+        assert before_map["status"] == "ready"
+        assert before_map["stale"] is False
+        assert _validity_missing(before_map["results"][0]) == []
+
+        # Edit received_date from Gestión (case_management) without touching cases.body!
+        rec = management.get(case["id"])
+        management.change(
+            case["id"],
+            ManagementAction(
+                revision=rec["revision"],
+                actor_id=manager["id"],
+                action="metadata",
+                received_date=date(2026, 9, 15),
+                note="Corrección de fecha real de radicación.",
+            ),
+        )
+
+        # Saved search must immediately turn stale and re-evaluation must flag validity!
+        stale_map = service.get(case["id"])
+        assert stale_map["stale"] is True
+        assert stale_map["status"] == "stale"
+
+        service.start(case["id"], case["version"])
+        after_map = service.get(case["id"])
+        assert after_map["status"] == "ready"
+        assert after_map["stale"] is False
+        checks = _validity_missing(after_map["results"][0])
+        assert len(checks) == 1
+        assert "2026-06-30" in checks[0]["description"]
+        assert "2026-09-15" in checks[0]["description"]
+    finally:
+        if hasattr(service.pool, "shutdown"):
+            service.pool.shutdown(wait=True)
+
+
+def test_saved_human_verifications_stay_compatible_with_master_fingerprint(tmp_path):
+    cases = CaseStore(tmp_path / "data")
+    library = SourceLibrary(tmp_path / "data", PDFExtractor())
+    verifications = SourceVerificationStore(tmp_path / "data", library, cases)
+
+    src = library.add(
+        "estatuto.txt",
+        b"Articulo 29. Plazo de liquidacion: seis meses.",
+        title="Estatuto de prueba",
+        category="institutional_norm",
+        origin="Catálogo",
+    )
+    created = cases.create(
+        "peticion.pdf",
+        b"%PDF-1.4\nprueba",
+        receipt={"received_date": "2026-05-15"},
+    )
+    case = cases.update(
+        created["id"],
+        status="confirmed",
+        pages=[{"number": 1, "text": "Consulta sobre plazo.", "method": "native",
+                "needs_review": False}],
+        identification={
+            "subject": "Liquidación",
+            "document_date": "2026-05-15",
+            "warnings": [],
+            "requests": [
+                {
+                    "id": "P1",
+                    "label": "1",
+                    "title": "Plazo",
+                    "description": "Consulto el plazo de liquidación.",
+                    "source_refs": [],
+                }
+            ],
+        },
+        event="confirmed",
+    )
+
+    # Exact fingerprint format produced by master (no allowed_collection_ids, no reference_date).
+    req = build_source_requests(case)[0]
+    assert req["reference_date"] == "2026-05-15"
+    req_master = {
+        k: v for k, v in req.items() if k not in {"allowed_collection_ids", "reference_date"}
+    }
+    master_fp = digest({"original": case["sha256"], "request": req_master, "related": []})
+    assert request_fingerprint(case, "P1") == master_fp
+
+    # Record and apply a human verification, then confirm it remains active without
+    # question_changed.
+    saved = verifications.record_human(
+        case["id"],
+        version=case["version"],
+        source_id=src["id"],
+        passage={
+            "chunk_id": f"{src['id']}:1:1:1",
+            "page": 1,
+            "line_start": 1,
+            "line_end": 1,
+            "quote": "Articulo 29. Plazo de liquidacion: seis meses.",
+        },
+        fact="Se comprobó la vigencia del artículo 29.",
+        basis="Cotejo oficial",
+        recorded_by="Revisora",
+        request_ids=["P1"],
+    )
+    verifications.apply(
+        case["id"],
+        saved["id"],
+        version=case["version"],
+        check_key="check-test-validity",
+        check_reason="validity",
+        scope_key="document",
+        request_ids=["P1"],
+        recorded_by="Revisora",
+        basis="Aplicada al expediente",
+    )
+    sources, _ = library.snapshot(case["id"])
+    listed = verifications.list(case["id"])["applications"]
+    assert len(listed) == 1
+    assert listed[0]["active"] is True
+    assert listed[0]["inactive_reason"] is None
+    assert len(verifications.active_applications(case, sources)) == 1
+
+    # Changing receipt date does NOT mark the saved human verification as question_changed.
+    updated_case = cases.update(
+        case["id"],
+        receipt={"received_date": "2026-09-15"},
+        event="updated_receipt",
+    )
+    assert request_fingerprint(updated_case, "P1") == master_fp
+    listed_after = verifications.list(updated_case["id"])["applications"]
+    assert listed_after[0]["active"] is True
+    assert listed_after[0]["inactive_reason"] is None
+    assert len(verifications.active_applications(updated_case, sources)) == 1

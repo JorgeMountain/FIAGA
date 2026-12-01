@@ -283,7 +283,10 @@ def request_for_assessment(request):
 
 
 def build_source_requests(
-    case: dict[str, Any], *, allowed_collection_ids: list[str] | None = None
+    case: dict[str, Any],
+    *,
+    allowed_collection_ids: list[str] | None = None,
+    reference_date: str | None = None,
 ) -> list[dict[str, Any]]:
     """Devuelve copias atómicas enriquecidas, sin tocar caso ni ámbito de fuentes.
 
@@ -331,7 +334,9 @@ def build_source_requests(
 
     scopes = list(allowed_collection_ids if allowed_collection_ids is not None
                   else case.get("allowed_collection_ids", []))
-    reference_date = case_reference_date(case)
+    resolved_reference_date = (
+        reference_date if reference_date is not None else case_reference_date(case)
+    )
     original_context = _document_context(case, requests)
     results = []
     for position, item in enumerate(requests):
@@ -403,7 +408,7 @@ def build_source_requests(
             **deepcopy(item), "case_id": case["id"], "allowed_collection_ids": list(scopes),
             "context": context, "request_requirements": build_requirements(item), **retrieval,
         }
-        if reference_date is not None:
-            entry_request["reference_date"] = reference_date
+        if resolved_reference_date is not None:
+            entry_request["reference_date"] = resolved_reference_date
         results.append(entry_request)
     return results

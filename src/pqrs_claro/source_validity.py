@@ -10,7 +10,9 @@ consulta carece de fecha verificable— se conserva el pendiente de vigencia.
 from __future__ import annotations
 
 import calendar
+import json
 import re
+import sqlite3
 import unicodedata
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
@@ -38,8 +40,8 @@ _SPANISH_MONTHS = {
 }
 _MONTH_NAMES = "|".join(_SPANISH_MONTHS)
 
-# Citas de identificación normativa (p. ej. «Acuerdo Superior 419 del 29 de abril de 2014»
-# o «Ley 1755 de 2015»): su fecha identifica el acto citado, no la fecha consultada.
+# Citas de identificación normativa (p. ej. «Acuerdo Superior 419 del 29 de abril de 2014»,
+# «AS 419/2014» o «Ley 1755 de 2015»): su fecha identifica el acto citado, no la fecha consultada.
 _NORM_HEAD = (
     r"\b(?:ley(?:es)?|"
     r"decreto(?:s)?(?:\s+(?:ley|unico|reglamentario))?|"
@@ -48,7 +50,7 @@ _NORM_HEAD = (
     r"resolucion(?:es)?(?:\s+(?:rectoral(?:es)?|superior(?:es)?|academica(?:s)?|"
     r"de\s+vicerrectoria(?:\s+de\s+docencia)?|administrativa(?:s)?))?|"
     r"circular(?:es)?|sentencia(?:s)?|auto(?:s)?|acto(?:s)?\s+legislativo(?:s)?|"
-    r"constitucion(?:\s+politica)?)"
+    r"constitucion(?:\s+politica)?|as|aa|rr|rs|af)"
 )
 _NORM_DATE_TAIL = (
     rf"(?:\d{{1,2}}\s+de\s+(?:{_MONTH_NAMES})\s+(?:de|del)\s+(?:19|20|21)\d{{2}}|"
@@ -58,7 +60,9 @@ _NORM_DATE_TAIL = (
     r"(?:19|20|21)\d{2})"
 )
 _NORM_CITATION_RE = re.compile(
-    rf"{_NORM_HEAD}(?:\s+(?:n[o°º.]?\s*)?[a-z0-9./-]{{1,24}})?\s+(?:de|del)\s+{_NORM_DATE_TAIL}\b"
+    rf"{_NORM_HEAD}(?:\s+(?:n[o°º.]?\s*)?[a-z0-9.-]{{1,24}})?\s+"
+    rf"(?:de|del)\s+{_NORM_DATE_TAIL}\b|"
+    rf"{_NORM_HEAD}\s+(?:n[o°º.]?\s*)?\d{{1,6}}\s*/\s*(?:19|20|21)\d{{2}}\b"
 )
 
 _DMY_ES_RE = re.compile(
@@ -69,16 +73,41 @@ _MDY_ES_RE = re.compile(
 )
 _YMD_NUM_RE = re.compile(r"(?<!\d)((?:19|20|21)\d{2})[-/.](\d{1,2})[-/.](\d{1,2})(?!\d)")
 _DMY_NUM_RE = re.compile(r"(?<!\d)(\d{1,2})[-/.](\d{1,2})[-/.]((?:19|20|21)\d{2})(?!\d)")
+_YM_NUM_RE = re.compile(r"(?<!\d)((?:19|20|21)\d{2})[-/](0[1-9]|1[0-2])(?![-/.]\d|\d)")
 _ACADEMIC_PERIOD_RE = re.compile(r"(?<!\d)((?:19|20|21)\d{2})[-/]([12])(?![-/.]\d|\d)")
 _SEMESTER_ES_RE = re.compile(
     r"\b(primer[oa]?|1(?:er|o|°|º)?|segund[oa]|2(?:do|o|°|º)?)\s+semestre"
     r"(?:\s+(?:academico\s+)?(?:de|del))?\s+((?:19|20|21)\d{2})\b"
 )
-_MONTH_YEAR_RE = re.compile(rf"\b({_MONTH_NAMES})\s+(?:de|del)\s+((?:19|20|21)\d{{2}})\b")
+_QUARTER_ES_RE = re.compile(
+    r"\b(primer[oa]?|1(?:er|o|°|º)?|segund[oa]|2(?:do|o|°|º)?|"
+    r"tercer[oa]?|3(?:er|o|°|º)?|cuart[oa]|4(?:to|o|°|º)?)\s+trimestre"
+    r"(?:\s+(?:de|del))?\s+((?:19|20|21)\d{2})\b"
+)
+_MONTH_YEAR_RE = re.compile(
+    rf"\b({_MONTH_NAMES})(?:\s+(?:de|del)\s+|[\s,/-]+)((?:19|20|21)\d{{2}})\b"
+)
+_YEAR_RANGE_BETWEEN_RE = re.compile(
+    r"\bentre\s+(?:los\s+anos?\s+|el\s+ano\s+|el\s+)?((?:19|20|21)\d{2})\s+y\s+"
+    r"(?:el\s+ano\s+|el\s+)?((?:19|20|21)\d{2})\b"
+)
+_YEAR_RANGE_FROM_TO_RE = re.compile(
+    r"\b(?:de|del|desde)\s+(?:el\s+ano\s+|el\s+)?((?:19|20|21)\d{2})\s+"
+    r"(?:a|al|hasta)\s+(?:el\s+ano\s+|el\s+)?((?:19|20|21)\d{2})\b"
+)
+_YEAR_RANGE_DASH_RE = re.compile(
+    r"(?<!\d)((?:19|20|21)\d{2})\s*[-–—/]\s*((?:19|20|21)\d{2})(?!\d)"
+)
+_YEAR_PAIR_RE = re.compile(
+    r"\b(?:en|para|durante)\s+(?:los\s+anos?\s+)?((?:19|20|21)\d{2})\s+y\s+"
+    r"((?:19|20|21)\d{2})\b"
+)
 _EXPLICIT_YEAR_RE = re.compile(
-    r"\b(?:en|para|durante|desde|hasta|vigente\s+en|vigencia(?:\s+de)?|"
-    r"ano|periodo|semestre|convocatoria|corte|calendario(?:\s+academico)?(?:\s+de)?|"
-    r"edicion\s+de|version\s+de)\s+(?:el\s+ano\s+)?((?:19|20|21)\d{2})\b"
+    r"\b(?:en|para|durante|desde|hasta|a\s+partir\s+de(?:l)?|antes\s+de(?:l)?|"
+    r"despues\s+de(?:l)?|posterior\s+a(?:l)?|anterior\s+a(?:l)?|vigente\s+en|"
+    r"vigencias?(?:\s+de)?|gestion(?:\s+de)?|ano|periodo(?:\s+academico)?|"
+    r"semestre|convocatoria|corte|calendario(?:\s+academico)?(?:\s+de)?|"
+    r"edicion\s+de|version\s+de)\s+(?:el\s+(?:ano\s+)?)?((?:19|20|21)\d{2})\b"
 )
 
 
@@ -158,6 +187,11 @@ def case_reference_date(case: dict[str, Any]) -> str | None:
     """Fecha de recepción/radicación del expediente en formato AAAA-MM-DD, si existe."""
     if not isinstance(case, dict):
         return None
+    management = case.get("management")
+    if isinstance(management, dict) and management.get("received_date"):
+        parsed = parse_date_text(management["received_date"])
+        if parsed:
+            return parsed[0].isoformat()
     explicit = (case.get("receipt") or {}).get("received_date")
     if explicit:
         parsed = parse_date_text(explicit)
@@ -170,6 +204,36 @@ def case_reference_date(case: dict[str, Any]) -> str | None:
         if parsed:
             return parsed[0].isoformat()
     return None
+
+
+def effective_case_reference_date(case: dict[str, Any], cases: Any = None) -> str | None:
+    """Fecha efectiva de recepción, respetando correcciones registradas en Gestión."""
+    if not isinstance(case, dict):
+        return None
+    case_id = case.get("id")
+    if case_id and cases is not None and callable(getattr(cases, "connect", None)):
+        try:
+            with cases.connect() as db:
+                row = db.execute(
+                    "SELECT body FROM case_management WHERE case_id=?", (case_id,)
+                ).fetchone()
+                if row:
+                    record = json.loads(row[0])
+                    source = record.get("received_date_source")
+                    if source is None:
+                        edited = db.execute(
+                            "SELECT 1 FROM management_events WHERE case_id=? "
+                            "AND json_extract(body, '$.action')='metadata' LIMIT 1",
+                            (case_id,),
+                        ).fetchone()
+                        source = "manual" if edited else "origin"
+                    if source == "manual" and record.get("received_date"):
+                        parsed = parse_date_text(record["received_date"])
+                        if parsed:
+                            return parsed[0].isoformat()
+        except (sqlite3.Error, ValueError, TypeError):
+            pass
+    return case_reference_date(case)
 
 
 def _overlaps(span: tuple[int, int], used: list[tuple[int, int]]) -> bool:
@@ -208,6 +272,11 @@ def extract_date_intervals(
     for match in _DMY_NUM_RE.finditer(plain):
         d = _safe_date(int(match.group(3)), int(match.group(2)), int(match.group(1)))
         add(match.span(), d, d, d.isoformat() if d else "")
+    for match in _YM_NUM_RE.finditer(plain):
+        year, month = int(match.group(1)), int(match.group(2))
+        bounds = _month_bounds(year, month)
+        if bounds:
+            add(match.span(), bounds[0], bounds[1], f"{year}-{month:02d}")
     for match in _ACADEMIC_PERIOD_RE.finditer(plain):
         year, sem = int(match.group(1)), int(match.group(2))
         start, end = (date(year, 1, 1), date(year, 6, 30)) if sem == 1 else (
@@ -221,10 +290,32 @@ def extract_date_intervals(
             date(year, 7, 1), date(year, 12, 31)
         )
         add(match.span(), start, end, f"{year}-{sem}")
+    for match in _QUARTER_ES_RE.finditer(plain):
+        year = int(match.group(2))
+        q_tok = match.group(1)
+        if q_tok.startswith(("primer", "1")):
+            start, end, qn = date(year, 1, 1), date(year, 3, 31), 1
+        elif q_tok.startswith(("segund", "2")):
+            start, end, qn = date(year, 4, 1), date(year, 6, 30), 2
+        elif q_tok.startswith(("tercer", "3")):
+            start, end, qn = date(year, 7, 1), date(year, 9, 30), 3
+        else:
+            start, end, qn = date(year, 10, 1), date(year, 12, 31), 4
+        add(match.span(), start, end, f"T{qn} {year}")
     for match in _MONTH_YEAR_RE.finditer(plain):
         bounds = _month_bounds(int(match.group(2)), _SPANISH_MONTHS[match.group(1)])
         if bounds:
             add(match.span(), bounds[0], bounds[1], f"{match.group(1)} de {match.group(2)}")
+    for pattern in (
+        _YEAR_RANGE_BETWEEN_RE,
+        _YEAR_RANGE_FROM_TO_RE,
+        _YEAR_RANGE_DASH_RE,
+        _YEAR_PAIR_RE,
+    ):
+        for match in pattern.finditer(plain):
+            y1, y2 = int(match.group(1)), int(match.group(2))
+            lo, hi = min(y1, y2), max(y1, y2)
+            add(match.span(), date(lo, 1, 1), date(hi, 12, 31), f"{lo}-{hi}")
     for match in _EXPLICIT_YEAR_RE.finditer(plain):
         year = int(match.group(1))
         add(match.span(), date(year, 1, 1), date(year, 12, 31), str(year))

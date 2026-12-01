@@ -32,7 +32,7 @@ from .source_semantic import (
     ResidentSemanticModel,
     SemanticIndex,
 )
-from .source_validity import case_reference_date
+from .source_validity import effective_case_reference_date
 from .storage import Conflict, now
 
 SOURCE_ANALYSIS_VERSION = 30
@@ -175,6 +175,9 @@ class SourceService:
     def verification_fingerprint(self, case_id, sources):
         return self.verifications.fingerprint(case_id, sources) if self.verifications else None
 
+    def _case_reference_date(self, case):
+        return effective_case_reference_date(case, self.cases)
+
     def _fingerprint_base_inputs(self, case, catalog, sources, collections):
         payload = {
             "identification": case["identification"],
@@ -188,7 +191,7 @@ class SourceService:
             "collections": collections,
         }
         if any(source.get("validity_from") or source.get("validity_until") for source in sources):
-            payload["reference_date"] = case_reference_date(case)
+            payload["reference_date"] = self._case_reference_date(case)
         return payload
 
     def _matches_fingerprint(
@@ -473,7 +476,7 @@ class SourceService:
                 source.get("validity_from") or source.get("validity_until")
                 for source in sources
             ):
-                analysis_payload["reference_date"] = case_reference_date(case)
+                analysis_payload["reference_date"] = self._case_reference_date(case)
             if has_retrieval_labels:
                 analysis_payload["sector_labels_digest"] = labels_digest
             analysis_fingerprint = digest(analysis_payload)
@@ -594,7 +597,10 @@ class SourceService:
                     # convertir una limitación de cobertura en un fallo del caso.
                     logger.warning("No se pudo encolar la preparación semántica pendiente.")
             requests = build_source_requests(
-                case, allowed_collection_ids=run.get("allowed_collection_ids", []))
+                case,
+                allowed_collection_ids=run.get("allowed_collection_ids", []),
+                reference_date=self._case_reference_date(case),
+            )
             order = {request["id"]: i for i, request in enumerate(requests)}
             retrieval_lock = threading.RLock()
             concurrency = self.request_concurrency

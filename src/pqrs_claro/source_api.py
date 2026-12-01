@@ -208,7 +208,7 @@ def source_router(library, service, cases):
 
     @router.put("/api/sources/{source_id}/review")
     def review(source_id: str, body: SourceReview, case_id: str | None = None):
-        values = body.model_dump(exclude={"case_id"})
+        values = body.model_dump(exclude={"case_id"}, exclude_unset=True)
         return library.review(source_id, case_id=case_id or body.case_id, **values)
 
     @router.get("/api/cases/{case_id}/sources")
