@@ -259,6 +259,7 @@ class SourceLibrary:
         self._labels_cache_rev = None
         self._shared_labels_cache = {}
         self._case_labels_digest_cache = {}
+        self._retrieval_model_files = None
         with self.connect() as conn:
             conn.executescript("""
                 CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY, document_id TEXT,
@@ -354,6 +355,8 @@ class SourceLibrary:
             """)
             from .source_preparation import install
             install(conn)
+            from . import retrieval_generation
+            retrieval_generation.install(conn)
             from .redaction_notice import install_source_notices
             install_source_notices(conn)
 
@@ -1026,6 +1029,30 @@ class SourceLibrary:
                 )
         return source
 
+    def retrieval_generation(self, case_id, *, verify_model=False):
+        from .retrieval_generation import generation
+
+        return generation(self, case_id, verify_model=verify_model)
+
+    def retrieval_cache_revision(self):
+        from .retrieval_generation import cache_revision
+
+        return cache_revision(self)
+
+    def verify_originals(self, sources):
+        """Comprueba la misma huella al construir o reutilizar un índice."""
+        for source in sources:
+            path = self.root / source["id"] / ("original" + Path(source["filename"]).suffix.lower())
+            try:
+                with path.open("rb") as stream:
+                    checksum = hashlib.file_digest(stream, "sha256").hexdigest()
+            except OSError as exc:
+                raise DomainError(
+                    "Un original cambió o falta en la biblioteca. Restaura su copia."
+                ) from exc
+            if checksum != source["sha256"]:
+                raise DomainError("Un original cambió o falta en la biblioteca. Restaura su copia.")
+
     def snapshot(self, case_id, *, source_ids=None):
         with self.lock:
             sources = self.eligible(case_id)
@@ -1045,20 +1072,9 @@ class SourceLibrary:
                         + ",".join("?" for _ in batch) + ")", batch,
                     )
                     pages.update((row[0], json.loads(row[1])) for row in rows)
+            self.verify_originals(sources)
             chunks = []
             for source in sources:
-                path = (
-                    self.root
-                    / source["id"]
-                    / ("original" + Path(source["filename"]).suffix.lower())
-                )
-                if (
-                    not path.is_file()
-                    or hashlib.sha256(path.read_bytes()).hexdigest() != source["sha256"]
-                ):
-                    raise DomainError(
-                        "Un original cambió o falta en la biblioteca. Restaura su copia."
-                    )
                 chunks.extend(make_chunks(source, pages[source["id"]]))
             return sources, chunks
 

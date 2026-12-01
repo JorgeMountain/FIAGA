@@ -6,7 +6,6 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from copy import deepcopy
 from functools import partial
-from threading import Lock
 from typing import TypedDict
 
 from langgraph.checkpoint.sqlite import SqliteSaver
@@ -226,10 +225,9 @@ class PoolDrafts:
                 if chunks:
                     semantic.prepare(chunks)
                 library_output["allowed_collection_ids"] = collections
-            retrieval_lock = Lock()
 
             def locate(request, _):
-                with retrieval_lock:
+                with self.sources.retrieval_lock:
                     return retrieve(
                         request,
                         chunks,

@@ -5,6 +5,7 @@ import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from copy import deepcopy
+from dataclasses import dataclass
 from uuid import uuid4
 
 from langgraph.checkpoint.sqlite import SqliteSaver
@@ -143,6 +144,18 @@ def _fingerprint_with_labels(
     return digest(payload)
 
 
+@dataclass(frozen=True)
+class PreparedCorpus:
+    """One authorized corpus. Readers, question vectors and rankings remain per search."""
+
+    generation: str
+    revision: tuple
+    sources: list
+    chunks: list
+    terms: dict
+    vectors: dict | None
+
+
 class SourceService:
     def __init__(self, settings, cases, library, *, assessor=None, verifications=None):
         self.settings, self.cases, self.library = settings, cases, library
@@ -153,6 +166,32 @@ class SourceService:
         self.semantic_model = ResidentSemanticModel()
         self.lock = threading.RLock()
         self.active = set()
+        self.retrieval_lock = threading.Lock()
+        self._index_entry: PreparedCorpus | None = None
+
+    def _generation(self, case_id, *, verify_model=False):
+        return digest(self.library.retrieval_generation(case_id, verify_model=verify_model))
+
+    def _search_snapshot(self, case_id):
+        # Retain a reference while checking the originals, so that UI reads and
+        # permission updates can continue during the (potentially long) file I/O.
+        with self.library.lock:
+            generation = self._generation(case_id, verify_model=True)
+            entry = self._index_entry
+            if entry is not None and entry.generation != generation:
+                self._index_entry = entry = None
+        if entry is None:
+            sources, chunks = self.library.snapshot(case_id)
+        else:
+            try:
+                self.library.verify_originals(entry.sources)
+            except Exception:
+                with self.library.lock:
+                    if self._index_entry is entry:
+                        self._index_entry = None
+                raise
+            sources, chunks = entry.sources, entry.chunks
+        return generation, sources, chunks, entry
 
     @property
     def request_concurrency(self):
@@ -236,11 +275,12 @@ class SourceService:
                 return run.get("fingerprint") == digest(legacy_inputs)
         return False
 
-    def _inputs_bundle(self, case_id, *, _catalog=None, _sector_labels=None, _retrieval_info=None):
+    def _inputs_bundle(self, case_id, *, _catalog=None, _sector_labels=None, _retrieval_info=None,
+                       _snapshot=None):
         with self.library.lock:
             case = self.cases.get(case_id)
             case["allowed_collection_ids"] = self.library.linked_collections(case_id)
-            sources, chunks = self.library.snapshot(case_id)
+            sources, chunks = self.library.snapshot(case_id) if _snapshot is None else _snapshot
             catalog = self.catalog(case_id) if _catalog is None else _catalog
             if _retrieval_info is not None:
                 labels_digest, has_retrieval_labels = _retrieval_info
@@ -366,6 +406,8 @@ class SourceService:
                     if run["fingerprint"] == digest(previous):
                         stale = False
                         break
+        if not stale and run.get("index_generation"):
+            stale = run["index_generation"] != self._generation(case_id)
         stale = stale or not _matches_reader(run, self.reader_policy(), viewing_saved=True)
         return {
             **run,
@@ -386,6 +428,8 @@ class SourceService:
                     base_inputs,
                     case_id,
                 )
+                or (previous.get("index_generation")
+                    and previous["index_generation"] != self._generation(case_id))
                 or not _matches_reader(previous, self.reader_policy())
                 or previous["status"] == "running"):
             raise Conflict("Las fuentes o el expediente cambiaron. Actualiza la búsqueda completa.")
@@ -401,15 +445,19 @@ class SourceService:
             self.cases.assert_open(case_id)
             if getattr(self, "initial_review", None):
                 self.initial_review.assert_allowed(case_id)
+            generation, sources, chunks, entry = self._search_snapshot(case_id)
             # Every input that can contribute text to a finding belongs to this
             # same permission snapshot, including catalog-only documents and checks.
             with self.library.lock:
+                if generation != self._generation(case_id):
+                    raise Conflict("La Biblioteca o sus permisos cambiaron. Actualiza la búsqueda.")
                 catalog = self.catalog(case_id)
                 sector_labels, retrieval_info = _library_sector_labels_snapshot(
                     self.library, case_id
                 )
                 case, sources, chunks, fingerprint, base_inputs, _ = self._inputs_bundle(
-                    case_id, _catalog=catalog, _retrieval_info=retrieval_info
+                    case_id, _catalog=catalog, _retrieval_info=retrieval_info,
+                    _snapshot=(sources, chunks)
                 )
                 applications = (self.verifications.active_applications(case, sources)
                                 if self.verifications else [])
@@ -441,6 +489,10 @@ class SourceService:
                 case_id,
                 sector_labels=sector_labels,
             )
+            previous_generation = (previous or {}).get("index_generation")
+            generation_changed = bool(previous_generation and previous_generation != generation)
+            if generation_changed:
+                matches_previous = False
             if retry_failed_only and not matches_previous:
                 raise Conflict("Las fuentes cambiaron. Actualiza la búsqueda completa.")
             retry_semantic = (
@@ -460,7 +512,7 @@ class SourceService:
             retrieval_attempt = ""
             if previous and matches_previous:
                 retrieval_attempt = previous.get("retrieval_attempt", "")
-            if retry_semantic or retry_analysis or retry_failed_only:
+            if retry_semantic or retry_analysis or retry_failed_only or generation_changed:
                 retrieval_attempt = uuid4().hex
             # La aplicación de una comprobación humana cambia el resultado, pero
             # no exige repetir recuperación/IA de fuentes idénticas.
@@ -519,6 +571,7 @@ class SourceService:
             run = dict(
                 **temporal_inputs,
                 id=uuid4().hex,
+                index_generation=generation,
                 analysis_fingerprint=analysis_fingerprint,
                 sector_labels_digest=labels_digest,
                 analysis_version=SOURCE_ANALYSIS_VERSION,
@@ -549,6 +602,7 @@ class SourceService:
                     case,
                     chunks,
                     run,
+                    entry=entry,
                     catalog=catalog,
                     applications=applications,
                     prior_read=prior_read,
@@ -561,9 +615,21 @@ class SourceService:
 
     @track_case("sources", "case")
     def run(
-        self, case, chunks, run, *, catalog, applications, prior_read=None, sector_labels=None
+        self, case, chunks, run, *, catalog, applications, prior_read=None, sector_labels=None,
+        entry=None,
     ):
         owned_assessor = None
+        case_id = case["id"]
+
+        def check_scope():
+            if self._scope_revoked(case_id, run):
+                raise Conflict("Cambió el permiso de las fuentes. Actualiza la búsqueda.")
+
+        def save_progress():
+            with self.library.lock:
+                check_scope()
+                self.library.save_run_progress(run)
+
         try:
             assessor = self.assessor
             if assessor is None:
@@ -571,7 +637,12 @@ class SourceService:
                     self.settings.api_key, self.settings.model,
                     service_tier=self.settings.source_service_tier,
                 )
-            lexical = RetrievalIndex(chunks, prepared_terms=self.library.prepared_terms(chunks))
+            check_scope()
+            material_revision = self.library.retrieval_cache_revision()
+            if entry is not None and entry.revision != material_revision:
+                entry = None
+            terms = entry.terms if entry is not None else self.library.prepared_terms(chunks)
+            lexical = RetrievalIndex(chunks, prepared_terms=terms)
             # No bloquear la primera consulta hasta indexar toda la biblioteca.
             # La recuperación léxica mantiene su alcance completo y el canal
             # semántico declara su cobertura real; el resto se prepara aparte.
@@ -587,11 +658,27 @@ class SourceService:
                 nonlocal last_progress_save
                 run["retrieval_progress"] = {"phase": "indexing", **progress}
                 if time.monotonic() - last_progress_save >= 2:
-                    self.library.save_run_progress(run)
+                    save_progress()
                     last_progress_save = time.monotonic()
 
             with operation("library.semantic_prepare"):
-                semantic.prepare(chunks, progress=index_progress)
+                vectors = entry.vectors if entry is not None else None
+                if vectors is not None:
+                    semantic.use_document_vectors(vectors)
+                else:
+                    semantic.prepare(chunks, progress=index_progress)
+                    if semantic.diagnostics.get("complete") and not semantic.warning:
+                        vectors = semantic.prepared_document_vectors()
+            # Even with a partial/unavailable model the verified corpus and lexical
+            # terms can be reused. Each new search gets another chance to prepare E5.
+            with self.library.lock:
+                if (material_revision is not None
+                        and run["index_generation"] == self._generation(case_id)
+                        and material_revision == self.library.retrieval_cache_revision()):
+                    self._index_entry = PreparedCorpus(
+                        run["index_generation"], material_revision, run["source_snapshot"],
+                        chunks, terms, vectors,
+                    )
             run["retrieval_warning"] = semantic.warning
             run["retrieval_progress"] = {"phase": "searching", **semantic.diagnostics}
             if (semantic.diagnostics.get("budget_exhausted") and self.semantic_preparation
@@ -609,7 +696,6 @@ class SourceService:
                                 else self._case_reference_date(case)),
             )
             order = {request["id"]: i for i, request in enumerate(requests)}
-            retrieval_lock = threading.RLock()
             concurrency = self.request_concurrency
             run["concurrency"] = concurrency
             retained_ids = {r["request_id"] for r in run["results"]}
@@ -624,7 +710,8 @@ class SourceService:
                 sector_labels = self.library.sector_labels(case["id"])
 
             def locate(request, _):
-                with retrieval_lock:
+                with self.retrieval_lock:
+                    check_scope()
                     with operation("library.retrieve", request_id=request["id"]):
                         return retrieve(
                             request,
@@ -633,10 +720,6 @@ class SourceService:
                             semantic=semantic,
                             sector_labels=sector_labels,
                         )
-
-            def check_scope():
-                if self._scope_revoked(case["id"], run):
-                    raise Conflict("Cambió el permiso de las fuentes. Actualiza la búsqueda.")
 
             def evaluate(request):
                 with operation("sources.request", request_id=request["id"]):
@@ -702,7 +785,7 @@ class SourceService:
                             break
                         run["request_states"][request["id"]] = "searching"
                         pending[submit_context(workers, evaluate, request)] = request
-                    self.library.save_run_progress(run)
+                    save_progress()
 
                 fill_slots()
                 while pending:
@@ -735,7 +818,14 @@ class SourceService:
             run.update(status="error", error=user_error(exc))
         finally:
             try:
-                self.library.save_run(run)
+                with self.library.lock:
+                    if self._scope_revoked(case_id, run):
+                        run.update(status="error", error="Cambió el permiso de las fuentes.",
+                                   results=[], shared_checks=[], completed_count=0)
+                        if (self._index_entry is not None
+                                and self._index_entry.generation == run["index_generation"]):
+                            self._index_entry = None
+                    self.library.save_run(run)
             finally:
                 try:
                     if owned_assessor is not None:
@@ -747,3 +837,4 @@ class SourceService:
     def close(self):
         self.pool.shutdown(wait=True, cancel_futures=True)
         self.semantic_model.clear()
+        self._index_entry = None

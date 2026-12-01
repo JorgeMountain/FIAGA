@@ -341,6 +341,76 @@ def test_tampered_original_blocks_download_and_search_snapshot(library):
         library.snapshot("case-a")
 
 
+
+def test_retrieval_generation_tracks_only_visible_sources_scope_and_retrieval_labels(library):
+    library.save_collection({"id": "a", "name": "Colección A"})
+    library.save_collection({"id": "b", "name": "Colección B"})
+    shared = add_text(library, collection_id="a")
+    library.link_collections("first", ["a"])
+    before = library.retrieval_generation("first")
+
+    add_text(library, "Privado", category="case_evidence", case_id="other")
+    add_text(library, "No enlazado", collection_id="b")
+    library.link_collections("other", ["a", "b"])
+    library.update_sector_labels(shared["id"], topics=["Archivo"], issuer=None, period=None,
+                                 expected_revision=0)
+    assert library.retrieval_generation("first") == before
+
+    library.update_sector_labels(shared["id"], topics=["Archivo"], issuer="Consejo", period=None,
+                                 expected_revision=1)
+    relabeled = library.retrieval_generation("first")
+    assert relabeled != before
+    with library.connect() as conn:
+        conn.execute("UPDATE sources SET pages=json_set(pages,'$[0].text','Nueva lectura') "
+                     "WHERE id=?", (shared["id"],))
+    corrected = library.retrieval_generation("first")
+    assert corrected != relabeled
+    # Some importers use REPLACE, whose implicit DELETE omits normal delete triggers.
+    with library.connect() as conn:
+        conn.execute("INSERT OR REPLACE INTO sources SELECT id,document_id,version,"
+                     "json_set(body,'$.collection_id','b'),pages FROM sources WHERE id=?",
+                     (shared["id"],))
+    moved = library.retrieval_generation("first")
+    assert moved != corrected
+    library.link_collections("first", [])
+    assert library.retrieval_generation("first") != moved
+
+
+def test_materializing_terms_and_vectors_preserves_freshness_but_replacement_drops_cache(library):
+    from pqrs_claro.source_preparation import SourcePreparation
+
+    source = add_text(library)
+    evidence = library.retrieval_generation("case")
+    initial = library.retrieval_cache_revision()
+    assert initial is not None
+    assert SourcePreparation(library).process_one()
+    with sqlite3.connect(library.db.parent / "semantic/embeddings.sqlite") as conn:
+        conn.execute("INSERT INTO embeddings VALUES ('test','key',1,x'00')")
+    assert library.retrieval_cache_revision() == initial
+    reopened = SourceLibrary(library.db.parent, library.pdf_extractor)
+    assert reopened.retrieval_cache_revision() == initial
+    assert reopened.retrieval_generation("case") == evidence
+    with sqlite3.connect(library.db.parent / "semantic/embeddings.sqlite") as conn:
+        conn.execute("INSERT OR REPLACE INTO embeddings VALUES ('test','key',1,x'01')")
+    replaced = library.retrieval_cache_revision()
+    assert replaced != initial
+    with library.connect() as conn:
+        conn.execute("UPDATE source_index_jobs SET payload='{}' WHERE source_id=?", (source["id"],))
+    assert library.retrieval_cache_revision() != replaced
+    assert library.retrieval_generation("case") == evidence
+
+
+def test_broken_optional_vectors_do_not_block_evidence_generation(library):
+    source = add_text(library)
+    evidence = library.retrieval_generation("case")
+    directory = library.db.parent / "semantic"
+    directory.mkdir(exist_ok=True)
+    (directory / "embeddings.sqlite").write_bytes(b"not a vector database")
+    assert library.retrieval_cache_revision() is None
+    assert library.retrieval_generation("case") == evidence
+    assert library.snapshot("case")[0][0]["id"] == source["id"]
+
+
 def test_sector_labels_cache_isolates_case_own_documents_and_external_edits(library):
     library.save_collection({"id": "col-a", "name": "Colección A"})
     library.save_collection({"id": "col-b", "name": "Colección B"})

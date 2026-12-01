@@ -45,7 +45,8 @@ def install(connection):
         CREATE TRIGGER IF NOT EXISTS source_index_removed AFTER DELETE ON sources BEGIN
             DELETE FROM source_index_jobs WHERE source_id=OLD.id;
         END;
-        INSERT OR IGNORE INTO source_index_jobs(source_id) SELECT id FROM sources;
+        INSERT OR IGNORE INTO source_index_jobs(source_id) SELECT id FROM sources s
+            WHERE NOT EXISTS (SELECT 1 FROM source_index_jobs j WHERE j.source_id=s.id);
     """)
     connection.execute(
         "UPDATE source_index_jobs SET status='queued', payload=NULL, payload_hash=NULL, "

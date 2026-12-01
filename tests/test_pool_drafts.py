@@ -12,6 +12,7 @@ from test_draft_service_api import FakeDraftEngine
 from test_preanalysis import CountingExtractor, FakePreanalysis
 from test_source_service_api import FakeSourceAssessor, TwoRequestsIdentifier, upload_source
 
+from pqrs_claro import pool_drafts
 from pqrs_claro.app import create_app
 from pqrs_claro.config import Settings
 from pqrs_claro.draft_engine import OpenAIDraftEngine
@@ -51,10 +52,22 @@ def engine_and_case(tmp_path):
         yield client, case, engine
 
 
-def test_pdf_to_unapproved_answers_including_gaps_and_source_references(engine_and_case):
+def test_pdf_to_unapproved_answers_including_gaps_and_source_references(
+    engine_and_case, monkeypatch
+):
     client, case, engine = engine_and_case
     assert upload_source(client).status_code == 201
+    retrieve = pool_drafts.retrieve
+    searches = []
+
+    def observe_search(request, *args, **kwargs):
+        assert engine.sources.retrieval_lock.locked()
+        searches.append(request["id"])
+        return retrieve(request, *args, **kwargs)
+
+    monkeypatch.setattr(pool_drafts, "retrieve", observe_search)
     initial = engine.initial(case["id"])
+    assert sorted(searches) == ["P1", "P2"]
     assert initial["checks"]["requester"]["state"] == "attention"
     assert initial["checks"]["integrity"]["state"] == "pass"
     assert [r["id"] for r in initial["requests"]] == ["P1", "P2"]

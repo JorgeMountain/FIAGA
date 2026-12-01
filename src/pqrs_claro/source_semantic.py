@@ -239,6 +239,19 @@ class SemanticIndex:
     def _cancelled(self) -> bool:
         return bool(self._stop_event is not None and self._stop_event.is_set())
 
+    def prepared_document_vectors(self) -> dict[str, Any] | None:
+        """Only the complete corpus can seed a fresh, query-empty index."""
+        if self.warning or not self.diagnostics["complete"]:
+            return None
+        return self._vectors.copy()
+
+    def use_document_vectors(self, vectors: dict[str, Any]) -> None:
+        if self._queries or self._matrices or self._vectors:
+            raise ValueError("Se requiere un índice de consultas nuevo.")
+        self._vectors = vectors.copy()
+        self.diagnostics["cached"] = len(vectors)
+        self._complete(len(vectors))
+
     def _progress(self, total: int, pending: int, progress=None) -> None:
         self.diagnostics.update(total=total, pending=pending, prepared=total - pending,
                                 complete=pending == 0)
@@ -327,12 +340,9 @@ class SemanticIndex:
                 )) as connection, connection:
                     connection.execute("PRAGMA busy_timeout=15000")
                     connection.execute("PRAGMA journal_mode=WAL")
-                    connection.execute(
-                        "CREATE TABLE IF NOT EXISTS embeddings ("
-                        "model_key TEXT NOT NULL, text_key TEXT NOT NULL, "
-                        "dimensions INTEGER NOT NULL, "
-                        "vector BLOB NOT NULL, PRIMARY KEY(model_key, text_key))"
-                    )
+                    from .retrieval_generation import install_vector_table
+
+                    install_vector_table(connection)
                     # Use the composite primary key instead of loading every saved
                     # vector, including vectors outside the current collection.
                     pending_keys = sorted(pending)
