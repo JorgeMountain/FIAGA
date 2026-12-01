@@ -11,8 +11,9 @@ from .source_semantic import MODEL_FILE, MODEL_KEY, MODEL_REVISION
 def _mark_scope(row):
     return f"""
         INSERT INTO retrieval_scope_revision(owner, collection, token)
-        VALUES(coalesce(json_extract({row}.body,'$.case_id'),''),
-               coalesce(json_extract({row}.body,'$.collection_id'),''), hex(randomblob(16)))
+        SELECT coalesce(json_extract({row}.body,'$.case_id'),''),
+               coalesce(json_extract({row}.body,'$.collection_id'),''), hex(randomblob(16))
+        WHERE coalesce(json_extract({row}.body,'$.category'),'')!='previous_response'
         ON CONFLICT(owner,collection) DO UPDATE SET token=excluded.token;
     """
 
@@ -21,26 +22,34 @@ def install(conn):
     # Tokens change in the same transaction as imports, OCR corrections or removals,
     # including writes by another FIAGA process. Changing a scope invalidates both sides.
     conn.executescript(f"""
+        BEGIN IMMEDIATE;
         CREATE TABLE IF NOT EXISTS retrieval_scope_revision(
             owner TEXT NOT NULL, collection TEXT NOT NULL, token TEXT NOT NULL,
             PRIMARY KEY(owner, collection));
         CREATE TABLE IF NOT EXISTS retrieval_material_revision(
             id INTEGER PRIMARY KEY CHECK(id=1), namespace TEXT NOT NULL, terms INTEGER NOT NULL);
         INSERT OR IGNORE INTO retrieval_material_revision VALUES(1,hex(randomblob(16)),0);
-        CREATE TRIGGER IF NOT EXISTS retrieval_source_added AFTER INSERT ON sources
+        -- Replace the original unconditional triggers, preserving saved scope tokens.
+        DROP TRIGGER IF EXISTS retrieval_source_added;
+        DROP TRIGGER IF EXISTS retrieval_source_removed;
+        DROP TRIGGER IF EXISTS retrieval_source_changed;
+        DROP TRIGGER IF EXISTS retrieval_source_replacing;
+        CREATE TRIGGER IF NOT EXISTS retrieval_source_added_v2 AFTER INSERT ON sources
         BEGIN {_mark_scope('NEW')} END;
-        CREATE TRIGGER IF NOT EXISTS retrieval_source_removed AFTER DELETE ON sources
+        CREATE TRIGGER IF NOT EXISTS retrieval_source_removed_v2 AFTER DELETE ON sources
         BEGIN {_mark_scope('OLD')} END;
-        CREATE TRIGGER IF NOT EXISTS retrieval_source_changed AFTER UPDATE ON sources
+        CREATE TRIGGER IF NOT EXISTS retrieval_source_changed_v2 AFTER UPDATE ON sources
         BEGIN {_mark_scope('OLD')} {_mark_scope('NEW')} END;
         -- SQLite REPLACE may silently delete an existing row in another visibility scope.
-        CREATE TRIGGER IF NOT EXISTS retrieval_source_replacing BEFORE INSERT ON sources BEGIN
+        CREATE TRIGGER IF NOT EXISTS retrieval_source_replacing_v2 BEFORE INSERT ON sources BEGIN
             INSERT INTO retrieval_scope_revision(owner,collection,token)
             SELECT coalesce(json_extract(body,'$.case_id'),''),
                    coalesce(json_extract(body,'$.collection_id'),''), hex(randomblob(16))
-            FROM sources WHERE id=NEW.id OR (document_id=NEW.document_id AND version=NEW.version)
+            FROM sources WHERE (id=NEW.id OR (document_id=NEW.document_id AND version=NEW.version))
+              AND coalesce(json_extract(body,'$.category'),'')!='previous_response'
             ON CONFLICT(owner,collection) DO UPDATE SET token=excluded.token;
         END;
+        COMMIT;
 
         -- Preparing terms for a new document only materializes its exact tokenizer output.
         -- Edits and removals of an already usable payload invalidate the memory copy.

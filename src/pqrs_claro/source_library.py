@@ -1190,6 +1190,10 @@ class SourceLibrary:
         from .source_preparation import load_terms
         return load_terms(self, chunks)
 
+    def prepared_terms_for_sources(self, source_ids):
+        from .source_preparation import load_terms_for_sources
+        return load_terms_for_sources(self, source_ids)
+
     def eligible(self, case_id):
         return self.scoped(case_id, evidence_only=True)
 

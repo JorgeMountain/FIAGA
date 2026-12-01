@@ -55,8 +55,14 @@ def install(connection):
 
 
 def load_terms(library, chunks):
-    """Only fetch selected sources; cached data never supplies citations or scope."""
-    source_ids = sorted({c["source_id"] for c in chunks})
+    terms, _ = load_terms_for_sources(library, {c["source_id"] for c in chunks})
+    return terms
+
+
+def load_terms_for_sources(library, source_ids):
+    """Read valid payloads and return the selected sources still awaiting usable terms."""
+    source_ids = sorted(source_ids)
+    pending = set(source_ids)
     result = {}
     try:
         with library.connect() as connection:
@@ -64,11 +70,11 @@ def load_terms(library, chunks):
                 batch = source_ids[offset:offset + 200]
                 placeholders = ",".join("?" for _ in batch)
                 rows = connection.execute(
-                    "SELECT payload,payload_hash FROM source_index_jobs "
+                    "SELECT source_id,payload,payload_hash FROM source_index_jobs "
                     f"WHERE source_id IN ({placeholders}) AND status='ready' AND algorithm=?",
                     (*batch, TERMS_VERSION),
                 )
-                for payload, expected in rows:
+                for source_id, payload, expected in rows:
                     if hashlib.sha256(payload.encode("utf-8")).hexdigest() != expected:
                         continue
                     data = json.loads(payload)
@@ -80,10 +86,11 @@ def load_terms(library, chunks):
                     ):
                         continue
                     result.update(data)
+                    pending.discard(source_id)
     except Exception:
         logger.warning("Índice preparado no disponible; se conserva el cálculo local.")
-        return {}
-    return result
+        return {}, frozenset(source_ids)
+    return result, frozenset(pending)
 
 
 @contextmanager

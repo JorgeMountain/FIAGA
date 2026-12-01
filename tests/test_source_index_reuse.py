@@ -52,10 +52,10 @@ def test_progress_retains_index_and_new_document_version_replaces_citations(fiag
     assert lexical_queue.process_one()
     library = app.state.library
     snapshot = Mock(wraps=library.snapshot)
-    terms = Mock(wraps=library.prepared_terms)
+    terms = Mock(wraps=library.prepared_terms_for_sources)
     progress = Mock(wraps=library.save_run_progress)
     monkeypatch.setattr(library, "snapshot", snapshot)
-    monkeypatch.setattr(library, "prepared_terms", terms)
+    monkeypatch.setattr(library, "prepared_terms_for_sources", terms)
     monkeypatch.setattr(library, "save_run_progress", progress)
 
     first = search(app, client, case)
@@ -191,3 +191,78 @@ def test_two_cases_and_multiple_questions_search_locally_one_at_a_time(fiaga, mo
     for case in cases:
         assert wait_search(app, client, case["id"])["status"] == "ready"
     assert calls == 3 and peak == 1
+
+
+def test_global_style_reference_keeps_saved_searches(fiaga):
+    app, client, reader = fiaga
+    cases = [confirmed_case(app), confirmed_case(app)]
+    assert upload_source(client).status_code == 201
+    saved = [search(app, client, case) for case in cases]
+    style = upload_source(client, category="previous_response", title="Oficio anterior",
+                          content="Atentamente, Secretaría del comité.")
+    assert style.status_code == 201, style.text
+    source_id = style.json()["id"]
+    assert any(item["id"] == source_id for item in app.state.library.catalog_sources())
+
+    def assert_saved():
+        for case, run in zip(cases, saved, strict=True):
+            result = client.get(f"/api/cases/{case['id']}/sources").json()
+            assert not result["stale"]
+            assert search(app, client, case)["id"] == run["id"]
+        assert reader.calls["P1"] == 2
+
+    assert_saved()
+    with app.state.library.connect() as conn:
+        conn.execute("UPDATE sources SET body=json_set(body,'$.title','Otro oficio') WHERE id=?",
+                     (source_id,))
+        conn.execute("INSERT OR REPLACE INTO sources SELECT * FROM sources WHERE id=?",
+                     (source_id,))
+        conn.execute("DELETE FROM sources WHERE id=?", (source_id,))
+    assert_saved()
+
+    updated = upload_source(client, content="El comité confirmó los nuevos requisitos.")
+    assert updated.status_code == 201
+    for case in cases:
+        assert client.get(f"/api/cases/{case['id']}/sources").json()["stale"]
+
+
+def test_warm_search_uses_newly_ready_terms_without_rebuilding_corpus(fiaga, monkeypatch):
+    app, client, reader = fiaga
+    case = confirmed_case(app)
+    library = app.state.library
+    queue = SourcePreparation(library)
+    assert upload_source(client).status_code == 201
+    assert queue.process_one()
+    second = upload_source(client, title="Calendario de prácticas",
+                           content="El comité de prácticas se reúne en junio.")
+    assert second.status_code == 201
+    diagnostics = []
+    real_retrieve = source_service.retrieve
+
+    def observe_retrieval(*args, **kwargs):
+        result = real_retrieve(*args, **kwargs)
+        diagnostics.append(dict(kwargs["index"].diagnostics))
+        return result
+
+    monkeypatch.setattr(source_service, "retrieve", observe_retrieval)
+    first = search(app, client, case)
+    assert diagnostics[-1]["computed"] > 0 and diagnostics[-1]["prepared_hits"] > 0
+    assert queue.process_one()
+    saved = search(app, client, case)
+    assert saved["id"] == first["id"] and reader.calls["P1"] == 1
+
+    with (
+        patch.object(library, "snapshot", wraps=library.snapshot) as snapshot,
+        patch.object(library, "prepared_terms_for_sources",
+                     wraps=library.prepared_terms_for_sources) as terms,
+        patch.object(source_semantic.SemanticIndex, "prepare", autospec=True,
+                     side_effect=source_semantic.SemanticIndex.prepare) as vectors,
+    ):
+        renewed = search(app, client, case, retry=True)
+        assert diagnostics[-1]["computed"] == 0
+        assert diagnostics[-1]["prepared_hits"] >= 2
+        assert renewed["results"][0]["supports"] == first["results"][0]["supports"]
+        search(app, client, case, retry=True)
+        terms.assert_called_once_with({second.json()["id"]})
+        snapshot.assert_not_called()
+        vectors.assert_not_called()

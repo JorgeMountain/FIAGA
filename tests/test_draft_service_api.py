@@ -10,7 +10,10 @@ from uuid import uuid4
 import pymupdf
 import pytest
 from fastapi.testclient import TestClient
+from test_source_semantic import CountingModel
+from test_source_service_api import FakeSourceAssessor, start_search, wait_search
 
+from pqrs_claro import source_semantic
 from pqrs_claro.app import create_app
 from pqrs_claro.config import Settings
 from pqrs_claro.models import DomainError
@@ -193,6 +196,45 @@ def test_requires_confirmed_current_case_and_complete_current_source_map(draft_a
     assert generate(client, case).status_code == 409
     assert not engine.calls
     assert client.get("/api/cases/missing/drafts").status_code == 404
+
+
+def test_draft_follows_source_generation_when_tokenizer_changes(draft_app, monkeypatch):
+    app, client, writer, settings = draft_app
+    app.state.sources.assessor = FakeSourceAssessor()
+    monkeypatch.setattr(source_semantic, "_load_model", lambda *a, **kw: CountingModel())
+    model = settings.data_dir / "semantic" / "models" / source_semantic.MODEL_REVISION
+    for name in (source_semantic.MODEL_FILE, "config.json", "tokenizer.json",
+                 "tokenizer_config.json", "special_tokens_map.json"):
+        path = model / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{}", encoding="utf-8")
+    tokenizer = model / "tokenizer_config.json"
+    tokenizer.write_text('{"model_max_length":512}', encoding="utf-8")
+
+    case, _ = prepared_case(app, with_map=False, count=1)
+    endpoint = f"/api/cases/{case['id']}"
+    start_search(client, case)
+    initial_map = wait_search(app, client, case["id"])
+    assert initial_map["status"] == "ready" and not initial_map["stale"]
+    assert generate(client, case).status_code == 202
+    original = wait_drafts(app, client, case)
+    assert original["status"] == "ready" and not original["stale"]
+    calls = writer.calls.copy()
+
+    tokenizer.write_text('{"model_max_length":256}', encoding="utf-8")
+    for resource in ("sources", "drafts"):
+        result = client.get(f"{endpoint}/{resource}").json()
+        assert result["status"] == "stale" and result["stale"], resource
+    assert generate(client, case).status_code == 409
+    assert writer.calls == calls
+
+    start_search(client, case)
+    refreshed = wait_search(app, client, case["id"])
+    assert refreshed["id"] != initial_map["id"] and not refreshed["stale"]
+    assert generate(client, case).status_code == 202
+    new_draft = wait_drafts(app, client, case)
+    assert new_draft["status"] == "ready" and not new_draft["stale"]
+    assert new_draft["source_run_id"] == refreshed["id"] and new_draft["id"] != original["id"]
 
 
 @pytest.mark.parametrize("configured,expected", [(1, 1), (5, 5), (99, 6)])

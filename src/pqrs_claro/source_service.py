@@ -153,6 +153,7 @@ class PreparedCorpus:
     sources: list
     chunks: list
     terms: dict
+    pending_term_sources: frozenset[str]
     vectors: dict | None
 
 
@@ -641,7 +642,18 @@ class SourceService:
             material_revision = self.library.retrieval_cache_revision()
             if entry is not None and entry.revision != material_revision:
                 entry = None
-            terms = entry.terms if entry is not None else self.library.prepared_terms(chunks)
+            if entry is None:
+                terms, pending_term_sources = self.library.prepared_terms_for_sources(
+                    {chunk["source_id"] for chunk in chunks}
+                )
+            else:
+                terms, pending_term_sources = entry.terms, entry.pending_term_sources
+                if pending_term_sources:
+                    additions, pending_term_sources = self.library.prepared_terms_for_sources(
+                        pending_term_sources
+                    )
+                    if additions:
+                        terms = terms | additions
             lexical = RetrievalIndex(chunks, prepared_terms=terms)
             # No bloquear la primera consulta hasta indexar toda la biblioteca.
             # La recuperación léxica mantiene su alcance completo y el canal
@@ -677,7 +689,7 @@ class SourceService:
                         and material_revision == self.library.retrieval_cache_revision()):
                     self._index_entry = PreparedCorpus(
                         run["index_generation"], material_revision, run["source_snapshot"],
-                        chunks, terms, vectors,
+                        chunks, terms, pending_term_sources, vectors,
                     )
             run["retrieval_warning"] = semantic.warning
             run["retrieval_progress"] = {"phase": "searching", **semantic.diagnostics}
