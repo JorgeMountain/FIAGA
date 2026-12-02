@@ -10,6 +10,7 @@ import unicodedata
 from array import array
 from collections import Counter, OrderedDict, defaultdict
 from functools import lru_cache
+from types import SimpleNamespace
 from typing import Any
 
 from .periods import extract_periods as _extract_normalized_periods
@@ -1248,9 +1249,43 @@ def retrieve(request, chunks, limit=24, *, index=None, semantic=None, sector_lab
         located=located,
         protected_ids=snapshot.get("protected_ids") or set(),
     )
-    return _collapse_exact_duplicate_copies(
+    selected = _collapse_exact_duplicate_copies(
         rescued, passages=passages, query=_calendar_scope_query(request)
     )
+    # These stages use retrieval's token and permission helpers.
+    from .source_heading_evidence import aplicar as add_heading_evidence
+    from .source_named_work_evidence import aplicar as add_named_work_evidence
+
+    # A shared index can include other collections or the rest of a sector.
+    # Only the rows of this retrieval may provide new candidates.
+    scoped = _supplemental_corpus(index, chunks, passages.rows, snapshot["statistics"])
+    selected = add_heading_evidence(request, selected, scoped, limit=limit)
+    return add_named_work_evidence(request, selected, scoped, limit=limit)
+
+
+def _supplemental_corpus(index, supplied, eligible, statistics):
+    complete = (index.chunks is eligible or
+                (index.chunks is supplied and isinstance(supplied, (list, tuple))
+                 and len(supplied) == len(eligible)))
+    if not complete:
+        return SimpleNamespace(chunks=eligible)
+
+    def location(row):
+        return (row.get("source_id"), row.get("document_id"), row.get("version"), row.get("sha256"),
+                row.get("page"), row.get("line_start"), row.get("line_end"))
+
+    cached = getattr(index, "_supplemental_scope", None)
+    # Statistics cover IDs, titles, quotes and order. Neighbor lookup also depends
+    # on document identity and geometry. Handle callers that edit live row dicts.
+    if cached is not None and cached.generation is statistics and all(
+        old is row and key == location(row)
+        for old, key, row in zip(cached.chunks, cached.locations, eligible, strict=True)
+    ):
+        return cached
+    cached = SimpleNamespace(chunks=eligible, generation=statistics,
+                             locations=tuple(map(location, eligible)))
+    index._supplemental_scope = cached
+    return cached
 
 
 _REQUIREMENT_FILLER = frozenset({
