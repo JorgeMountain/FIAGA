@@ -170,16 +170,16 @@ class SourceService:
         self.retrieval_lock = threading.Lock()
         self._index_entry: PreparedCorpus | None = None
 
-    def _generation(self, case_id, *, verify_model=False):
-        return digest(self.library.retrieval_generation(case_id, verify_model=verify_model))
+    def _generation(self, case_id):
+        return digest(self.library.retrieval_generation(case_id))
 
     def _search_snapshot(self, case_id):
         # Retain a reference while checking the originals, so that UI reads and
         # permission updates can continue during the (potentially long) file I/O.
         with self.library.lock:
-            generation = self._generation(case_id, verify_model=True)
+            index_state = self.library.retrieval_generation(case_id, verify_model=True)
             entry = self._index_entry
-            if entry is not None and entry.generation != generation:
+            if entry is not None and entry.generation != digest(index_state):
                 self._index_entry = entry = None
         if entry is None:
             sources, chunks = self.library.snapshot(case_id)
@@ -192,7 +192,7 @@ class SourceService:
                         self._index_entry = None
                 raise
             sources, chunks = entry.sources, entry.chunks
-        return generation, sources, chunks, entry
+        return index_state, sources, chunks, entry
 
     @property
     def request_concurrency(self):
@@ -446,7 +446,8 @@ class SourceService:
             self.cases.assert_open(case_id)
             if getattr(self, "initial_review", None):
                 self.initial_review.assert_allowed(case_id)
-            generation, sources, chunks, entry = self._search_snapshot(case_id)
+            index_state, sources, chunks, entry = self._search_snapshot(case_id)
+            generation = digest(index_state)
             # Every input that can contribute text to a finding belongs to this
             # same permission snapshot, including catalog-only documents and checks.
             with self.library.lock:
@@ -604,6 +605,7 @@ class SourceService:
                     chunks,
                     run,
                     entry=entry,
+                    vector_key=index_state.get("vector_cache_key"),
                     catalog=catalog,
                     applications=applications,
                     prior_read=prior_read,
@@ -617,7 +619,7 @@ class SourceService:
     @track_case("sources", "case")
     def run(
         self, case, chunks, run, *, catalog, applications, prior_read=None, sector_labels=None,
-        entry=None,
+        entry=None, vector_key=None,
     ):
         owned_assessor = None
         case_id = case["id"]
@@ -661,6 +663,7 @@ class SourceService:
             semantic = SemanticIndex(
                 self.settings.data_dir / "semantic",
                 model_factory=self.semantic_model,
+                vector_key=vector_key,
                 matrix_cache_bytes=self.settings.semantic_matrix_cache_mb * 1024 * 1024,
                 preparation_budget_seconds=INTERACTIVE_SEMANTIC_BUDGET_SECONDS,
             )

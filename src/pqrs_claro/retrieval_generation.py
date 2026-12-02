@@ -1,11 +1,10 @@
 """Track the case-visible corpus separately from rebuildable search material."""
 
-import hashlib
 import sqlite3
 from contextlib import closing
 
 from .source_retrieval import TERMS_VERSION
-from .source_semantic import MODEL_FILE, MODEL_KEY, MODEL_REVISION
+from .source_semantic import MODEL_KEY, model_artifact_hashes, vector_key_from_hashes
 
 
 def _mark_scope(row):
@@ -124,36 +123,6 @@ def cache_revision(library):
     return (terms, *row) if row is not None else None
 
 
-def _artifact_state(library, directory, verify):
-    files = [directory / name for name in (
-        MODEL_FILE, "config.json", "tokenizer.json", "tokenizer_config.json",
-        "special_tokens_map.json",
-    )]
-    signature = []
-    for path in files:
-        try:
-            stat = path.stat()
-            signature.append((stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns,
-                              stat.st_ctime_ns))
-        except OSError:
-            signature.append(None)
-    cached = library._retrieval_model_files
-    if not verify and cached is not None and cached[0] == signature:
-        return cached[1]
-    hashes = []
-    for path, stat in zip(files, signature, strict=True):
-        if stat is None:
-            hashes.append(None)
-        else:
-            try:
-                with path.open("rb") as stream:
-                    hashes.append(hashlib.file_digest(stream, "sha256").hexdigest())
-            except OSError:
-                hashes.append(None)
-    library._retrieval_model_files = signature, hashes
-    return hashes
-
-
 def generation(library, case_id, *, verify_model=False):
     with library.lock:
         with library.connect() as conn:
@@ -173,9 +142,12 @@ def generation(library, case_id, *, verify_model=False):
                 "ORDER BY owner,collection", (case_id, *allowed)
             ).fetchall()
         labels_digest, _ = library.sector_labels_retrieval_digest(case_id)
-        directory = library.db.parent / "semantic" / "models" / MODEL_REVISION
+        hashes = model_artifact_hashes(library.db.parent / "semantic", verify=verify_model)
         return {
             "case_id": case_id, "scope": scope, "namespace": namespace, "sources": revisions,
             "labels": labels_digest, "terms_version": TERMS_VERSION, "model_key": MODEL_KEY,
-            "model_hashes": _artifact_state(library, directory, verify_model),
+            "model_hashes": hashes,
+            # Only searches with an installed ONNX could have used unversioned vectors.
+            **({"vector_cache_key": vector_key_from_hashes(MODEL_KEY, hashes)}
+               if hashes[0] is not None else {}),
         }

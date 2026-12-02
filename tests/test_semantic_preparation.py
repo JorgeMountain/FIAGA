@@ -8,7 +8,7 @@ from test_source_semantic import CountingModel
 from pqrs_claro.semantic_preparation import SemanticPreparation
 from pqrs_claro.source_library import SourceLibrary
 from pqrs_claro.source_preparation import worker_lock
-from pqrs_claro.source_semantic import MODEL_FILE, _model_path
+from pqrs_claro.source_semantic import MODEL_FILE, SemanticIndex, _model_path
 
 
 def fixture(tmp_path, model=None):
@@ -39,6 +39,84 @@ def test_scope_persistence_and_cache_reuse(tmp_path):
     restarted.enqueue([source])
     assert restarted.process_one()
     assert len(model.calls) == calls
+
+
+@pytest.mark.parametrize("artifact", [MODEL_FILE, "tokenizer_config.json"])
+def test_changed_artifact_requeues_jobs_and_refreshes_resident_model(tmp_path, artifact):
+    library, source, _, worker = fixture(tmp_path)
+    artifact_path = _model_path(worker.cache_dir) / artifact
+    artifact_path.parent.mkdir(parents=True, exist_ok=True)
+    artifact_path.write_bytes(b"first")
+    models = {}
+
+    def load_model(_):
+        tag = artifact_path.read_bytes()
+        models[tag] = CountingModel()
+        return models[tag]
+
+    worker.model_factory = load_model
+    with worker.connect() as conn:
+        conn.execute("INSERT INTO jobs(source_id,model_key,generation,revision,status) "
+                     "VALUES (?,?,1,1,'ready')", (source["id"], worker.model_key))
+    assert worker.status()["documents"] == {}
+    worker.sync_catalog()
+    assert worker.process_one() and worker.status()["documents"] == {"ready": 1}
+    assert len(models[b"first"].calls) == 1
+
+    artifact_path.write_bytes(b"second")
+    assert worker.status()["documents"] == {}
+    worker.sync_catalog()
+    assert worker.status()["documents"] == {"queued": 1}
+    assert worker.process_one() and worker.status()["documents"] == {"ready": 1}
+    assert len(models[b"first"].calls) == len(models[b"second"].calls) == 1
+    worker.enqueue([source])
+    assert not worker.process_one()
+    # A separate interactive index reads the exact vectors prepared by this job.
+    index = SemanticIndex(worker.cache_dir)
+    _, chunks = library.snapshot(None)
+    assert index.prepare(chunks)
+    assert index.diagnostics["cached"] == 1 and index.diagnostics["encoded"] == 0
+    restarted = SemanticPreparation(library, model_factory=load_model)
+    restarted.sync_catalog()
+    assert restarted.status()["documents"] == {"ready": 1} and not restarted.process_one()
+
+
+@pytest.mark.parametrize("revise_source", [False, True])
+def test_model_swap_during_load_can_retry_both_configurations(tmp_path, revise_source):
+    library, source, _, worker = fixture(tmp_path)
+    tokenizer = _model_path(worker.cache_dir) / "tokenizer_config.json"
+    tokenizer.parent.mkdir(parents=True)
+    tokenizer.write_text("first")
+    original_key = worker.vector_key
+    loads = []
+
+    def swap_once(_):
+        loads.append(tokenizer.read_text())
+        if len(loads) == 1:
+            tokenizer.write_text("second")
+            if revise_source:
+                with library.connect() as conn:
+                    conn.execute("UPDATE sources SET body=body WHERE id=?", (source["id"],))
+        return CountingModel()
+
+    worker.model_factory = swap_once
+    worker.sync_catalog()
+    assert worker.process_one()
+    with worker.connect() as conn:
+        assert conn.execute("SELECT status,error FROM jobs WHERE model_key=?",
+                            (original_key,)).fetchone() == ("queued", None)
+    worker.sync_catalog()
+    assert worker.process_one() and worker.status()["documents"] == {"ready": 1}
+
+    tokenizer.write_text("first")
+    worker.sync_catalog()
+    assert worker.status()["documents"] == {"queued": 1}
+    assert worker.process_one() and not worker.process_one()
+    assert loads == ["first", "second", "first"]
+    with worker.connect() as conn:
+        assert conn.execute("SELECT status,revision FROM jobs").fetchall() == [
+            ("ready", 1 + revise_source), ("ready", 1 + revise_source),
+        ]
 
 
 @pytest.mark.parametrize('change', ['update', 'delete'])
@@ -300,7 +378,7 @@ def test_legacy_error_remains_terminal_and_ready_jobs_reuse_embeddings(tmp_path)
     with worker.connect() as conn:
         conn.execute("UPDATE jobs SET generation=0")
         conn.execute("INSERT INTO jobs(source_id,model_key,revision,status,error) "
-                     "VALUES ('failed',?,1,'error','prior-error')", (worker.model_key,))
+                     "VALUES ('failed',?,1,'error','prior-error')", (worker.vector_key,))
     restarted = SemanticPreparation(library, model_factory=lambda _: model)
     restarted.sync_catalog()
     assert restarted.status()["documents"] == {"error": 1, "queued": 1}

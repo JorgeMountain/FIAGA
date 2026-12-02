@@ -200,6 +200,7 @@ def test_requires_confirmed_current_case_and_complete_current_source_map(draft_a
 
 def test_draft_follows_source_generation_when_tokenizer_changes(draft_app, monkeypatch):
     app, client, writer, settings = draft_app
+    app.state.semantic_preparation.close()
     app.state.sources.assessor = FakeSourceAssessor()
     monkeypatch.setattr(source_semantic, "_load_model", lambda *a, **kw: CountingModel())
     model = settings.data_dir / "semantic" / "models" / source_semantic.MODEL_REVISION
@@ -216,6 +217,8 @@ def test_draft_follows_source_generation_when_tokenizer_changes(draft_app, monke
     start_search(client, case)
     initial_map = wait_search(app, client, case["id"])
     assert initial_map["status"] == "ready" and not initial_map["stale"]
+    documents = initial_map["retrieval_progress"]["encoded"]
+    assert documents > 0
     assert generate(client, case).status_code == 202
     original = wait_drafts(app, client, case)
     assert original["status"] == "ready" and not original["stale"]
@@ -231,6 +234,8 @@ def test_draft_follows_source_generation_when_tokenizer_changes(draft_app, monke
     start_search(client, case)
     refreshed = wait_search(app, client, case["id"])
     assert refreshed["id"] != initial_map["id"] and not refreshed["stale"]
+    assert refreshed["retrieval_progress"]["encoded"] == documents
+    assert refreshed["retrieval_progress"]["cached"] == 0
     assert generate(client, case).status_code == 202
     new_draft = wait_drafts(app, client, case)
     assert new_draft["status"] == "ready" and not new_draft["stale"]

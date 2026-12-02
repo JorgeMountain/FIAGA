@@ -259,7 +259,6 @@ class SourceLibrary:
         self._labels_cache_rev = None
         self._shared_labels_cache = {}
         self._case_labels_digest_cache = {}
-        self._retrieval_model_files = None
         with self.connect() as conn:
             conn.executescript("""
                 CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY, document_id TEXT,

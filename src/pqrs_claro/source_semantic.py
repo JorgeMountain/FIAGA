@@ -28,12 +28,66 @@ MODEL_REVISION = "614241f622f53c4eeff9890bdc4f31cfecc418b3"
 MODEL_FILE = "onnx/model_qint8_avx512_vnni.onnx"
 MODEL_SHA256 = "dd476dd0c2514e9b9be83aeb3853fac0763e0bdf4a71645407587d77c48a2d88"
 MODEL_KEY = f"{MODEL_NAME}@{MODEL_REVISION}:{MODEL_FILE}:mean-l2:e5-prefix:v1"
+MODEL_ARTIFACTS = (MODEL_FILE, "config.json", "tokenizer.json", "tokenizer_config.json",
+                   "special_tokens_map.json")
 DEFAULT_CACHE_DIR = Path("data/semantic")
 DEFAULT_MATRIX_CACHE_BYTES = 512 * 1024 * 1024
+_artifact_cache = OrderedDict()
+_artifact_lock = threading.Lock()
 
 
 def _model_path(cache_dir: Path) -> Path:
     return cache_dir / "models" / MODEL_REVISION
+
+
+def _artifact_signature(paths):
+    signature = []
+    for path in paths:
+        try:
+            stat = path.stat()
+            signature.append((stat.st_dev, stat.st_ino, stat.st_size,
+                              stat.st_mtime_ns, stat.st_ctime_ns))
+        except OSError:
+            signature.append(None)
+    return tuple(signature)
+
+
+def model_artifact_hashes(cache_dir, *, verify=False):
+    """Fingerprint in loader order. Searches can force a byte check even with unchanged stats."""
+    directory = _model_path(Path(cache_dir)).resolve()
+    paths = [directory / name for name in MODEL_ARTIFACTS]
+    with _artifact_lock:
+        signature = _artifact_signature(paths)
+        cached = _artifact_cache.get(directory)
+        if not verify and cached and cached[0] == signature:
+            _artifact_cache.move_to_end(directory)
+            return cached[1]
+        hashes = []
+        for path, metadata in zip(paths, signature, strict=True):
+            if metadata is None:
+                hashes.append(None)
+                continue
+            try:
+                with path.open("rb") as stream:
+                    hashes.append(hashlib.file_digest(stream, "sha256").hexdigest())
+            except OSError:
+                hashes.append(None)
+        hashes = tuple(hashes)
+        _artifact_cache[directory] = signature, hashes
+        _artifact_cache.move_to_end(directory)
+        if len(_artifact_cache) > 8:
+            _artifact_cache.popitem(last=False)
+        return hashes
+
+
+def vector_key_from_hashes(model_key, hashes):
+    # The old logical key alone cannot establish which tokenizer produced a vector.
+    identity = ",".join(value or "-" for value in hashes).encode("ascii")
+    return f"{model_key}:artifacts-v1:{hashlib.sha256(identity).hexdigest()}"
+
+
+def vector_cache_key(cache_dir, model_key=MODEL_KEY, *, verify=False):
+    return vector_key_from_hashes(model_key, model_artifact_hashes(cache_dir, verify=verify))
 
 
 def download_model(cache_dir: Path = DEFAULT_CACHE_DIR) -> Path:
@@ -102,30 +156,19 @@ class ResidentSemanticModel:
         self._key = None
         self._model = None
 
-    @staticmethod
-    def _artifact_hashes(directory):
-        if not (directory / MODEL_FILE).is_file():
-            raise FileNotFoundError("modelo local no instalado")
-        # These are the exact files used by FastEmbed's ONNX loader and tokenizer.
-        # Reading their contents also detects in-place edits with preserved timestamps.
-        hashes = []
-        for filename in (MODEL_FILE, "config.json", "tokenizer.json", "tokenizer_config.json",
-                         "special_tokens_map.json"):
-            with (directory / filename).open("rb") as file:
-                hashes.append(hashlib.file_digest(file, "sha256").digest())
-        return tuple(hashes)
-
     def __call__(self, cache_dir):
         with self._lock:
             try:
                 directory = _model_path(cache_dir).resolve()
                 threads = max(1, min(4, (os.cpu_count() or 2) // 2))
-                artifacts = self._artifact_hashes(directory)
+                artifacts = model_artifact_hashes(cache_dir, verify=True)
+                if None in artifacts:
+                    raise FileNotFoundError("Faltan archivos del modelo local")
                 key = (directory, MODEL_KEY, MODEL_SHA256, threads, artifacts)
                 if key != self._key:
                     self._model = None
                     model = _load_model(cache_dir, threads=threads)
-                    if self._artifact_hashes(directory) != artifacts:
+                    if model_artifact_hashes(cache_dir, verify=True) != artifacts:
                         raise ValueError("Los archivos de E5 cambiaron durante la carga del modelo")
                     self._model, self._key = model, key
                 return self._model
@@ -191,6 +234,7 @@ class SemanticIndex:
         *,
         model_factory: Callable[[Path], Any] | None = None,
         model_key: str = MODEL_KEY,
+        vector_key: str | None = None,
         batch_size: int = 8,
         threads: int | None = None,
         matrix_cache_bytes: int = DEFAULT_MATRIX_CACHE_BYTES,
@@ -203,6 +247,8 @@ class SemanticIndex:
             raise ValueError("El presupuesto de preparación debe ser finito y no negativo")
         self.cache_dir = Path(cache_dir)
         self.model_key = model_key
+        self.vector_key = vector_key or vector_cache_key(self.cache_dir, model_key, verify=True)
+        self._caller_verified_key = vector_key is not None
         self.batch_size = max(1, batch_size)
         self.warning: str | None = None
         self.diagnostics: dict[str, Any] = {
@@ -280,7 +326,11 @@ class SemanticIndex:
 
     def _embedding_model(self) -> Any:
         if self._model is None:
-            self._model = self._factory(self.cache_dir)
+            model = self._factory(self.cache_dir)
+            if vector_cache_key(self.cache_dir, self.model_key,
+                                verify=not self._caller_verified_key) != self.vector_key:
+                raise ValueError("Los archivos de E5 cambiaron durante la carga del modelo")
+            self._model = model
         return self._model
 
     def _fail(self, error: Exception) -> None:
@@ -352,7 +402,7 @@ class SemanticIndex:
                         rows = connection.execute(
                             "SELECT text_key, dimensions, vector FROM embeddings "
                             f"WHERE model_key = ? AND text_key IN ({placeholders})",
-                            (self.model_key, *batch),
+                            (self.vector_key, *batch),
                         )
                         for key, dimensions, value in rows:
                             vector = np.frombuffer(value, dtype="<f4")
@@ -397,7 +447,7 @@ class SemanticIndex:
                             self._vectors[key] = self._normalize(stored)
                             rows.append(
                                 (
-                                    self.model_key,
+                                    self.vector_key,
                                     key,
                                     len(stored),
                                     stored.astype("<f4").tobytes(),

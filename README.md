@@ -125,6 +125,10 @@ y [arquitectura con diagramas](docs/GUIA_VISUAL_PQRS_CLARO.md).
   `PQRS_CLARO_DRAFT_CONCURRENCY`, con tres por defecto. El entorno del proceso
   tiene prioridad sobre `.env.local`. Puedes comprobar los límites activos en
   los campos `source_concurrency` y `draft_concurrency` de `GET /api/config`.
+- FIAGA guarda los vectores con la huella del modelo y del tokenizador. Si cambia
+  alguno, calcula los vectores para esa configuración y los reutiliza en búsquedas
+  posteriores, incluso tras reiniciar. Los vectores de versiones anteriores de
+  FIAGA guardados sin huella se recalculan la primera vez que hacen falta.
 - [Gmail](docs/GMAIL.md) requiere una conexión propia; no se transfieren tokens.
 - Los originales, decisiones, respuestas, aprobaciones y checkpoints se guardan en
   SQLite y archivos de `data/`. Cambiar únicamente el puerto no aísla los datos.

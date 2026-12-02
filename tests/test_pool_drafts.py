@@ -10,9 +10,10 @@ from docx import Document
 from fastapi.testclient import TestClient
 from test_draft_service_api import FakeDraftEngine
 from test_preanalysis import CountingExtractor, FakePreanalysis
+from test_source_semantic import CountingModel
 from test_source_service_api import FakeSourceAssessor, TwoRequestsIdentifier, upload_source
 
-from pqrs_claro import pool_drafts
+from pqrs_claro import pool_drafts, source_semantic
 from pqrs_claro.app import create_app
 from pqrs_claro.config import Settings
 from pqrs_claro.draft_engine import OpenAIDraftEngine
@@ -79,6 +80,26 @@ def test_pdf_to_unapproved_answers_including_gaps_and_source_references(
     assert engine.initial(case["id"]) == initial
     assert engine.identification.extractor.calls == 1
     assert engine.drafts.engine.calls == before
+
+
+def test_pool_repeats_retrieval_only_when_vector_identity_changes(engine_and_case, monkeypatch):
+    client, case, engine = engine_and_case
+    model_dir = engine.settings.data_dir / "semantic" / "models" / source_semantic.MODEL_REVISION
+    for name in source_semantic.MODEL_ARTIFACTS:
+        path = model_dir / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"test model")
+    monkeypatch.setattr(source_semantic, "_load_model", lambda *a, **kw: CountingModel())
+    assert upload_source(client).status_code == 201
+    reader = engine.sources.assessor
+    engine.initial(case["id"])
+    first = reader.calls.copy()
+    assert first == {"P1": 1, "P2": 1}
+    engine.initial(case["id"])
+    assert reader.calls == first
+    (model_dir / "tokenizer_config.json").write_text('{"model_max_length":256}', encoding="utf-8")
+    engine.initial(case["id"])
+    assert reader.calls == {"P1": 2, "P2": 2}
 
 
 def test_no_library_still_returns_each_petition_with_a_gap(engine_and_case, monkeypatch):
