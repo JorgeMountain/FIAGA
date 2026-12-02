@@ -1,3 +1,8 @@
+import hashlib
+import json
+import shutil
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import numpy as np
@@ -6,6 +11,7 @@ import pytest
 from pqrs_claro.source_semantic import (
     DEFAULT_CACHE_DIR,
     MODEL_FILE,
+    MODEL_KEY,
     MODEL_REVISION,
     SemanticIndex,
 )
@@ -58,6 +64,55 @@ def test_model_revision_has_a_separate_cache_namespace(tmp_path):
     assert SemanticIndex(tmp_path, model_factory=lambda _: model, model_key="v1").prepare(pieces)
     assert SemanticIndex(tmp_path, model_factory=lambda _: model, model_key="v2").prepare(pieces)
     assert len(model.calls) == 2
+
+
+def test_changed_model_weights_rank_like_fresh_index_and_unchanged_weights_reuse(tmp_path):
+    cached, fresh = tmp_path / "cached", tmp_path / "fresh"
+    model_dir = cached / "models" / MODEL_REVISION
+    weights = model_dir / MODEL_FILE
+    weights.parent.mkdir(parents=True)
+    weights.write_text("docente", encoding="utf-8")
+    configs = ("config.json", "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json")
+    for config in configs:
+        (model_dir / config).write_text("{}", encoding="utf-8")
+
+    class Model:
+        def __init__(self, cache_dir):
+            self.keyword = (cache_dir / "models" / MODEL_REVISION / MODEL_FILE).read_text("utf-8")
+
+        def embed(self, texts, batch_size=32):
+            for text in texts:
+                relevant = text.startswith("query:") or self.keyword in text
+                yield np.array([1.0, float(relevant)])
+
+    pieces = [chunk("a", "El docente"), chunk("b", "La nómina")]
+
+    def ordered(cache_dir):
+        index = SemanticIndex(cache_dir, model_factory=Model)
+        results = index.rank("¿Qué documento es pertinente?", pieces)
+        assert index.warning is None and len(results) == len(pieces)
+        return [item["chunk_id"] for item in results], index.diagnostics
+
+    # Seed an old SQLite cache with usable vectors under the former, unversioned key.
+    with closing(sqlite3.connect(cached / "embeddings.sqlite")) as conn, conn:
+        conn.execute("CREATE TABLE embeddings(model_key TEXT, text_key TEXT, dimensions INTEGER, "
+                     "vector BLOB, PRIMARY KEY(model_key, text_key))")
+        for piece in pieces:
+            text = f"{piece['title']}\n{piece['quote']}".encode("utf-8")
+            conn.execute("INSERT INTO embeddings VALUES (?,?,?,?)",
+                         (MODEL_KEY, hashlib.sha256(text).hexdigest(), 2,
+                          np.array([0.0, 1.0], dtype="<f4").tobytes()))
+    first, first_stats = ordered(cached)
+    assert first == ["a", "b"] and first_stats["encoded"] == len(pieces)
+    weights.write_text("nómina", encoding="utf-8")
+    shutil.copytree(model_dir, fresh / "models" / MODEL_REVISION)
+    expected, _ = ordered(fresh)
+    changed, stats = ordered(cached)
+    assert changed == expected == ["b", "a"]
+    assert stats["encoded"] == len(pieces) and stats["cached"] == 0
+    repeated, stats = ordered(cached)
+    assert repeated == expected
+    assert stats["encoded"] == 0 and stats["cached"] == len(pieces)
 
 
 def test_cached_other_case_is_never_returned_or_used_to_expand_scope(tmp_path):
@@ -146,6 +201,59 @@ def test_real_multilingual_model_recovers_a_spanish_paraphrase(tmp_path, monkeyp
     )
     assert index.warning is None
     assert result[0]["chunk_id"] == "teacher"
+
+
+@pytest.mark.skipif(
+    not (DEFAULT_CACHE_DIR / "models" / MODEL_REVISION / MODEL_FILE).is_file(),
+    reason="Modelo local no instalado; esta prueba nunca descarga archivos",
+)
+def test_real_tokenizer_change_ranks_like_a_fresh_index(tmp_path):
+    from test_retrieval_passage_selection import passage
+
+    from pqrs_claro.source_retrieval import RetrievalIndex, retrieve
+
+    cached, fresh = tmp_path / "cached", tmp_path / "fresh"
+    model_dir = cached / "models" / MODEL_REVISION
+    shutil.copytree(DEFAULT_CACHE_DIR / "models" / MODEL_REVISION, model_dir,
+                    ignore=shutil.ignore_patterns(".cache"))
+    # This prefix occupies 265 tokens. Only the 512-token configuration sees the endings.
+    prefix = "El comité estudia el expediente de la persona solicitante. " * 24
+    pieces = [
+        passage("a", 1, prefix + "La credencial de admisión se imprime desde el portal. " * 12),
+        passage("b", 3, prefix + "La tarifa del parqueadero de bicicletas varía por hora. " * 12),
+        passage("c", 5, prefix + "El laboratorio de robótica emplea motores y actuadores. " * 12),
+    ]
+    queries = ["impresión de la credencial", "tarifa del parqueadero", "laboratorio de robótica"]
+
+    def run(cache_dir):
+        index = SemanticIndex(cache_dir, threads=1)
+        results = index.rank_many(queries, pieces, limit=len(pieces))
+        assert index.warning is None
+        assert all(len(rows) == len(pieces) for rows in results)
+        lexical = RetrievalIndex(pieces)
+        citations = []
+        for query in queries:
+            request = {"title": query, "case_id": "case", "allowed_collection_ids": ["public"]}
+            rows = retrieve(request, pieces, index=lexical, semantic=index)
+            assert rows
+            citations.append([(row["chunk_id"], row["page"], row["quote"]) for row in rows])
+        return [[row["chunk_id"] for row in rows] for rows in results], citations, index.diagnostics
+
+    old_order, _, _ = run(cached)
+    tokenizer = model_dir / "tokenizer_config.json"
+    config = json.loads(tokenizer.read_text(encoding="utf-8"))
+    assert config["model_max_length"] == 512
+    config["model_max_length"] = 256
+    tokenizer.write_text(json.dumps(config), encoding="utf-8")
+    shutil.copytree(model_dir, fresh / "models" / MODEL_REVISION)
+    expected, expected_citations, _ = run(fresh)
+    assert expected != old_order
+    changed, citations, stats = run(cached)
+    assert changed == expected and citations == expected_citations
+    assert stats["encoded"] == len(pieces) and stats["cached"] == 0
+    reopened, citations, stats = run(cached)
+    assert reopened == expected and citations == expected_citations
+    assert stats["encoded"] == 0 and stats["cached"] == len(pieces)
 
 
 def test_rank_many_matches_individual_rank_and_batches_query_embedding(tmp_path):

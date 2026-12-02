@@ -135,6 +135,10 @@ class DraftService:
             **({"sector_labels_digest": labels_digest} if has_retrieval_labels else {}),
             **legacy_key,
             "source_run": source_run,
+            "current_index_generation": (
+                self.library.retrieval_generation(case_id)
+                if source_run and source_run.get("index_generation") else None
+            ),
             "verifications": self.sources_service.verification_fingerprint(case_id, None),
             "initial_review": intake.saved(case_id) if intake and intake.required(case) else None,
             "management": self.cases.management.get(case_id) if self.cases.management else None,

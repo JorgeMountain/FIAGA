@@ -117,13 +117,18 @@ y [arquitectura con diagramas](docs/GUIA_VISUAL_PQRS_CLARO.md).
 - El lector de fuentes usa Fast por defecto en todos los expedientes. Para volver al
   modo habitual, pon `PQRS_CLARO_SOURCE_SERVICE_TIER=default` en `.env.local` y
   reinicia la aplicación. Para reactivar Fast, cambia el valor a `fast`.
-- El buscador atiende un expediente por turno y, por defecto, busca respaldos para
-  **hasta cinco preguntas de ese expediente a la vez**. Puedes elegir un límite
-  de 1 a 5. Para volver a tres, pon `PQRS_CLARO_SOURCE_CONCURRENCY=3` en
+- FIAGA busca pasajes para **una pregunta a la vez**. Puede reutilizar en memoria
+  el índice de un expediente cuando siguen vigentes sus fuentes y permisos. Guardar
+  el progreso conserva ese índice. El lector puede evaluar los pasajes de hasta cinco
+  preguntas en paralelo. Para limitarlo a tres, pon `PQRS_CLARO_SOURCE_CONCURRENCY=3` en
   `.env.local` y reinicia la aplicación. La redacción tiene su propio límite en
   `PQRS_CLARO_DRAFT_CONCURRENCY`, con tres por defecto. El entorno del proceso
   tiene prioridad sobre `.env.local`. Puedes comprobar los límites activos en
   los campos `source_concurrency` y `draft_concurrency` de `GET /api/config`.
+- FIAGA guarda los vectores con la huella del modelo y del tokenizador. Si cambia
+  alguno, calcula los vectores para esa configuración y los reutiliza en búsquedas
+  posteriores, incluso tras reiniciar. Los vectores de versiones anteriores de
+  FIAGA guardados sin huella se recalculan la primera vez que hacen falta.
 - [Gmail](docs/GMAIL.md) requiere una conexión propia; no se transfieren tokens.
 - Los originales, decisiones, respuestas, aprobaciones y checkpoints se guardan en
   SQLite y archivos de `data/`. Cambiar únicamente el puerto no aísla los datos.

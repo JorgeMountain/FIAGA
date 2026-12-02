@@ -88,9 +88,9 @@ citas y la reutilización de resultados después de cambiar de modo.
 .\scripts\test.ps1 tests/test_source_service_tier.py
 ```
 
-**Búsquedas paralelas dentro de un expediente.** El límite predeterminado permite
-que hasta cinco preguntas busquen sus respaldos a la vez. El servicio atiende
-un expediente por turno. Para volver a tres, configura
+**Lecturas paralelas dentro de un expediente.** La recuperación local busca pasajes
+para una pregunta a la vez. El lector puede evaluar el respaldo de hasta cinco
+preguntas simultáneamente. Para limitar esas lecturas a tres, configura
 `PQRS_CLARO_SOURCE_CONCURRENCY=3` en `.env.local` y reinicia la aplicación.
 [Configuración y datos](../README.md#configuración-y-datos).
 

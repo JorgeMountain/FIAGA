@@ -92,6 +92,24 @@ def test_concurrent_change_during_load_retries_on_next_index(tmp_path, installed
     assert second.prepare(piece) and not second.warning
 
 
+def test_cached_documents_cannot_be_ranked_with_a_new_tokenizer(tmp_path, installed, loads):
+    engine = semantic.ResidentSemanticModel()
+    pieces = [chunk("a", "docente")]
+    original = semantic.SemanticIndex(tmp_path, model_factory=engine)
+    assert original.prepare(pieces)
+    cached = semantic.SemanticIndex(tmp_path, model_factory=engine)
+    assert cached.prepare(pieces) and cached.diagnostics["cached"] == 1
+
+    (installed / "tokenizer_config.json").write_bytes(b"changed")
+    assert cached.rank("docente", pieces) == []
+    assert "cambiaron durante la carga" in cached.warning
+    assert cached.diagnostics["queries"] == 0
+
+    fresh = semantic.SemanticIndex(tmp_path, model_factory=engine)
+    assert fresh.prepare(pieces) and fresh.diagnostics["encoded"] == 1
+    assert fresh.rank("docente", pieces)[0]["chunk_id"] == "a"
+
+
 def test_corrupt_onnx_uses_original_loader_and_lexical_fallback(tmp_path, installed, monkeypatch):
     from pqrs_claro.source_retrieval import retrieve
 

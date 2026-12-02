@@ -11,7 +11,14 @@ from pathlib import Path
 from .source_library import make_chunks
 from .source_preparation import worker_lock
 from .source_retrieval import _EVIDENCE_CATEGORIES, HISTORICAL_CATEGORIES
-from .source_semantic import MODEL_FILE, MODEL_KEY, SemanticIndex, _load_model, _model_path
+from .source_semantic import (
+    MODEL_ARTIFACTS,
+    MODEL_KEY,
+    SemanticIndex,
+    _load_model,
+    _model_path,
+    vector_cache_key,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -59,13 +66,22 @@ _QUEUE_REVISION = """
 class _JobStop:
     """Observe revocations between local ONNX batches, without interrupting one in flight."""
 
-    def __init__(self, worker, source_id, version):
+    def __init__(self, worker, source_id, key, version):
         self.worker, self.source_id, self.version = worker, source_id, version
+        self.key = key
         self.catalog_revision = None
         self.revoked = False
+        self.switched_model = False
+
+    def model_changed(self, *, verify=False):
+        if not self.switched_model:
+            self.switched_model = self.key != vector_cache_key(
+                self.worker.cache_dir, self.worker.model_key, verify=verify,
+            )
+        return self.switched_model
 
     def is_set(self):
-        if self.worker.stop_event.is_set() or self.revoked:
+        if self.worker.stop_event.is_set() or self.revoked or self.model_changed():
             return True
         try:
             revision = self.worker.library.catalog_revision()
@@ -89,6 +105,7 @@ class SemanticPreparation:
         self._injected_model = model_factory is not None
         self._catalog_revision = None
         self._priority_streak = 0
+        self._loaded_key = None
         self.model = None
         self.stop_event = threading.Event()
         self.thread = None
@@ -118,6 +135,10 @@ class SemanticPreparation:
         finally:
             conn.close()
 
+    @property
+    def vector_key(self):
+        return vector_cache_key(self.cache_dir, self.model_key)
+
     def enqueue(self, snapshot):
         """Sólo se admiten fuentes del alcance de la consulta que llamó al servicio."""
         ids = sorted({source["id"] for source in snapshot})
@@ -131,13 +152,14 @@ class SemanticPreparation:
                     "JOIN source_generations USING(source_id) "
                     f"WHERE source_id IN ({marks})",
                     batch).fetchall())
+        key = self.vector_key
         with self.connect() as conn:
             conn.executemany(_QUEUE_REVISION, (
-                (source_id, self.model_key, generation, revision, 1)
+                (source_id, key, generation, revision, 1)
                 for source_id, generation, revision in revisions))
             conn.executemany("UPDATE jobs SET priority=1 WHERE source_id=? AND model_key=? "
                              "AND generation=? AND revision=? AND status='queued' AND priority=0",
-                             ((source_id, self.model_key, generation, revision)
+                             ((source_id, key, generation, revision)
                               for source_id, generation, revision in revisions))
         return len(revisions)
 
@@ -145,19 +167,18 @@ class SemanticPreparation:
         if self._injected_model:
             return True
         folder = _model_path(self.cache_dir)
-        required = (MODEL_FILE, "config.json", "tokenizer.json", "tokenizer_config.json",
-                    "special_tokens_map.json")
-        return all((folder / name).is_file() for name in required)
+        return all((folder / name).is_file() for name in MODEL_ARTIFACTS)
 
     def sync_catalog(self):
         """Discover changes without loading pages, originals or embeddings."""
         if not self._model_available():
             return
+        key = self.vector_key
         with self.library.connect() as conn:
             conn.execute("BEGIN")
             current = conn.execute(
                 "SELECT revision FROM source_catalog_revision WHERE id=1").fetchone()[0]
-            if current == self._catalog_revision:
+            if (key, current) == self._catalog_revision:
                 return
             # A deletion may remove the greatest live generation.
             highest = conn.execute("SELECT COALESCE((SELECT seq FROM sqlite_sequence "
@@ -171,13 +192,13 @@ class SemanticPreparation:
         with self.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             conn.executemany(_QUEUE_REVISION, (
-                (source_id, self.model_key, generation, revision, 0)
+                (source_id, key, generation, revision, 0)
                 for source_id, generation, revision, state in rows if state == "eligible"))
             # An unchanged, eligible failure remains terminal. Dropped or
             # revoked sources stop contributing even partial progress.
             tracked = conn.execute(
                 "SELECT source_id,generation,revision,status FROM jobs WHERE model_key=?",
-                (self.model_key,)).fetchall()
+                (key,)).fetchall()
             for source_id, generation, revision, status in tracked:
                 prior = generation, revision
                 snapshot = states.get(source_id)
@@ -192,12 +213,16 @@ class SemanticPreparation:
                 if state != "eligible" and (status != state or prior != (generation, revision)):
                     conn.execute("UPDATE jobs SET status=?,prepared=0,total=0,error=NULL,"
                                  "generation=?,revision=? WHERE source_id=? AND model_key=?",
-                                 (state, generation, revision, source_id, self.model_key))
-        self._catalog_revision = current
+                                 (state, generation, revision, source_id, key))
+        self._catalog_revision = key, current
 
-    def _model(self, path):
-        if self.model is None:
-            self.model = self.model_factory(path)
+    def _model(self, path, stop):
+        if self.model is None or stop.key != self._loaded_key:
+            self.model = None
+            model = self.model_factory(path)
+            if stop.model_changed(verify=True):
+                raise ValueError("Los archivos del modelo cambiaron durante su carga")
+            self.model, self._loaded_key = model, stop.key
         return self.model
 
     def _source(self, source_id, *, load_pages=False):
@@ -213,16 +238,17 @@ class SemanticPreparation:
                                             (source_id,)).fetchone())
             return row
 
-    def _save(self, source_id, version, status, progress, error=None):
+    def _save(self, source_id, key, version, status, progress, error=None):
         with self.connect() as conn:
             conn.execute("UPDATE jobs SET status=?,prepared=?,total=?,error=?, "
                          "updated_at=CURRENT_TIMESTAMP WHERE source_id=? AND model_key=? "
                          "AND generation=? AND revision=?", (status, progress.get("prepared", 0),
-                         progress.get("total", 0), error, source_id, self.model_key, *version))
+                         progress.get("total", 0), error, source_id, key, *version))
 
     def process_one(self):
         if not self._model_available():
             return False
+        key = self.vector_key
         with self.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             # Prefer interactive misses; regularly yield a turn to catalog work
@@ -232,56 +258,64 @@ class SemanticPreparation:
                 job = conn.execute(
                     "SELECT source_id,generation,revision FROM jobs WHERE model_key=? "
                     "AND status='queued' AND priority=? ORDER BY updated_at,source_id LIMIT 1",
-                    (self.model_key, priority)).fetchone()
+                    (key, priority)).fetchone()
                 if job:
                     break
             if not job:
                 return False
             source_id, generation, revision = job
             conn.execute("UPDATE jobs SET status='preparing' WHERE source_id=? AND model_key=?",
-                         (source_id, self.model_key))
+                         (source_id, key))
         self._priority_streak = min(4, self._priority_streak + 1) if priority else 0
         try:
-            return self._prepare_job(source_id, (generation, revision))
+            return self._prepare_job(source_id, key, (generation, revision))
         except Exception:
             # A transient database failure after claiming a job must not strand
             # it until the next restart. Model/encoding errors are saved below.
             with self.connect() as conn:
                 conn.execute("UPDATE jobs SET status='queued' WHERE source_id=? AND model_key=? "
                              "AND generation=? AND revision=? AND status='preparing'",
-                             (source_id, self.model_key, generation, revision))
+                             (source_id, key, generation, revision))
             raise
 
-    def _prepare_job(self, source_id, version):
+    def _reschedule(self, source_id, key, version):
+        # Release the original claim even if enqueue now targets another model.
+        self._save(source_id, key, version, "queued", {})
+        self.enqueue([{"id": source_id}])
+
+    def _prepare_job(self, source_id, key, version):
         source_row = self._source(source_id, load_pages=True)
         if not source_row:
-            self._save(source_id, version, "removed", {})
+            self._save(source_id, key, version, "removed", {})
             return True
         current_version, state = source_row[:2], source_row[2]
         if state != "eligible":
-            self._save(source_id, version, state, {})
+            self._save(source_id, key, version, state, {})
             return True
         if current_version != version:
-            self.enqueue([{"id": source_id}])
+            self._reschedule(source_id, key, version)
             return True
         progress = {}
+        stop = _JobStop(self, source_id, key, version)
         try:
             body, pages = source_row[3:]
             source = json.loads(body)
             chunks = make_chunks(source, json.loads(pages))
             if not chunks:
-                self._save(source_id, version, "unreadable", progress)
+                self._save(source_id, key, version, "unreadable", progress)
                 return True
-            index = SemanticIndex(self.cache_dir, model_factory=self._model,
-                                  model_key=self.model_key, threads=1, matrix_cache_bytes=0,
-                                  stop_event=_JobStop(self, source_id, version))
+            index = SemanticIndex(
+                self.cache_dir, model_factory=lambda path: self._model(path, stop),
+                model_key=self.model_key, vector_key=key, threads=1, matrix_cache_bytes=0,
+                stop_event=stop,
+            )
             last_saved = 0.0
 
             def report(value):
                 nonlocal last_saved, progress
                 progress = value
                 if time.monotonic() - last_saved >= 2:
-                    self._save(source_id, version, "preparing", value)
+                    self._save(source_id, key, version, "preparing", value)
                     last_saved = time.monotonic()
 
             ready = index.prepare(chunks, progress=report)
@@ -293,13 +327,13 @@ class SemanticPreparation:
         # Una actualización o eliminación durante ONNX no se promueve como preparada.
         current = self._source(source_id)
         if current is None:
-            self._save(source_id, version, "removed", {})
+            self._save(source_id, key, version, "removed", {})
         elif current[2] != "eligible":
-            self._save(source_id, version, current[2], {})
-        elif current[:2] != version:
-            self.enqueue([{"id": source_id}])
+            self._save(source_id, key, version, current[2], {})
+        elif current[:2] != version or stop.model_changed():
+            self._reschedule(source_id, key, version)
         else:
-            self._save(source_id, version, status, progress, error)
+            self._save(source_id, key, version, status, progress, error)
         return True
 
     def start(self):
@@ -315,8 +349,8 @@ class SemanticPreparation:
                 if not acquired:
                     return
                 with self.connect() as conn:
-                    conn.execute("UPDATE jobs SET status='queued' WHERE status='preparing' "
-                                 "AND model_key=?", (self.model_key,))
+                    # This lock owns every model namespace in this queue.
+                    conn.execute("UPDATE jobs SET status='queued' WHERE status='preparing'")
                 while not self.stop_event.is_set():
                     try:
                         self.sync_catalog()
@@ -334,13 +368,14 @@ class SemanticPreparation:
             self.thread.join(timeout=15)
 
     def status(self):
+        key = self.vector_key
         with self.connect() as conn:
             counts = dict(conn.execute("SELECT status,COUNT(*) FROM jobs WHERE model_key=? "
-                                       "GROUP BY status", (self.model_key,)))
+                                       "GROUP BY status", (key,)))
             prepared, total = conn.execute(
                 "SELECT COALESCE(SUM(prepared),0),COALESCE(SUM(total),0) FROM jobs "
                 "WHERE model_key=? AND status NOT IN ('removed','unreadable','inactive')",
-                (self.model_key,)).fetchone()
+                (key,)).fetchone()
         return {"model": self.model_key, "documents": counts,
                 "prepared_fragments": prepared, "known_fragments": total,
                 "note": "Caché semántica por documento; no constituye una búsqueda ni aprobación."}
