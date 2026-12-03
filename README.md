@@ -1,169 +1,174 @@
-# Gestión de Peticiones · PQRS Claro
+# FIAGA
 
-Asistente local para recibir documentos PQRS, identificar y clasificar sus peticiones,
-buscar respaldo documental y preparar respuestas y oficios con revisión humana.
+**Gestión de peticiones, quejas, reclamos y sugerencias (PQRS) con respaldo documental y revisión humana.**
 
-La interfaz y la API se sirven juntas en **http://127.0.0.1:8772**.
-En FIAGA, cada PQRS pasa del preanálisis a la preparación de un primer borrador. El administrador revisa
-las respuestas y organiza los aportes que necesita de otras dependencias.
+FIAGA acompaña al equipo que prepara la respuesta a una PQRS. A partir de un PDF o un correo, abre un expediente, identifica qué pide la persona y reúne los pasajes que pueden respaldar cada respuesta. El administrador puede cotejar el borrador con el escrito original, pedir un aporte a otra dependencia y aprobar la versión que se descarga como oficio.
 
-## Empezar en otro equipo
+[Recorrido del expediente](#recorrido-del-expediente) · [Caso de ejemplo](#caso-de-ejemplo) · [Arquitectura](#arquitectura) · [Instalación en Windows](#instalación-en-windows) · [Guías del proyecto](#guías-del-proyecto)
 
-Necesitas Windows, PowerShell, [uv](https://docs.astral.sh/uv/) y Python 3.12.
-Microsoft Word de escritorio es necesario para convertir el oficio a PDF.
-Node.js se utiliza únicamente para las pruebas JavaScript.
+## Recorrido del expediente
+
+Una PQRS puede contener varias peticiones. FIAGA conserva el original y permite revisar **cada petición por separado** antes de reunir las respuestas en un solo oficio.
+
+```mermaid
+flowchart TD
+    accTitle: Recorrido de una PQRS en FIAGA
+    accDescr: El administrador revisa el borrador, pide aportes si hacen falta y aprueba el oficio antes de descargarlo.
+    entrada["Recepción · PDF o Gmail"] --> pre["1. Preanálisis"]
+    pre --> id["2. Identificación de peticiones"]
+    id --> fuentes["3. Fuentes y redacción"]
+    fuentes --> borrador["4. Borrador del oficio"]
+    borrador --> inicial{"Revisión inicial"}
+    inicial -->|"Todo está respondido"| final{"Revisión final"}
+    inicial -->|"Hace falta un aporte"| turnos["Pool de trámites · turnos por dependencia"]
+    turnos --> integrar["Integración de los aportes"]
+    integrar --> final
+    final -->|"Solicitar corrección"| turnos
+    final -->|"Aprobar"| oficio["Descarga del oficio · Word o PDF"]
+```
+
+| Quién interviene | Qué hace en el expediente |
+| --- | --- |
+| Administrador | En **Preanálisis**, coteja el solicitante, el lenguaje y la legibilidad con el original. En **Identificación**, puede corregir, descartar o reclasificar peticiones. Después revisa las fuentes, edita el borrador y decide qué falta para aprobarlo. |
+| Tramitador | Toma el turno disponible en **Pool de trámites**, lo retoma desde **Mi trabajo** y entrega una respuesta o un archivo. Los turnos del mismo expediente siguen el orden definido por el administrador. |
+| FIAGA | Propone texto con sus respaldos e integra los aportes de cada ronda en las peticiones correspondientes. En **Expedientes** quedan disponibles el original, los trámites y las decisiones para consultas posteriores. |
+
+## Caso de ejemplo
+
+El escrito ficticio de **Aula Abierta** pide tres cosas sobre una inscripción. Responderlas exige tres tipos de evidencia distintos. Puedes seguir el ejercicio con el [PDF de la petición](examples/peticion_ejemplo.pdf) y las [fuentes ficticias](examples/sources/).
+
+| Qué pide la persona | Qué debe comprobar quien responde |
+| --- | --- |
+| El procedimiento y los requisitos para revisar una inscripción | La regla del programa enumera el formulario, la constancia de inscripción y el lugar de entrega. El administrador puede contrastar esos detalles con el borrador. [Reglas de Aula Abierta](examples/sources/norma_ficticia.txt) |
+| La fecha y el estado de su caso | El caso `EJEMPLO-042` se recibió el 1 de septiembre de 2026 y figuraba «En revisión» al corte del 7 de septiembre. Esa fecha delimita el alcance de la respuesta. [Registro del caso](examples/sources/registro_ficticio.txt) |
+| Una copia del acta | Para entregar la copia se necesita el archivo. El registro deja abierta incluso la existencia del acta. El administrador puede pedir a la dependencia que la verifique y, si existe, adjunte el archivo. |
+
+### Cómo se respalda una respuesta
+
+La búsqueda documental se ejecuta por petición y se limita a las fuentes habilitadas para ese expediente. Combina coincidencias de texto, identificadores y contexto. Si se instaló el modelo semántico, también puede recuperar pasajes que expresan una idea con palabras distintas.
+
+```mermaid
+sequenceDiagram
+    accTitle: De una petición a una respuesta respaldada
+    accDescr: El buscador recupera pasajes autorizados, el lector propone citas y una persona revisa qué cubren.
+    participant P as Petición
+    participant B as Buscador local
+    participant L as Lector de fuentes
+    participant R as Revisión humana
+    P->>B: Pregunta y contexto del escrito
+    B->>L: Pasajes candidatos de versiones autorizadas
+    L-->>R: Afirmaciones, citas y puntos pendientes
+    R->>R: Cotejar el pasaje y decidir qué falta
+```
+
+Cada cita remite a un fragmento y a un rango de líneas. FIAGA comprueba esas coordenadas contra el texto original del fragmento. El administrador decide si ese pasaje responde a la pregunta concreta o si hace falta otra evidencia. [Recuperación de fuentes](docs/RECUPERACION.md) · [Citas por ubicación](docs/CITAS_POR_UBICACION.md) · [Criterios de suficiencia](docs/SUFICIENCIA.md)
+
+## Arquitectura
+
+La interfaz y la API se sirven desde un único proceso en el equipo de trabajo. Los expedientes, las versiones de fuentes y los puntos de reanudación de los grafos se guardan localmente. Las tareas que usan IA envían al proveedor configurado el contenido necesario para esa operación.
+
+```mermaid
+flowchart TB
+    accTitle: Componentes locales y proveedores de FIAGA
+    accDescr: La interfaz, la búsqueda y los datos residen en Windows. El servidor se comunica con los proveedores de IA y, cuando se conecta, con Gmail.
+    subgraph local["Equipo Windows"]
+        ui["Navegador · interfaz FIAGA"] --> api["FastAPI y Uvicorn"]
+        api --> flujo["Servicios de expediente y grafos LangGraph"]
+        flujo --> rag["Búsqueda documental local"]
+        flujo --> datos[("SQLite y archivos")]
+        rag --> datos
+        flujo --> doc["Generación del oficio"]
+    end
+    flujo --> ia["OpenAI · análisis y redacción"]
+    flujo -.-> jev["JEV · clasificación opcional"]
+    api -.-> gmail["Gmail · recepción opcional"]
+```
+
+- **Documentos.** La aplicación genera el oficio en Word. Para convertirlo a PDF utiliza Microsoft Word de escritorio en el equipo.
+- **IA y búsqueda.** Las llamadas a OpenAI usan `store=False`. Los vectores de la búsqueda semántica se calculan localmente y pueden reutilizarse entre sesiones. JEV es una opción para la clasificación de tipos. [Búsqueda semántica](docs/busqueda-semantica-local.md) · [Clasificación con JEV](docs/JEV_CLASIFICACION.md)
+- **Datos y acceso.** Los perfiles de administrador y tramitador son locales al prototipo. Git distribuye código y ejemplos ficticios. Los expedientes, la biblioteca cargada y las credenciales se gestionan por separado en cada instalación. La conexión institucional con QFDocument u Oracle y la autenticación multiusuario quedan fuera del alcance de esta versión. [Instalación y transferencia de datos](docs/ENTREGA.md)
+
+## Instalación en Windows
+
+Necesitas **Git**, **PowerShell** y **uv**. Desde una terminal, clona el repositorio e instala las dependencias de Python 3.12 fijadas en `uv.lock`.
 
 ```powershell
-git clone https://github.com/JorgeMountain/pqrs-claro.git
-Set-Location pqrs-claro
+git clone https://github.com/JorgeMountain/FIAGA.git
+Set-Location FIAGA
 uv python install 3.12
 .\scripts\setup.ps1
 Copy-Item .env.example .env.local
 ```
 
-Edita `.env.local` con una clave OpenAI propia y autorizada; después inicia:
+En el archivo `.env.local` recién creado, configura `OPENAI_API_KEY` con una clave autorizada para usar las funciones de IA. Inicia el servidor y deja esa terminal abierta.
 
 ```powershell
 .\scripts\start.ps1
 ```
 
-Abre **http://127.0.0.1:8772** con el perfil **Administrador**. Desde **Recepción**
-puedes revisar un PDF de `examples/` antes de enviarlo o abrir **Correo electrónico**
-para elegir el adjunto o el cuerpo de un mensaje de Gmail. Ambos canales abren un expediente.
-Una instalación nueva empieza con la biblioteca vacía. La búsqueda usa las fuentes
-disponibles para el expediente. Las llamadas de IA utilizan el proveedor configurado.
+Abre [FIAGA en el puerto 8772](http://127.0.0.1:8772/) y selecciona **Administrador**. Para probar el recorrido, carga el PDF de Aula Abierta desde **Recepción** y coteja en **Identificación** las tres peticiones del ejemplo. Una instalación nueva empieza con la biblioteca vacía. Para practicar la búsqueda, carga las reglas del programa en la biblioteca y vincula el registro ficticio al expediente de ejemplo. [Guía de la biblioteca](docs/BIBLIOTECA_RECORRIDO.md)
 
-**Guía completa:** [instalación, configuración y transferencia](docs/ENTREGA.md).
-**Para desarrollar:** [CONTRIBUTING.md](CONTRIBUTING.md).
-**Todas las guías:** [índice de documentación](docs/README.md).
+<details>
+<summary>Comprobar el arranque y activar la búsqueda semántica opcional</summary>
 
-## Flujo de trabajo
+Desde una segunda terminal puedes consultar el estado de la interfaz y de la API.
 
-![Flujo completo de un expediente PQRS en FIAGA](docs/diagramas/flujo_expediente_fiaga.png)
-
-> Para ver también los diagramas de **arquitectura/framework (Local vs. Nube)**, **mapa híbrido de IAs** y los **6 grafos LangGraph**, consulta [docs/GUIA_VISUAL_PQRS_CLARO.md](docs/GUIA_VISUAL_PQRS_CLARO.md).
-
-| Etapa | Resultado |
-| --- | --- |
-| 1. Preanálisis | El administrador coteja el solicitante, el lenguaje y la legibilidad con el PDF, documenta las alertas y confirma cuándo iniciar la identificación. |
-| 2. Identificación de peticiones | Contrasta cada petición con su fragmento del original, puede corregirla o descartarla y revisa el tipo y la ruta antes de iniciar la redacción. |
-| 3. Fuentes y redacción | Revisa las fuentes y las respuestas, guarda sus correcciones y confirma la lectura conjunta. Un soporte pendiente puede enviarse después a la dependencia responsable. |
-| 4. Borrador | Revisa el oficio completo en el editor y confirma su entrega a FIAGA para organizar los faltantes. |
-| Revisión inicial | El administrador contrasta el borrador con el original, puede corregir una respuesta con su motivo y ordenar los trámites pendientes. Si todo está respondido, pasa directamente a revisión final. |
-| Pool de trámites | El primer turno queda disponible y los posteriores esperan. Quien lo toma registra su respuesta o adjunta archivos. El administrador puede dejar el turno abierto o reservarlo para un tramitador. |
-| Integración y revisión final | Al completar la secuencia, la IA actualiza las peticiones atendidas con los aportes de esa ronda. El administrador puede pedir una corrección en otro turno o aprobar la versión y descargarla en Word o PDF. |
-
-Por ejemplo, si una solicitud pide los requisitos de un trámite y una constancia
-firmada, el borrador puede responder los requisitos con la biblioteca. Para la
-constancia, el administrador puede pedir primero el documento a Archivo y después la
-firma a Secretaría. Si falta una firma en la revisión final, devuelve ese punto y
-conserva la respuesta sobre requisitos y los aportes anteriores.
-
-En **Expedientes** se puede consultar el documento recibido, sus peticiones, el
-borrador, los trámites y la decisión. Durante el procesamiento se muestra el avance
-de la lectura, la identificación, la búsqueda de fuentes y la redacción.
-**Pool de trámites** reúne los turnos disponibles. **Mi trabajo** reúne los turnos
-que ya tomó el tramitador activo.
-
-Los expedientes de la versión automática que quedaron en preparación o revisión inicial
-ofrecen **Revisar las cuatro etapas**. Esta acción abre el recorrido del administrador
-y conserva el borrador anterior para compararlo. Los casos que ya tienen trámites
-continúan desde su turno o decisión guardados.
-
-Los perfiles son identidades locales del prototipo. **Recursos → Expedientes anteriores** abre
-la gestión histórica, incluidos sus oficios, tiempos de gestión y registros de avance.
-
-**Solicitudes recientes** permite retomar un expediente desde Recepción. Dentro del editor,
-la fase **Recepción** en **Ruta del expediente** vuelve a la ficha de esa misma solicitud.
-La pestaña **Recepción** del menú superior abre la bandeja general.
-
-## Estructura
-
-```text
-src/pqrs_claro/             API, servicios, grafos, motores y persistencia
-  static/recorrido/         Interfaz principal en HTML, CSS y JavaScript
-  static/demo/              Recursos mínimos para arrancar una copia limpia
-tests/                      Pruebas Python y JavaScript
-scripts/                    Instalación, arranque y validaciones
-examples/                   Peticiones y fuentes ficticias para practicar
-docs/                       Guías funcionales, arquitectura e informes fechados
-pyproject.toml + uv.lock     Dependencias y versiones resueltas
-.env.example                Plantilla sin claves
+```powershell
+Invoke-RestMethod http://127.0.0.1:8772/recorrido-status
 ```
 
-En `static/recorrido/` conviven la recepción (`fiaga.html`) y el editor de cuatro
-etapas (`index.html`). «Expedientes anteriores» también carga `index.html`. El modo de
-arranque alternativo abre `static/workspace/`, que enlaza a `/anterior` para consultar
-el expediente en la interfaz previa. El laboratorio `static/laya-lab/` se abre con
-`scripts/start-laya-lab.ps1`.
+Para añadir la búsqueda por significado, abre PowerShell en la carpeta de FIAGA y descarga el modelo local una vez. La búsqueda por texto e identificadores también funciona por sí sola.
 
-`data/`, `output/`, `tmp/`, `.runtime/`, `.venv/` y los archivos `.env` locales
-permanecen fuera de Git. La clonación entrega código y ejemplos ficticios; los
-expedientes y la biblioteca se transfieren por separado cuando corresponda.
+```powershell
+.\scripts\dev-python.ps1 -m pqrs_claro.source_semantic --download
+```
 
-Para seguir el código: [guía para colaborar](docs/GUIA_PARA_ENTENDER_Y_COLABORAR.md)
-y [arquitectura con diagramas](docs/GUIA_VISUAL_PQRS_CLARO.md).
+</details>
 
-## Configuración y datos
+<details>
+<summary>Ajustes de lectura, redacción y aislamiento de datos</summary>
 
-- OpenAI procesa la extracción/interpretación, evidencia y redacción con `store=False`.
-  El contenido necesario se transmite al proveedor configurado.
-- El clasificador de tipos admite `openai` o `jev`. La plantilla usa `openai` para
-  comenzar con una sola credencial; [JEV](docs/JEV_CLASIFICACION.md) es opcional y usa
-  una clave TypeSafe propia. La configuración local existente se conserva.
-- La búsqueda combina texto, identificadores, contexto y embeddings locales.
-  El [modelo semántico](docs/busqueda-semantica-local.md) se descarga explícitamente.
-  Mientras falta o se prepara, los otros canales siguen disponibles y se informa su alcance.
-- El lector de fuentes usa Fast por defecto en todos los expedientes. Para volver al
-  modo habitual, pon `PQRS_CLARO_SOURCE_SERVICE_TIER=default` en `.env.local` y
-  reinicia la aplicación. Para reactivar Fast, cambia el valor a `fast`.
-- FIAGA busca pasajes para **una pregunta a la vez**. Puede reutilizar en memoria
-  el índice de un expediente cuando siguen vigentes sus fuentes y permisos. Guardar
-  el progreso conserva ese índice. El lector puede evaluar los pasajes de hasta cinco
-  preguntas en paralelo. Para limitarlo a tres, pon `PQRS_CLARO_SOURCE_CONCURRENCY=3` en
-  `.env.local` y reinicia la aplicación. La redacción tiene su propio límite en
-  `PQRS_CLARO_DRAFT_CONCURRENCY`, con tres por defecto. El entorno del proceso
-  tiene prioridad sobre `.env.local`. Puedes comprobar los límites activos en
-  los campos `source_concurrency` y `draft_concurrency` de `GET /api/config`.
-- FIAGA guarda los vectores con la huella del modelo y del tokenizador. Si cambia
-  alguno, calcula los vectores para esa configuración y los reutiliza en búsquedas
-  posteriores, incluso tras reiniciar. Los vectores de versiones anteriores de
-  FIAGA guardados sin huella se recalculan la primera vez que hacen falta.
-- [Gmail](docs/GMAIL.md) requiere una conexión propia; no se transfieren tokens.
-- Los originales, decisiones, respuestas, aprobaciones y checkpoints se guardan en
-  SQLite y archivos de `data/`. Cambiar únicamente el puerto no aísla los datos.
+| Ajuste | Comportamiento |
+| --- | --- |
+| `PQRS_CLARO_SOURCE_SERVICE_TIER` | El lector de fuentes usa `fast` de forma predeterminada. El valor `default` selecciona el nivel habitual del proveedor. |
+| `PQRS_CLARO_SOURCE_CONCURRENCY` | El lector puede evaluar hasta cinco peticiones en paralelo. La recuperación local busca pasajes de una petición a la vez. |
+| `PQRS_CLARO_DRAFT_CONCURRENCY` | La redacción trabaja con tres peticiones en paralelo por defecto. |
 
-El sistema escucha en `127.0.0.1` y se opera como aplicación local. La integración
-con QFDocument/Oracle y el despliegue institucional multiusuario requieren trabajo
-adicional. Una fuente encontrada no certifica por sí sola un hecho ni sustituye la
-revisión humana. Consulta [recuperación](docs/RECUPERACION.md) y
-[suficiencia](docs/SUFICIENCIA.md).
+Los valores de la sesión de PowerShell tienen prioridad sobre `.env.local`. Después de reiniciar, puedes consultar los límites efectivos en `GET /api/config`. Para abrir una segunda instancia con expedientes independientes, elige **otro directorio de datos y otro puerto** desde la raíz del proyecto.
 
-## Comprobar los cambios
+```powershell
+$env:PQRS_CLARO_DATA_DIR = Join-Path $PWD 'output/qa/practica'
+.\scripts\start.ps1 -Port 8782
+```
 
-GitHub Actions verifica cada PR dirigido a `master` desde una copia limpia de Windows.
-Arranca FIAGA con una bandeja temporal, comprueba la portada y la API, ejecuta Ruff
-y pytest con el modelo semántico público e incluye las pruebas de JavaScript,
-aprobación del oficio y recorridos en Chrome. Los resultados aparecen en la pestaña
-`Checks` del PR.
+</details>
 
-En Windows, `scripts/test.ps1` sin argumentos ejecuta Ruff, pytest, JavaScript y los
-recorridos en Google Chrome. `scripts/setup.ps1` instala las dependencias de Playwright.
-Chrome debe estar instalado en el equipo.
+## Desarrollo y pruebas
+
+La interfaz usa HTML, CSS y JavaScript modular. Para seguir una operación desde la pantalla hasta el almacenamiento, estos son los puntos de entrada.
+
+| Ruta | Qué encontrarás |
+| --- | --- |
+| [Interfaz de FIAGA](src/pqrs_claro/static/recorrido/) | Recepción, visor del original, editor de respuestas y turnos. |
+| [Aplicación unificada](src/pqrs_claro/unified_app.py) | Arranque del servidor y conexión entre las vistas y la API. |
+| [Grafo de fuentes](src/pqrs_claro/source_graph.py) | Pasos de recuperación de pasajes y evaluación de su respaldo. |
+| [Grafo de revisión](src/pqrs_claro/review_graph.py) | Comprobación de la respuesta, pausa para la decisión humana y registro de la aprobación. |
+| [Pruebas](tests/) | Casos de Python y JavaScript, comprobaciones de integración y recorridos de navegador. |
+
+Para ejecutar la suite completa en Windows, instala **Node.js** y **Google Chrome** además del entorno anterior. Desde la raíz del repositorio, ejecuta el siguiente comando.
 
 ```powershell
 .\scripts\test.ps1
 ```
 
-Para repetir solo el arranque y los recorridos de navegador con el entorno de GitHub Actions:
+Las pruebas automatizadas usan datos temporales y dobles de los proveedores. GitHub Actions comprueba el arranque, Ruff, pytest, las pruebas JavaScript y los recorridos en Chrome en los pull requests dirigidos a `master`. [Guía de contribución](CONTRIBUTING.md) · [Configuración de las comprobaciones](.github/workflows/fiaga.yml)
 
-```powershell
-uv sync --locked --python 3.12 --group browser
-uv run --no-sync python scripts/check-fiaga-startup.py
-uv run --no-sync python -m pytest -q -o 'python_files=check_*_browser.py' tests
-```
+## Guías del proyecto
 
-Las pruebas automáticas utilizan datos temporales y dobles de IA/conversión.
-Los scripts `check_*live.py` son validaciones distintas que pueden invocar servicios
-reales. Los informes anteriores en `docs/` registran su propia fecha y alcance;
-no equivalen a una nueva ejecución ni a una validación institucional.
+| Si necesitas… | Consulta |
+| --- | --- |
+| Instalar FIAGA en otro equipo o separar los datos de dos instancias | [Guía de entrega](docs/ENTREGA.md) |
+| Conectar una cuenta de Gmail para recibir solicitudes | [Recepción por correo](docs/GMAIL.md) |
+| Entender los componentes y sus relaciones | [Guía visual de arquitectura](docs/GUIA_VISUAL_PQRS_CLARO.md) · [Mapa del código](docs/GUIA_PARA_ENTENDER_Y_COLABORAR.md) |
+| Consultar expedientes anteriores y recuperar un expediente de la papelera | [Gestión de expedientes](docs/EXPEDIENTES.md) |
+| Localizar una guía técnica o un informe de validación | [Índice de documentación](docs/README.md) |
