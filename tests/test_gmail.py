@@ -311,12 +311,18 @@ def test_pdf_import_duplicate_and_manual_upload_preserved(mail_app):
 
 def test_fiaga_mail_receipt_enrolls_once_and_keeps_original(mail_app):
     app, client, _, google, _ = mail_app
+    library = app.state.library
+    library.save_collection({"id": "normas", "default_at_intake": True})
+    library.save_collection({"id": "actas", "default_at_intake": False})
     connect(client)
     result = ingest(client, workflow="fiaga")
     assert result.status_code == 200, result.text
     cid = result.json()["case_id"]
     assert app.state.store.uses_fiaga(cid)
+    assert library.linked_collections(cid) == ["normas"]
+    library.link_collections(cid, [])
     assert ingest(client, workflow="fiaga").json()["duplicate"]
+    assert library.linked_collections(cid) == []
     assert [case["case_id"] for case in client.get("/api/pool").json()["items"]] == [cid]
     message = client.get("/api/gmail/cases/" + cid).json()["messages"][0]
     assert client.get("/api/gmail/originals/" + message["key"]).content == google.messages["m1"]

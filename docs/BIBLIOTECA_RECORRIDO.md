@@ -11,6 +11,18 @@ El botón **Biblioteca de fuentes** abre el panel lateral conservando las tarjet
 
 La biblioteca compartida incluye las colecciones importadas de ONMAN y Drive. No muestra soportes privados de otros expedientes ni sincroniza Drive automáticamente. La selección de las colecciones aplicables a una petición sigue siendo parte de su alcance de búsqueda; ver un documento en el catálogo no acredita que responda a una solicitud.
 
+## Recepción y archivo histórico
+
+En el catálogo migrado, una PQRS nueva empieza con seis colecciones. Las actas de los dos consejos y los actos individuales seleccionados de los consejos y Rectoría se consultan bajo demanda. Si la petición requiere uno de esos documentos, abre **Fuentes de consulta** en el expediente, marca el archivo del organismo, guarda la selección y vuelve a buscar. FIAGA respeta esa selección al reabrir el caso o reintentar su recepción.
+
+En el recorrido de revisión administrativa, el administrador cambia el alcance durante la etapa de revisión. En los expedientes existentes al adoptar la partición, la colección original y sus archivos se conceden o retiran juntos. Así se mantiene el acceso que tenían las citas y corridas históricas. Los documentos conservan su identificador y la apertura del original sigue sujeta a los permisos del expediente.
+
+Las copias redundantes y extracciones inutilizables aprobadas se identifican con `archive_only`. Para ofrecer nuevamente una de esas extracciones como evidencia, revisa la copia o el OCR y restituye su categoría. Una posible sustitución normativa requiere revisión de la edición, del acto sucesor y de su alcance antes de registrar `superseded`.
+
+La migración del catálogo de diciembre de 2026 se administra con `scripts/adopt_catalog_archive.py`. Las operaciones `apply`, `verify` y `rollback` reciben `--database`, `--cases-database`, `--backup` y `--manifest`. El respaldo debe ser una copia anterior restaurable y el CSV debe coincidir con la huella incorporada al script. Conserva ambos fuera de Git. La aplicación se detiene durante la migración o la reversión. El script contrasta el alcance, la visibilidad histórica y el estado del catálogo antes de confirmar la transacción.
+
+La reversión automática admite que hayan terminado los trabajos léxicos de las fuentes migradas. Si entraron expedientes o cambiaron permisos o datos documentales después de aplicar el lote, exige conciliación. En ese caso se deben preservar esas altas, revocaciones y corridas al planificar la inversión.
+
 Las etiquetas organizan el catálogo. Para responder una petición, esta versión conserva la búsqueda híbrida clásica sobre las fuentes autorizadas y exige un pasaje verificable para respaldar la respuesta. La búsqueda sectorial, que prueba primero un subconjunto por tema, emisor y período, se evalúa en la rama `piloto/biblioteca-sectorial-fiaga`.
 
 ## Cobertura temporal de una edición

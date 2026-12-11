@@ -234,9 +234,7 @@ class GmailService:
                                        "reference": body.case_number.strip()}
                         case = self.cases.create(filename, pdf, case_id=cid, origin=origin,
                                                  receipt=receipt)
-                    self.library.link_collections(
-                        cid, [c["id"] for c in self.library.collections()]
-                    )
+                    self.library.link_all_collections(cid)
                     linked = False
                 row.update(
                     case_id=case["id"],

@@ -43,6 +43,38 @@ class SourceScopeError(DomainError):
     """Un candidato ya no pertenece al alcance permitido de su expediente."""
 
 
+def intake_default_collection_ids(conn):
+    """Read the reception defaults, including libraries predating the policy schema."""
+    installed = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='source_intake_policy'"
+    ).fetchone()
+    explicit = installed and conn.execute(
+        "SELECT 1 FROM source_intake_policy WHERE id=1 AND explicit_defaults=1"
+    ).fetchone()
+    return [r[0] for r in conn.execute(
+        "SELECT id FROM source_collections WHERE json_type(body,'$.default_at_intake')='true' "
+        "OR (? AND json_type(body,'$.default_at_intake') IS NULL) ORDER BY id",
+        (not explicit,),
+    )]
+
+
+def _legacy_collection_groups(conn, case_id):
+    """Only the original partition is indivisible in cases that predate the split."""
+    if not conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='case_source_intake'"
+    ).fetchone():
+        return []  # Read-only consumers may open the original catalog without migrating it.
+    groups = {}
+    rows = conn.execute(
+        "SELECT g.parent_id,g.child_id FROM source_scope_legacy_groups g "
+        "JOIN case_source_intake i ON i.case_id=? AND i.legacy_groups=1 "
+        "ORDER BY g.parent_id,g.child_id", (case_id,),
+    )
+    for parent, child in rows:
+        groups.setdefault(parent, [parent]).append(child)
+    return list(groups.values())
+
+
 def digest(value):
     return hashlib.sha256(
         json.dumps(value, sort_keys=True, ensure_ascii=False).encode()
@@ -284,6 +316,19 @@ class SourceLibrary:
                 END;
                 CREATE TABLE IF NOT EXISTS case_source_collections(
                     case_id TEXT, collection_id TEXT, PRIMARY KEY(case_id,collection_id));
+                CREATE TABLE IF NOT EXISTS source_intake_policy(
+                    id INTEGER PRIMARY KEY CHECK(id=1),
+                    explicit_defaults INTEGER NOT NULL CHECK(explicit_defaults IN (0,1)));
+                CREATE TABLE IF NOT EXISTS case_source_intake(
+                    case_id TEXT PRIMARY KEY, legacy_groups INTEGER NOT NULL DEFAULT 0
+                    CHECK(legacy_groups IN (0,1)));
+                CREATE TABLE IF NOT EXISTS source_scope_legacy_groups(
+                    child_id TEXT PRIMARY KEY, parent_id TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS source_archive_origins(
+                    source_id TEXT PRIMARY KEY, original_collection_id TEXT NOT NULL,
+                    archive_collection_id TEXT NOT NULL);
+                CREATE INDEX IF NOT EXISTS sources_import_sha256
+                    ON sources(json_extract(body,'$.sha256'));
                 CREATE INDEX IF NOT EXISTS collection_link_owners
                     ON case_source_collections(collection_id,case_id);
                 CREATE TABLE IF NOT EXISTS source_relationships(
@@ -1100,6 +1145,20 @@ class SourceLibrary:
 
     def save_collection(self, collection):
         with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            prev = conn.execute(
+                "SELECT body FROM source_collections WHERE id=?", (collection["id"],),
+            ).fetchone()
+            if prev:
+                # Refreshing an import's summary must preserve its reception policy.
+                old = json.loads(prev[0])
+                policy = {k: old[k] for k in ("default_at_intake", "parent_collection_id")
+                          if k in old}
+                collection = {**policy, **collection}
+            if "default_at_intake" in collection and not isinstance(
+                collection["default_at_intake"], bool
+            ):
+                raise DomainError("La selección automática de una colección debe ser booleana.")
             conn.execute(
                 "INSERT INTO source_collections VALUES (?,?) "
                 "ON CONFLICT(id) DO UPDATE SET body=excluded.body",
@@ -1118,34 +1177,72 @@ class SourceLibrary:
             ]
 
     def link_all_collections(self, case_id):
-        """Capture the current collection scope when receiving a new case."""
+        """Initialize the reception's scope once, including an intentionally empty selection."""
         with self.lock, self.connect() as conn:
-            conn.execute("DELETE FROM case_source_collections WHERE case_id=?", (case_id,))
-            conn.execute(
-                "INSERT INTO case_source_collections(case_id,collection_id) "
-                "SELECT ?,id FROM source_collections", (case_id,),
+            conn.execute("BEGIN IMMEDIATE")
+            inserted = conn.execute(
+                "INSERT OR IGNORE INTO case_source_intake(case_id) VALUES (?)", (case_id,),
             )
-
-    def link_collections(self, case_id, collection_ids):
-        if len(collection_ids) != len(set(collection_ids)):
-            raise DomainError("No repitas una colección en la selección.")
-        with self.lock, self.connect() as conn:
-            available = {row[0] for row in conn.execute("SELECT id FROM source_collections")}
-            if not set(collection_ids) <= available:
-                raise DomainError("No se encontró una de las colecciones seleccionadas.")
-            conn.execute("DELETE FROM case_source_collections WHERE case_id=?", (case_id,))
+            if not inserted.rowcount or conn.execute(
+                "SELECT 1 FROM case_source_collections WHERE case_id=? LIMIT 1", (case_id,),
+            ).fetchone():
+                return
             conn.executemany(
                 "INSERT INTO case_source_collections VALUES (?,?)",
-                [(case_id, item) for item in collection_ids],
+                [(case_id, cid) for cid in intake_default_collection_ids(conn)],
             )
-        return sorted(collection_ids)
+
+    def legacy_collection_groups(self, case_id):
+        with self.connect() as conn:
+            return _legacy_collection_groups(conn, case_id)
+
+    def link_collections(self, case_id, collection_ids, *, extend=False):
+        selected = set(collection_ids)
+        if len(collection_ids) != len(selected):
+            raise DomainError("No repitas una colección en la selección.")
+        with self.lock, self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            available = {row[0] for row in conn.execute("SELECT id FROM source_collections")}
+            if not selected <= available:
+                raise DomainError("No se encontró una de las colecciones seleccionadas.")
+            current = {row[0] for row in conn.execute(
+                "SELECT collection_id FROM case_source_collections WHERE case_id=?", (case_id,),
+            )}
+            if extend:
+                selected.update(current)
+            for group in _legacy_collection_groups(conn, case_id):
+                members = set(group)
+                if selected & members and not members <= selected:
+                    if not members <= current:
+                        raise DomainError(
+                            "Para dar acceso en este expediente histórico, selecciona el "
+                            f"grupo completo de {group[0]} con sus archivos."
+                        )
+                    # Withdrawing any member withdraws the old unit of authorization.
+                    selected.difference_update(members)
+            conn.execute("INSERT OR IGNORE INTO case_source_intake(case_id) VALUES (?)", (case_id,))
+            conn.executemany(
+                "DELETE FROM case_source_collections WHERE case_id=? AND collection_id=?",
+                [(case_id, item) for item in current - selected],
+            )
+            conn.executemany(
+                "INSERT INTO case_source_collections VALUES (?,?)",
+                [(case_id, item) for item in selected - current],
+            )
+        return sorted(selected)
 
     def scope_revoked(self, case_id, captured_collection_ids, *, current=None):
         if not captured_collection_ids:
             return False
         if current is None:
             current = self.linked_collections(case_id)
-        return not set(captured_collection_ids).issubset(current)
+        captured, linked = set(captured_collection_ids), set(current)
+        if not captured <= linked:
+            return True
+        # A legacy run may name just the parent; a partially restored group cannot
+        # authorize free text captured when that parent covered the entire archive.
+        return any(not captured.isdisjoint(group) and not linked.issuperset(group)
+                   for group in self.legacy_collection_groups(case_id))
 
     def run_scope_revoked(self, case_id, run_id):
         """Verify the original collection access even after a newer run has replaced this one."""

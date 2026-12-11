@@ -66,7 +66,7 @@ def purge_library(root, case_id):
             conn.execute("DELETE FROM source_reviews WHERE id=?", (sid,))
             conn.execute("DELETE FROM sources WHERE id=?", (sid,))
         delete_rows(conn, (
-            "source_runs", "case_source_collections", "evidence_receipts",
+            "source_runs", "case_source_collections", "case_source_intake", "evidence_receipts",
             "redaction_scope_revisions", "redaction_publications",
         ), case_id)
 

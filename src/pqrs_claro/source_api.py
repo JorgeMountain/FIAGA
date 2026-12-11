@@ -52,6 +52,9 @@ def source_router(library, service, cases):
         return {
             "collections": library.collections(),
             "linked_collection_ids": library.linked_collections(case_id) if case_id else [],
+            "legacy_collection_groups": (
+                library.legacy_collection_groups(case_id) if case_id else []
+            ),
         }
 
     @router.get("/api/cases/{case_id}/source-collections")

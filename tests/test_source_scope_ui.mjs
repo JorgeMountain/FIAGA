@@ -2,10 +2,24 @@ import assert from "node:assert/strict";
 import {setImmediate as tick} from "node:timers/promises";
 import fs from "node:fs/promises";
 import {createSources} from "../src/pqrs_claro/static/sources.js";
+import {syncLegacySelection} from "../src/pqrs_claro/static/source-scope.js";
 import {createResponseEditor} from "../src/pqrs_claro/static/recorrido/live-edit.js";
 import * as localReview from "../src/pqrs_claro/static/review-local.js";
 
 const events = {};
+{
+  const fields = ["padre", "actas", "posterior"].map(value => ({value, checked: false}));
+  const form = {querySelectorAll: () => fields};
+  fields[1].checked = true;
+  syncLegacySelection(form, fields[1], [["padre", "actas"]]);
+  assert.deepEqual(fields.map(item => item.checked), [true, true, false]);
+  fields[0].checked = false;
+  syncLegacySelection(form, fields[0], [["padre", "actas"]]);
+  assert.deepEqual(fields.map(item => item.checked), [false, false, false]);
+  fields[1].checked = true;
+  syncLegacySelection(form, fields[1], []);
+  assert.deepEqual(fields.map(item => item.checked), [false, true, false]);
+}
 globalThis.window = {
   addEventListener(name, action) { events[name] = action; },
   setInterval(action, ms) { assert.equal(ms, 5000); events.poll = action; },

@@ -1,6 +1,6 @@
 import { el, button, dateLabel, textLines } from "./ui.js";
 import { createVerifications } from "./verifications.js";
-import { watchSourceScope, announceScopeReduction } from "./source-scope.js";
+import { watchSourceScope, announceScopeReduction, syncLegacySelection } from "./source-scope.js";
 
 function driveUrl(value) {
   try {
@@ -109,7 +109,8 @@ export function createSources({
     selected: null,
     loadToken: 0,
     scopeVersion: 0,
-    collections: [], linkedCollections: [], collectionsError: null, collectionPickerOpen: false,
+    collections: [], linkedCollections: [], legacyCollectionGroups: [],
+    collectionsError: null, collectionPickerOpen: false,
     archiveText: "", archiveGroup: "", archiveCollection: "", archivePage: 1,
   };
   const context = () =>
@@ -177,6 +178,7 @@ export function createSources({
     else state.error = results[1].reason.message;
     if (results[2].status === "fulfilled") {
       state.collections = results[2].value.collections || [];
+      state.legacyCollectionGroups = results[2].value.legacy_collection_groups || [];
       state.linkedCollections = results[2].value.linked_collection_ids || [];
       state.collectionsError = null;
     } else state.collectionsError = results[2].reason.message;
@@ -195,6 +197,8 @@ export function createSources({
       state.selected = null;
       state.error = null;
       state.linkedCollections = [];
+      state.legacyCollectionGroups = [];
+      state.collections = [];
       state.collectionPickerOpen = false;
       verifications.reset();
     }
@@ -494,10 +498,19 @@ export function createSources({
     const updateSave = () => { save.disabled = busy || (selected.size === state.linkedCollections.length && state.linkedCollections.every((id) => selected.has(id))); };
     form.append(el("p", { className: "small muted" }, "Elige las colecciones que quieres consultar para este expediente y guarda la selección. Sus respuestas describen casos anteriores y deben contrastarse con los hechos actuales."));
     if (state.collectionsError) form.append(el("p", { className: "warning-box" }, state.collectionsError));
+    if (state.legacyCollectionGroups?.length) form.append(el("p", { className: "small muted" },
+      "En este expediente histórico cada colección y sus archivos se autorizan o retiran juntos."));
     form.append(...state.collections.map((collection) => {
-      const checkbox = el("input", { type: "checkbox", checked: selected.has(collection.id), disabled: state.mapping?.status === "running", onChange: (event) => { event.target.checked ? selected.add(collection.id) : selected.delete(collection.id); updateSave(); } });
+      const checkbox = el("input", { type: "checkbox", name: "collection", value: collection.id,
+        checked: selected.has(collection.id), disabled: state.mapping?.status === "running",
+        onChange: (event) => {
+          syncLegacySelection(form, event.target, state.legacyCollectionGroups);
+          selected.clear();
+          for (const item of form.querySelectorAll('input[name="collection"]:checked')) selected.add(item.value);
+          updateSave();
+        } });
       return el("label", { className: "collection-choice" }, checkbox,
-        el("span", {}, el("strong", {}, collection.title), el("span", { className: "small muted" }, `${collection.source_count ?? 0} documentos · ${collection.group_count ?? 0} grupos`),
+        el("span", {}, el("strong", {}, collection.title || collection.name || collection.id), el("span", { className: "small muted" }, `${collection.source_count ?? 0} documentos · ${collection.group_count ?? 0} grupos`),
           collectionReading(collection),
           collection.description ? el("span", { className: "small" }, collection.description) : null,
           collection.verification_note ? el("span", { className: "small muted" }, collection.verification_note) : null));

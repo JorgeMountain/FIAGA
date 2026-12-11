@@ -1,6 +1,14 @@
 // The storage event carries only the case ID; every tab reads its own current projection.
 const key = "pqrs-source-scope-reduced";
 
+export function syncLegacySelection(form, changed, groups) {
+  const group = groups?.find(ids => ids.includes(changed.value));
+  if (!group) return;
+  for (const item of form.querySelectorAll('input[name="collection"]')) {
+    if (group.includes(item.value)) item.checked = changed.checked;
+  }
+}
+
 export function watchSourceScope(onReduced, {getCaseId, read, watchRedaction = () => false, onRedactionChange}) {
   let caseId = null, linked = null, pending = null, revision = 0, unverified = false;
   let redaction = null, retryRedaction = false;

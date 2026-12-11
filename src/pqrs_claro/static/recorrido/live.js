@@ -20,7 +20,7 @@ import {identificationWorkspace,bindIdentificationWorkspace,expedienteHeading,ex
 import {confirmAndPrepare} from './initial-confirmation.js?v=redaction-recovery1';
 import {queueRetryPayload} from './source-analysis-feedback.js';
 import {pilotReviewControls} from './pilot-review.js?v=pilot1';
-import {watchSourceScope,announceScopeReduction} from '/shared/source-scope.js';
+import {watchSourceScope,announceScopeReduction,syncLegacySelection} from '/shared/source-scope.js';
 
 async function api(path,body,method='POST',cancel){
   const options=body===undefined?{}:{method,body:body instanceof FormData?body:JSON.stringify(body),headers:body instanceof FormData?{}:{'Content-Type':'application/json'}};
@@ -530,7 +530,11 @@ else if(step===2){view.innerHTML=workspace()?responses(current,job.status?job:{s
     try{groups=await api('/api/source-collections?case_id='+encodeURIComponent(caseId));}
     catch(error){if(container.isConnected&&current?.id===caseId)container.innerHTML=`<p role="alert">${esc(error.message)}</p>`;return;}
     if(!container.isConnected||current?.id!==caseId)return;
-    container.innerHTML=`<p>Estas colecciones delimitan los antecedentes que se consultarán para esta petición. Las normas compartidas y los soportes del expediente también se consideran.</p><p id="live-library-progress" role="status" aria-live="polite">Consultando preparación de la biblioteca…</p><form id="live-groups-form">${groups.collections.map(c=>`<label class="check"><input type="checkbox" name="collection" value="${esc(c.id)}" ${groups.linked_collection_ids.includes(c.id)?'checked':''}>${esc(c.name||c.id)}</label>`).join('')}<button class="primary">Guardar fuentes de consulta</button></form><p id="live-groups-error" role="alert"></p>`;
+    const legacyHelp = groups.legacy_collection_groups?.length
+      ? '<p>En este expediente histórico cada colección y sus archivos se autorizan o retiran juntos.</p>' : '';
+    container.innerHTML=`<p>Estas colecciones delimitan los antecedentes que se consultarán para esta petición. Las normas compartidas y los soportes del expediente también se consideran.</p>${legacyHelp}<p id="live-library-progress" role="status" aria-live="polite">Consultando preparación de la biblioteca…</p><form id="live-groups-form">${groups.collections.map(c=>`<label class="check"><input type="checkbox" name="collection" value="${esc(c.id)}" ${groups.linked_collection_ids.includes(c.id)?'checked':''}>${esc(c.title||c.name||c.id)}</label>`).join('')}<button class="primary">Guardar fuentes de consulta</button></form><p id="live-groups-error" role="alert"></p>`;
+    document.querySelector('#live-groups-form').onchange = event =>
+      syncLegacySelection(event.currentTarget, event.target, groups.legacy_collection_groups);
     void watchPreparation(document.querySelector('#live-library-progress'), api);
     document.querySelector('#live-groups-form').onsubmit=async event=>{event.preventDefault();const form=event.currentTarget;form.querySelector('button').disabled=true;
       try{

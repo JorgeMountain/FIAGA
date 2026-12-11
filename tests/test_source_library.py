@@ -34,6 +34,68 @@ def add_text(library, text="EJEMPLO FICTICIO: requisitos del trámite.", **overr
     return library.add("reglas.txt", text.encode("utf-8"), **metadata)
 
 
+def test_intake_defaults_preserve_empty_selection_and_require_opt_in_after_migration(library):
+    library.save_collection({"id": "padre", "default_at_intake": True})
+    library.save_collection({"id": "archivo", "parent_collection_id": "padre",
+                             "default_at_intake": False})
+    library.save_collection({"id": "antigua"})
+    library.link_all_collections("antes")
+    assert library.linked_collections("antes") == ["antigua", "padre"]
+    with library.connect() as conn:
+        conn.execute("INSERT INTO source_intake_policy VALUES(1,1)")
+    library.save_collection({"id": "posterior"})
+    library.save_collection({"id": "archivo", "title": "Archivo actualizado"})
+    restored = {c["id"]: c for c in library.collections()}["archivo"]
+    assert restored["parent_collection_id"] == "padre" and restored["default_at_intake"] is False
+    library.link_all_collections("nuevo")
+    assert library.linked_collections("nuevo") == ["padre"]
+    assert library.link_collections("nuevo", ["archivo"]) == ["archivo"]
+    assert library.link_collections("nuevo", []) == []
+    library.link_all_collections("nuevo")
+    assert library.linked_collections("nuevo") == []
+    library.link_all_collections("antes")
+    assert library.linked_collections("antes") == ["antigua", "padre"]
+
+
+def test_legacy_scope_is_an_indivisible_group_but_new_cases_use_exact_links(library):
+    members = ["actas", "individuales", "padre"]
+    for cid in [*members, "posterior"]:
+        library.save_collection({"id": cid, "default_at_intake": cid == "padre"})
+    source = add_text(library, collection_id="actas")
+    with library.connect() as conn:
+        conn.executemany("INSERT INTO source_scope_legacy_groups VALUES(?,'padre')",
+                         [("actas",), ("individuales",)])
+        conn.execute("INSERT INTO case_source_intake VALUES('anterior',1)")
+    library.link_collections("anterior", members)
+    library.save_run(dict(id="r", case_id="anterior", allowed_collection_ids=["padre"],
+                          source_snapshot=[dict(id=source["id"], collection_id="padre")],
+                          results=[]))
+    assert not library.run_scope_revoked("anterior", "r")
+    assert library.original(source["id"], "anterior").is_file()
+    assert library.link_collections("anterior", ["padre", "actas", "posterior"]) == ["posterior"]
+    assert library.run_scope_revoked("anterior", "r")
+    with pytest.raises(KeyError):
+        library.original(source["id"], "anterior")
+    with pytest.raises(DomainError, match="grupo completo"):
+        library.link_collections("anterior", ["actas"], extend=True)
+    assert library.linked_collections("anterior") == ["posterior"]
+    library.link_collections("anterior", members)
+    # If an inconsistent partial restore occurs, the captured parent alone cannot
+    # authorize retained free text. An old run without explicit links must redact too.
+    with library.connect() as conn:
+        conn.execute("DELETE FROM case_source_collections WHERE collection_id='individuales'")
+    assert library.run_scope_revoked("anterior", "r")
+    library.save_run(dict(id="vieja", case_id="anterior", results=[],
+                          source_snapshot=[{"id": source["id"], "collection_id": "padre"}]))
+    assert library.run_scope_revoked("anterior", "vieja")
+    library.link_all_collections("nuevo")
+    assert not library.scope_revoked("nuevo", ["padre"])
+    with pytest.raises(KeyError):
+        library.original(source["id"], "nuevo")
+    assert library.link_collections("nuevo", ["actas"], extend=True) == ["actas", "padre"]
+    assert library.original(source["id"], "nuevo").is_file()
+
+
 def pdf_bytes(page_count):
     with pymupdf.open() as document:
         for number in range(1, page_count + 1):

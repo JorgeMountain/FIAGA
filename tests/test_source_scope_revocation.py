@@ -81,6 +81,39 @@ def test_scope_poll_respects_case_lifecycle(env):
     assert response.status_code == 409 and COLLECTION not in response.text
 
 
+def test_legacy_group_revocation_redacts_and_upload_cannot_regrant_part_of_it(env):
+    app, client, case, restricted, _, path, _ = env
+    library = app.state.library
+    parent = "coleccion-anterior"
+    library.save_collection({"id": parent})
+    with library.connect() as db:
+        db.execute("UPDATE case_source_intake SET legacy_groups=1 WHERE case_id=?", (case["id"],))
+        db.execute("INSERT INTO source_scope_legacy_groups VALUES(?,?)", (COLLECTION, parent))
+    assert client.get("/api/source-collections", params={"case_id": case["id"]}).json()[
+        "legacy_collection_groups"
+    ] == [[parent, COLLECTION]]
+    route = path + "/source-collections"
+    assert client.put(route, json={"collection_ids": [parent, COLLECTION]}).status_code == 200
+    start_search(client, case)
+    original = wait_search(app, client, case["id"])
+    assert original["status"] == "ready" and QUOTE in original["results"][0]["summary"]
+    # Existing runs captured the old parent only, before the collection was split.
+    with library.connect() as db:
+        for table, key in (("source_runs", "id"), ("source_run_progress", "run_id")):
+            db.execute(f"UPDATE {table} SET body=json_set(body,'$.allowed_collection_ids',json(?)) "
+                       f"WHERE {key}=?", (json.dumps([parent]), original["id"]))
+    saved = client.put(route, json={"collection_ids": [parent]})
+    assert saved.json() == {"collection_ids": [], "scope_reduced": True}
+    assert_hidden(client, path, restricted)
+    denied = client.post("/api/evidence", data={
+        "case_id": case["id"], "version": case["version"], "request_id": "P1", "shared": True,
+        "category": "historical_attachment", "title": TITLE, "origin": "Carga de prueba",
+    }, files={"file": ("acta-zeta.txt", QUOTE.encode(), "text/plain")})
+    assert denied.status_code == 422 and "grupo completo" in denied.text
+    assert library.linked_collections(case["id"]) == []
+    assert client.get(path + "/evidence").json()["receipts"] == []
+
+
 def test_unlink_hides_quote_and_related_reads_until_scoped_search_finishes(env):
     app, client, case, restricted, common, path, _ = env
     receipt = client.post("/api/evidence", data={

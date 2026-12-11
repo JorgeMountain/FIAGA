@@ -19,7 +19,7 @@ from urllib.parse import urlparse
 
 from pqrs_claro.extraction import PDFExtractor
 from pqrs_claro.models import DomainError
-from pqrs_claro.source_import import HISTORICAL_CATEGORIES, HistoryImporter
+from pqrs_claro.source_import import HISTORICAL_CATEGORIES, HistoryImporter, matched_originals
 from pqrs_claro.source_library import MAX_SOURCE_BYTES, SourceLibrary, read_source
 from pqrs_claro.storage import now, write_original
 
@@ -94,12 +94,7 @@ def run(manifest_path, data_dir):
     # Un SHA ya presente en otra colección necesita conciliación explícita de su
     # procedencia. Nunca creamos silenciosamente otra copia con una revisión nueva.
     with library.connect() as conn:
-        all_sources = [json.loads(row[0]) for row in conn.execute("SELECT body FROM sources")]
-    other = {s["sha256"] for s in all_sources if s.get("collection_id") != collection_id}
-    if other.intersection(seen):
-        raise DomainError(
-            "Un original ya pertenece a otra colección. Concilia su procedencia antes de importar."
-        )
+        matched_originals(conn, collection_id, seen, reject_other_collections=True)
     batch_hash = hashlib.sha256(raw).hexdigest()
     archive = Path(data_dir) / "imports" / collection_id / batch_hash
     archive.mkdir(parents=True, exist_ok=True)
@@ -122,7 +117,10 @@ def run(manifest_path, data_dir):
         )
         library.save_collection(collection)
     importer = HistoryImporter(
-        library, collection_id, verification_context=manifest["verification_note"]
+        library,
+        collection_id,
+        verification_context=manifest["verification_note"],
+        reject_other_collections=True,
     )
     result = []
     for data, sha, metadata, extraction in prepared:

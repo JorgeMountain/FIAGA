@@ -119,33 +119,51 @@ def run(manifest_path, collection_id, title, data_dir):
         if left and right:
             links[left].add(right)
             links[right].add(left)
+    # Una repetición reconoce el ID trasladado para el inventario. Las relaciones
+    # nuevas solo se escriben dentro de la colección física que se está importando.
+    direct = {s["sha256"]: s["id"] for s in sources if s["collection_id"] == collection_id}
     for sha, related in links.items():
-        if sha in by_sha:
+        targets = [direct[r] for r in related if r in direct]
+        if sha in direct and targets:
             importer.relate(
-                by_sha[sha],
-                [by_sha[r] for r in related if r in by_sha],
+                direct[sha],
+                targets,
                 basis="Procedencia en la misma carpeta o referencia documental registrada "
                 "en el inventario. La relación no acredita envío ni corroboración del hecho.",
             )
     with library.connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        direct_ids = {
+            r[0]
+            for r in conn.execute(
+                "SELECT id FROM sources WHERE json_extract(body,'$.case_id') IS NULL "
+                "AND coalesce(json_extract(body,'$.collection_id'),'')=?",
+                (collection_id,),
+            )
+        }
         for relation in manifest.get("document_relations", []):
-            if relation["source_sha256"] in by_sha and relation["target_sha256"] in by_sha:
+            left, right = (
+                direct.get(relation["source_sha256"]),
+                direct.get(relation["target_sha256"]),
+            )
+            if left in direct_ids and right in direct_ids:
                 conn.execute(
                     "INSERT INTO source_relationships VALUES (?,?,?,?) "
                     "ON CONFLICT(source_id,target_id,kind) DO UPDATE SET body=excluded.body",
                     (
-                        by_sha[relation["source_sha256"]],
-                        by_sha[relation["target_sha256"]],
+                        left,
+                        right,
                         relation["type"],
                         json.dumps(relation),
                     ),
                 )
-    counts = Counter(source["category"] for source in sources)
-    extraction_counts = Counter(source["extraction_status"] for source in sources)
+    direct_sources = [s for s in sources if s["id"] in direct_ids]
+    counts = Counter(source["category"] for source in direct_sources)
+    extraction_counts = Counter(source["extraction_status"] for source in direct_sources)
     collection.update(
         status="ready" if not failed else "attention",
-        source_count=len(sources),
-        group_count=len({group for s in sources for group in s["historical_groups"]}),
+        source_count=len(direct_sources),
+        group_count=len({group for s in direct_sources for group in s["historical_groups"]}),
         category_counts=dict(counts),
         extraction_counts=dict(extraction_counts),
         duplicate_occurrences=manifest["counts"]["duplicate_occurrences"],

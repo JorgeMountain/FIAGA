@@ -411,7 +411,7 @@ def create_app(
 
     def create_case(filename, data, receipt=None):
         case = store.create(filename, data, receipt=receipt)
-        library.link_collections(case["id"], [item["id"] for item in library.collections()])
+        library.link_all_collections(case["id"])
         return case
 
     @app.post("/api/cases", status_code=201)

@@ -133,6 +133,15 @@ def evidence_router(library, sources, cases):
                                 origin="Carga manual con procedencia individual",
                             )
                         )
+                linked_before = library.linked_collections(case_id) if case_id else []
+                target_collection = (duplicate or {}).get("collection_id") or collection_id
+                if case_id and target_collection and target_collection not in linked_before:
+                    if any(target_collection in group
+                           for group in library.legacy_collection_groups(case_id)):
+                        raise ValueError(
+                            "Autoriza primero el grupo completo de esta colección en las "
+                            "fuentes de consulta del expediente histórico."
+                        )
                 source = duplicate or library.add(
                     file.filename or "fuente.pdf",
                     data,
@@ -144,13 +153,9 @@ def evidence_router(library, sources, cases):
                     collection_id=collection_id,
                     retain_unreadable=True,
                 )
-                linked_before = library.linked_collections(case_id) if case_id else []
                 if case_id and source.get("collection_id"):
                     library.link_collections(
-                        case_id,
-                        sorted(
-                            set(library.linked_collections(case_id) + [source["collection_id"]])
-                        ),
+                        case_id, [source["collection_id"]], extend=True,
                     )
                 receipt = dict(
                     id=uuid4().hex,

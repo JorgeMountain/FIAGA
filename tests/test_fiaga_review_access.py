@@ -12,6 +12,7 @@ def test_pdf_receipt_captures_collections_without_loading_catalog(tmp_path, pdf_
     library = app.state.library
     for collection in ("archivo", "respuestas"):
         library.save_collection({"id": collection, "name": collection})
+    library.save_collection({"id": "actas", "default_at_intake": False})
 
     def fail_catalog_read():
         raise AssertionError("Receiving a PDF should only read the collection identifiers.")
@@ -24,6 +25,12 @@ def test_pdf_receipt_captures_collections_without_loading_catalog(tmp_path, pdf_
         case_id = received.json()["id"]
         library.save_collection({"id": "posterior", "name": "Posterior"})
         assert library.linked_collections(case_id) == ["archivo", "respuestas"]
+        legacy = client.post("/api/cases",
+                             files={"file": ("otro.pdf", pdf_bytes, "application/pdf")})
+        assert legacy.status_code == 201
+        assert library.linked_collections(legacy.json()["id"]) == [
+            "archivo", "posterior", "respuestas",
+        ]
         assert client.get(f"/api/cases/{case_id}/pool").json()["stage"] == "admin_review"
 
 
