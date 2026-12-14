@@ -228,6 +228,7 @@ def create_app(
         for case_id in pool.unenrolled_receipts():
             enroll_receipt(case_id)
         pool_jobs.recover()
+        sources_service.preload()
         yield
         pool_jobs.close()
         semantic_preparation.close()
@@ -301,7 +302,7 @@ def create_app(
 
     @app.get("/api/library/preparation")
     def library_preparation_status():
-        return library_preparation.status()
+        return {**library_preparation.status(), "ra": sources_service.cache_status()}
 
     @app.post("/api/library/preparation/retry")
     def library_preparation_retry():

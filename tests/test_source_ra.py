@@ -47,7 +47,8 @@ def test_case_and_pool_use_the_same_ra_retriever():
     from pqrs_claro import pool_drafts, source_service
 
     assert source_service.retrieve is pool_drafts.retrieve is retrieve
-    assert source_service.SearchSession is pool_drafts.SearchSession is SearchSession
+    assert source_service.SearchSession is SearchSession
+    assert pool_drafts.ParallelSearch is source_service.ParallelSearch
 
 
 def test_scope_before_bm25_dense_and_support():

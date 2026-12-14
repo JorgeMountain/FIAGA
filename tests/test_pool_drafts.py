@@ -62,7 +62,8 @@ def test_pdf_to_unapproved_answers_including_gaps_and_source_references(
     searches = []
 
     def observe_search(request, *args, **kwargs):
-        assert engine.sources.retrieval_lock.locked()
+        from threading import current_thread
+        assert current_thread().name.startswith("ra-search")
         searches.append(request["id"])
         return retrieve(request, *args, **kwargs)
 

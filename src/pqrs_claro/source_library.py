@@ -8,6 +8,7 @@ import threading
 import unicodedata
 import zipfile
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from io import BytesIO
 from pathlib import Path
@@ -278,6 +279,14 @@ def make_chunks(source, pages):
                 )
             start = max(start + 1, end - 2) if end < len(lines) else end
     return chunks
+
+
+class _SearchRows(list):
+    """Las revisiones se mantienen fuera de los pasajes que recibe el lector."""
+
+    def __init__(self):
+        super().__init__()
+        self.versions = {}
 
 
 class SourceLibrary:
@@ -1085,7 +1094,7 @@ class SourceLibrary:
 
     def verify_originals(self, sources):
         """Comprueba la misma huella al construir o reutilizar un índice."""
-        for source in sources:
+        def verify(source):
             path = self.root / source["id"] / ("original" + Path(source["filename"]).suffix.lower())
             try:
                 with path.open("rb") as stream:
@@ -1097,7 +1106,18 @@ class SourceLibrary:
             if checksum != source["sha256"]:
                 raise DomainError("Un original cambió o falta en la biblioteca. Restaura su copia.")
 
-    def snapshot(self, case_id, *, source_ids=None):
+        if len(sources) < 64:
+            for source in sources:
+                verify(source)
+            return
+        # El hash sigue siendo obligatorio aunque no cambien tamaño o fecha.
+        with ThreadPoolExecutor(max_workers=4, thread_name_prefix="ra-sha") as workers:
+            for offset in range(0, len(sources), 256):
+                list(workers.map(verify, sources[offset:offset + 256]))
+
+    def snapshot(self, case_id, *, source_ids=None, for_search=False, previous=None):
+        if for_search and source_ids is None:
+            return self._search_snapshot(case_id, previous)
         with self.lock:
             sources = self.eligible(case_id)
             if source_ids is not None:
@@ -1121,6 +1141,50 @@ class SourceLibrary:
             for source in sources:
                 chunks.extend(make_chunks(source, pages[source["id"]]))
             return sources, chunks
+
+    def _search_snapshot(self, case_id, previous):
+        """El servicio comprueba la generación de nuevo antes de consumir el resultado."""
+        with self.lock:
+            sources = self.eligible(case_id)
+        # No bloquear sondeos ni cambios de permisos durante la lectura de originales.
+        self.verify_originals(sources)
+        chunks = _SearchRows()
+        old = getattr(previous, "versions", {})
+        with self.connect() as conn:
+            conn.execute("BEGIN")
+            for offset in range(0, len(sources), 400):
+                batch = sources[offset:offset + 400]
+                marks = ",".join("?" for _ in batch)
+                versions = conn.execute(
+                    "SELECT source_id,generation,revision FROM source_generations "
+                    f"JOIN source_index_jobs USING(source_id) WHERE source_id IN ({marks})",
+                    [s["id"] for s in batch],
+                )
+                chunks.versions.update((k, (g, r)) for k, g, r in versions)
+            unchanged = {k for k, v in chunks.versions.items() if old.get(k) == v}
+            reusable = {}
+            if unchanged:
+                for row in previous:
+                    if row["source_id"] in unchanged:
+                        reusable.setdefault(row["source_id"], []).append(row)
+            for offset in range(0, len(sources), 128):
+                batch = sources[offset:offset + 128]
+                need = [s["id"] for s in batch if s["id"] not in unchanged]
+                pages = {}
+                if need:
+                    marks = ",".join("?" for _ in need)
+                    pages = dict(conn.execute(
+                        f"SELECT id,pages FROM sources WHERE id IN ({marks})", need,
+                    ))
+                for source in batch:
+                    key = source["id"]
+                    if key in unchanged:
+                        chunks.extend(reusable.get(key, ()))
+                    elif key in pages:
+                        chunks.extend(make_chunks(source, json.loads(pages[key])))
+                    else:
+                        raise SourceScopeError("La biblioteca cambió durante la búsqueda.")
+        return sources, chunks
 
     def collections(self):
         with self.connect() as conn:

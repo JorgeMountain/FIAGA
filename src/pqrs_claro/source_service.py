@@ -13,10 +13,12 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from .config import MAX_SOURCE_CONCURRENCY, Settings
 from .evidence_contract import apply_evidence_contract, catalog_audit, group_checks
 from .performance_metrics import operation, submit_context, track_case
+from .ra_parallel import MAX_PARALLEL_SEARCHES, ParallelSearch
 from .ra_titles import search_titles
 from .request_intent import classify_request_intent
 from .service import user_error
 from .source_assessment import OpenAISourceAssessor
+from .source_compiled_cache import load_compiled, save_compiled
 from .source_context import CONTEXT_VERSION, build_source_requests
 from .source_graph import build_source_graph
 from .source_library import (
@@ -27,7 +29,7 @@ from .source_library import (
 )
 from .source_passages import PASSAGE_SELECTION_VERSION, diagnostic
 from .source_ra import RAIndex
-from .source_search import SearchSession, authorized_rows, retrieve
+from .source_search import DenseCache, SearchSession, authorized_rows, retrieve
 from .source_semantic import (
     MODEL_FILE,
     MODEL_KEY,
@@ -44,6 +46,8 @@ SOURCE_READER_POLICY_VERSION = 15
 # Only searches whose catalog includes a bounded edition depend on this policy.
 VALIDITY_PERIOD_POLICY_VERSION = 2
 INTERACTIVE_SEMANTIC_BUDGET_SECONDS = 15
+PRELOAD_MIN_SOURCES = 1000
+BACKGROUND_MIN_PASSAGES = 4096
 logger = logging.getLogger(__name__)
 
 
@@ -146,19 +150,32 @@ def _fingerprint_with_labels(
     return digest(payload)
 
 
+def _corpus_key(state):
+    # Nunca sustituir la generación del expediente ni sus checkpoints por esta clave.
+    # Los tokens de propietarios privados y el ámbito completo siguen en la clave.
+    return digest({k: v for k, v in state.items() if k != "case_id"})
+
+
 @dataclass(frozen=True)
 class PreparedCorpus:
-    """One authorized corpus. Readers, question vectors and rankings remain per search."""
+    """Material documental, sin preguntas, lecturas ni decisiones del expediente."""
 
     generation: str
+    key: str
+    namespace: str
     revision: tuple
     sources: list
     chunks: list
-    terms: dict
-    pending_term_sources: frozenset[str]
-    vectors: dict | None
-    input_sha: str
+    excluded: str | None
     compiled: RAIndex
+    vectors: dict | None
+    dense: DenseCache
+    shared: bool
+
+    def compatible(self, state):
+        if self.generation == digest(state):
+            return True
+        return self.shared and self.key == _corpus_key(state)
 
 
 class SourceService:
@@ -171,11 +188,36 @@ class SourceService:
         self.semantic_model = ResidentSemanticModel()
         self.lock = threading.RLock()
         self.active = set()
-        self.retrieval_lock = threading.Lock()
+        self.search_workers = ThreadPoolExecutor(
+            max_workers=MAX_PARALLEL_SEARCHES, thread_name_prefix="ra-search"
+        )
+        self._build_lock = threading.Lock()
+        self._closing = threading.Event()
+        self._preload_state = {"status": "idle"}
         self._index_entry: PreparedCorpus | None = None
 
     def _generation(self, case_id):
         return digest(self.library.retrieval_generation(case_id))
+
+    def watch_catalog(self, case_id, state):
+        """Validar el ámbito inicial y repetirlo si cambia el catálogo durante la lectura."""
+        revision = None
+        captured = set(state["scope"])
+
+        def check():
+            nonlocal revision
+            current = self.library.catalog_revision()
+            if current != revision:
+                # Si se agregan colecciones, la lectura en curso conserva el
+                # ámbito capturado. No incorporar ni auditar las fuentes nuevas.
+                live = self.library.retrieval_generation(case_id)
+                tokens = [row for row in live["sources"] if not row[1] or row[1] in captured]
+                if (not captured.issubset(live["scope"]) or tokens != state["sources"]
+                        or live["namespace"] != state["namespace"]):
+                    raise Conflict("La biblioteca cambió. Actualiza la búsqueda.")
+                revision = current
+
+        return check
 
     def _search_snapshot(self, case_id):
         # Retain a reference while checking the originals, so that UI reads and
@@ -183,10 +225,17 @@ class SourceService:
         with self.library.lock:
             index_state = self.library.retrieval_generation(case_id, verify_model=True)
             entry = self._index_entry
+            previous = (entry.chunks if entry is not None
+                        and entry.namespace == index_state["namespace"] else None)
+            if entry is not None and not entry.compatible(index_state):
+                entry = None
             if entry is not None and entry.generation != digest(index_state):
-                self._index_entry = entry = None
+                # Una biblioteca migrada puede tener soportes privados anteriores a
+                # los tokens de revisión. Confirmar el catálogo al cambiar de caso.
+                if self.library.eligible(case_id) != entry.sources:
+                    entry = None
         if entry is None:
-            sources, chunks = self.library.snapshot(case_id)
+            sources, chunks = self.library.snapshot(case_id, for_search=True, previous=previous)
         else:
             try:
                 self.library.verify_originals(entry.sources)
@@ -197,6 +246,166 @@ class SourceService:
                 raise
             sources, chunks = entry.sources, entry.chunks
         return index_state, sources, chunks, entry
+
+    def _read_terms(self, batch):
+        terms, _ = self.library.prepared_terms_for_sources({row["source_id"] for row in batch})
+        return terms
+
+    def prepare_search(
+        self, case, requests, titles, state, sources, chunks, entry, check_scope, *, progress=None,
+        preload=False,
+    ):
+        """Reutilizar únicamente el corpus. Cada consulta se liga al escrito actual."""
+        case_id = case["id"]
+        state = state or self.library.retrieval_generation(case_id, verify_model=True)
+        generation = digest(state)
+        excluded = case["sha256"] if any(
+            s.get("sha256") == case["sha256"] for s in sources
+        ) else None
+        check_scope()
+        with self._build_lock:
+            revision = self.library.retrieval_cache_revision()
+            current = self._index_entry
+            if (current is not None and current.compatible(state)
+                    and (current.sources is sources or current.sources == sources)):
+                entry = current
+            if entry is not None and (
+                not entry.compatible(state) or entry.excluded != excluded
+                or revision is None or entry.revision[0] != revision[0]
+            ):
+                entry = None
+            disk = self.settings.data_dir / "ra-index"
+            shared = not any(s.get("case_id") for s in sources)
+            persist = shared and revision is not None
+            key = _corpus_key(state)
+            disk_key = digest([key, excluded, revision[0]]) if persist else None
+            restored = False
+            with operation("library.ra_prepare"):
+                if entry is not None:
+                    compiled = entry.compiled
+                    rows = compiled.rows
+                else:
+                    rows = authorized_rows(chunks, case_id, state["scope"], excluded)
+                    # El índice incremental solo retiene filas idénticas autorizadas hoy.
+                    seed = current.compiled if (
+                        current is not None and revision is not None
+                        and (current.revision[0] == revision[0] or not current.compatible(state))
+                    ) else None
+                    compiled = load_compiled(disk, disk_key, rows) if persist else None
+                    restored = compiled is not None
+                    if not restored:
+                        # BM25 pide lotes únicamente para los pasajes nuevos o editados.
+                        compiled = RAIndex(rows, prepared_terms=self._read_terms, previous=seed)
+                check_scope()
+            full = entry is not None and entry.revision == revision
+            dense = entry.dense if full else DenseCache()
+            vectors = entry.vectors if full else None
+            # Con un índice grande y el trabajador activo, las inferencias pendientes
+            # corresponden a la cola. Consultar primero todos los vectores listos.
+            background = getattr(self.semantic_preparation, "thread", None)
+            deferred = preload or (
+                len(rows) >= BACKGROUND_MIN_PASSAGES and background and background.is_alive()
+            )
+            semantic = SemanticIndex(
+                self.settings.data_dir / "semantic",
+                model_factory=self.semantic_model,
+                vector_key=state.get("vector_cache_key"),
+                matrix_cache_bytes=self.settings.semantic_matrix_cache_mb * 1024 * 1024,
+                preparation_budget_seconds=0 if deferred else INTERACTIVE_SEMANTIC_BUDGET_SECONDS,
+            )
+            with operation("library.semantic_prepare"):
+                if vectors is not None:
+                    semantic.use_document_vectors(vectors)
+                elif rows:
+                    semantic.prepare(rows, progress=progress)
+                    if semantic.diagnostics.get("complete") and not semantic.warning:
+                        vectors = semantic.prepared_document_vectors()
+            check_scope()
+            if preload and vectors and semantic.diagnostics["matrix_cache_budget_bytes"]:
+                # Preparar FAISS sin inventar preguntas ni iniciar llamadas al lector.
+                part = semantic.passage_vectors(rows)
+                if part is not None:
+                    ids, matrix = part
+                    size = matrix.nbytes + ids.nbytes
+                    if (len(ids) == len(rows)
+                            and size <= semantic.diagnostics["matrix_cache_budget_bytes"]):
+                        dense.engine = compiled.with_vectors(ids, matrix)
+                        dense.compiled, dense.key, dense.size = compiled, semantic.vector_key, size
+            published = False
+            with self.library.lock:
+                check_scope()
+                if (revision is not None and generation == self._generation(case_id)
+                        and revision == self.library.retrieval_cache_revision()
+                        and not self._closing.is_set()):
+                    self._index_entry = PreparedCorpus(
+                        generation, key, state["namespace"], revision, sources, chunks,
+                        excluded, compiled,
+                        vectors, dense, shared,
+                    )
+                    published = True
+            if published and persist and entry is None and not restored:
+                with operation("library.ra_save"):
+                    if not save_compiled(disk, disk_key, compiled):
+                        logger.warning("Se conserva el índice RA solo en memoria.")
+        if preload:
+            return {"status": "ready" if published else "skipped", "from_disk": restored}
+        check_scope()
+        with operation("library.ra_context"):
+            search = SearchSession(
+                rows, requests, semantic, titles=titles, compiled=compiled, dense_cache=dense,
+            )
+        if entry is not None:
+            search.diagnostics.update(computed=0, prepared_hits=0, reused=len(rows))
+        semantic.diagnostics["ra_cache_hit"] = entry is not None
+        semantic.diagnostics["ra_disk_hit"] = restored
+        semantic.diagnostics["ra_reused_rows"] = search.diagnostics.get("reused", 0)
+        check_scope()
+        return search
+
+    def preload(self):
+        """Anticipar el último ámbito grande en segundo plano al arrancar."""
+        self._preload_state = {"status": "pending"}
+        return self.pool.submit(self._preload)
+
+    def cache_status(self):
+        # Nunca exponer a la bandeja el alcance, preguntas ni documentos de otro caso.
+        return {
+            "workers": MAX_PARALLEL_SEARCHES,
+            "resident": self._index_entry is not None,
+            "preload": dict(self._preload_state),
+        }
+
+    def _preload(self):
+        started = time.monotonic()
+        self._preload_state = {"status": "loading"}
+        outcome = {"status": "skipped"}
+        try:
+            with self.library.connect() as conn:
+                row = conn.execute(
+                    "SELECT case_id,json_extract(body,'$.source_count') "
+                    "FROM source_runs ORDER BY rowid DESC LIMIT 1"
+                ).fetchone()
+            if not row or (row[1] or 0) < PRELOAD_MIN_SOURCES or self._closing.is_set():
+                return
+            case_id = row[0]
+            self.cases.assert_open(case_id)
+            case = self.cases.get(case_id)
+            state, sources, chunks, entry = self._search_snapshot(case_id)
+
+            def check_scope():
+                if (self._closing.is_set() or self.library.scope_revoked(case_id, state["scope"])
+                        or digest(state) != self._generation(case_id)):
+                    raise Conflict("El ámbito cambió durante la preparación en segundo plano.")
+
+            if not self.active and not entry:
+                outcome = self.prepare_search(
+                    case, [], {}, state, sources, chunks, None, check_scope, preload=True,
+                )
+        except Exception as exc:
+            outcome = {"status": "unavailable"}
+            logger.info("Preparación anticipada omitida (%s).", type(exc).__name__)
+        finally:
+            self._preload_state = {**outcome, "seconds": round(time.monotonic() - started, 3)}
 
     @property
     def request_concurrency(self):
@@ -630,7 +839,7 @@ class SourceService:
                     chunks,
                     run,
                     entry=entry,
-                    vector_key=index_state.get("vector_cache_key"),
+                    index_state=index_state,
                     titles=titles,
                     catalog=catalog,
                     applications=applications,
@@ -645,14 +854,17 @@ class SourceService:
     @track_case("sources", "case")
     def run(
         self, case, chunks, run, *, catalog, applications, prior_read=None, sector_labels=None,
-        entry=None, vector_key=None, titles=None,
+        entry=None, index_state=None, titles=None,
     ):
         owned_assessor = None
         case_id = case["id"]
+        index_state = index_state or self.library.retrieval_generation(case_id, verify_model=True)
+        check_catalog = self.watch_catalog(case_id, index_state)
 
         def check_scope():
             if self._scope_revoked(case_id, run):
                 raise Conflict("Cambió el permiso de las fuentes. Actualiza la búsqueda.")
+            check_catalog()
 
         def save_progress():
             with self.library.lock:
@@ -667,39 +879,7 @@ class SourceService:
                     service_tier=self.settings.source_service_tier,
                 )
             check_scope()
-            material_revision = self.library.retrieval_cache_revision()
-            if entry is not None and (
-                entry.revision != material_revision or entry.input_sha != case["sha256"]
-            ):
-                entry = None
             catalog = [s for s in catalog if s.get("sha256") != case["sha256"]]
-            snapshot_chunks = chunks
-            if entry is None:
-                chunks = authorized_rows(
-                    chunks, case_id, run.get("allowed_collection_ids", []), case["sha256"]
-                )
-                terms, pending_term_sources = self.library.prepared_terms_for_sources(
-                    {chunk["source_id"] for chunk in chunks}
-                )
-            else:
-                chunks = entry.compiled.rows
-                terms, pending_term_sources = entry.terms, entry.pending_term_sources
-                if pending_term_sources:
-                    additions, pending_term_sources = self.library.prepared_terms_for_sources(
-                        pending_term_sources
-                    )
-                    if additions:
-                        terms = terms | additions
-            # No bloquear la primera consulta hasta indexar toda la biblioteca.
-            # La recuperación léxica mantiene su alcance completo y el canal
-            # semántico declara su cobertura real; el resto se prepara aparte.
-            semantic = SemanticIndex(
-                self.settings.data_dir / "semantic",
-                model_factory=self.semantic_model,
-                vector_key=vector_key,
-                matrix_cache_bytes=self.settings.semantic_matrix_cache_mb * 1024 * 1024,
-                preparation_budget_seconds=INTERACTIVE_SEMANTIC_BUDGET_SECONDS,
-            )
             last_progress_save = 0.0
 
             def index_progress(progress):
@@ -709,38 +889,17 @@ class SourceService:
                     save_progress()
                     last_progress_save = time.monotonic()
 
-            with operation("library.semantic_prepare"):
-                vectors = entry.vectors if entry is not None else None
-                if vectors is not None:
-                    semantic.use_document_vectors(vectors)
-                else:
-                    semantic.prepare(chunks, progress=index_progress)
-                    if semantic.diagnostics.get("complete") and not semantic.warning:
-                        vectors = semantic.prepared_document_vectors()
             requests = build_source_requests(
                 case,
                 allowed_collection_ids=run.get("allowed_collection_ids", []),
                 reference_date=(run["reference_date"] if "reference_date" in run
                                 else self._case_reference_date(case)),
             )
-            with self.retrieval_lock, operation("library.ra_prepare"):
-                check_scope()
-                compiled = entry.compiled if entry and terms is entry.terms else None
-                search = SearchSession(
-                    chunks, requests, semantic, titles=titles, prepared_terms=terms,
-                    compiled=compiled,
-                )
-                check_scope()
-            # Los vectores incompletos se vuelven a preparar en la siguiente ejecución.
-            with self.library.lock:
-                if (material_revision is not None
-                        and run["index_generation"] == self._generation(case_id)
-                        and material_revision == self.library.retrieval_cache_revision()):
-                    self._index_entry = PreparedCorpus(
-                        run["index_generation"], material_revision, run["source_snapshot"],
-                        snapshot_chunks, terms, pending_term_sources, vectors,
-                        case["sha256"], search.compiled,
-                    )
+            search = self.prepare_search(
+                case, requests, titles, index_state, run["source_snapshot"], chunks, entry,
+                check_scope, progress=index_progress,
+            )
+            chunks, semantic = search.rows, search.semantic
             run["retrieval_warning"] = semantic.warning
             run["retrieval_progress"] = {"phase": "searching", **semantic.diagnostics}
             if (semantic.diagnostics.get("budget_exhausted") and self.semantic_preparation
@@ -765,19 +924,15 @@ class SourceService:
             if sector_labels is None:
                 sector_labels = self.library.sector_labels(case["id"])
 
-            def locate(request, _):
-                with self.retrieval_lock:
-                    check_scope()
-                    with operation("library.retrieve", request_id=request["id"]):
-                        selected = retrieve(
-                            request,
-                            chunks,
-                            index=search,
-                            semantic=semantic,
-                            sector_labels=sector_labels,
-                        )
-                        check_scope()
-                        return selected
+            def locate(request):
+                check_scope()
+                with operation("library.retrieve", request_id=request["id"]):
+                    selected = retrieve(
+                        request, chunks, index=search, semantic=semantic,
+                        sector_labels=sector_labels,
+                    )
+                check_scope()
+                return selected
 
             def evaluate(request):
                 with operation("sources.request", request_id=request["id"]):
@@ -795,7 +950,8 @@ class SourceService:
                     prior_config = (_request_checkpoint(case["id"], request, *prior_read)
                                     if prior_read else None)
                     graph = build_source_graph(
-                        locate, assessor, saver, prior_config=prior_config, check_scope=check_scope,
+                        batch.get, assessor, saver, prior_config=prior_config,
+                        check_scope=check_scope,
                         independent_ocr_read=run["reader_policy"]["independent_ocr_read"])
                     try:
                         check_scope()
@@ -830,11 +986,17 @@ class SourceService:
                     except Exception as exc:
                         return failed_finding(request["id"], exc)
 
-            with ThreadPoolExecutor(
-                max_workers=concurrency, thread_name_prefix="source-request"
-            ) as workers:
+            outstanding = [r for r in requests if r["id"] not in retained_ids]
+            with (
+                ParallelSearch(
+                    self.search_workers, outstanding, locate, check_scope=check_scope
+                ) as batch,
+                ThreadPoolExecutor(
+                    max_workers=concurrency, thread_name_prefix="source-request"
+                ) as workers,
+            ):
                 pending = {}
-                remaining = iter(r for r in requests if r["id"] not in retained_ids)
+                remaining = iter(outstanding)
 
                 def fill_slots():
                     while len(pending) < concurrency:
@@ -893,6 +1055,8 @@ class SourceService:
                         self.active.discard(case["id"])
 
     def close(self):
+        self._closing.set()
         self.pool.shutdown(wait=True, cancel_futures=True)
+        self.search_workers.shutdown(wait=True, cancel_futures=True)
         self.semantic_model.clear()
         self._index_entry = None

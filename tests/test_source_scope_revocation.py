@@ -198,7 +198,14 @@ def test_revoke_between_retrieval_and_reader_hides_partial_results(env, monkeypa
     try:
         start_search(client, case)
         assert entered.wait(10)
-        partial = client.get(path + "/sources", params={"compact": True}).json()
+        # P2 puede empezar antes de que el lector complete y guarde P1.
+        import time
+        deadline = time.monotonic() + 5
+        while True:
+            partial = client.get(path + "/sources", params={"compact": True}).json()
+            if partial["results"] or time.monotonic() >= deadline:
+                break
+            time.sleep(0.01)
         assert partial["status"] == "running" and partial["results"][0]["summary"] == QUOTE
         assert client.put(path + "/source-collections",
                           json={"collection_ids": []}).status_code == 200

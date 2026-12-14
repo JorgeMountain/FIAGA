@@ -22,19 +22,15 @@ from .pool_integration import OpenAIPoolIntegration, apply_contributions, contri
 from .pool_progress import progress_step, report_requests, report_step
 from .pool_text import reply_text
 from .preanalysis_engine import CHECK_VERSION, OpenAIPreanalysisEngine, materialize
+from .ra_parallel import ParallelSearch
 from .ra_titles import search_titles
 from .request_intent import classify_request_intent
 from .source_assessment import OpenAISourceAssessor
 from .source_context import build_source_requests
 from .source_graph import build_source_graph
 from .source_library import digest
-from .source_search import SearchSession, authorized_rows, retrieve
-from .source_semantic import SemanticIndex
-from .source_service import (
-    INTERACTIVE_SEMANTIC_BUDGET_SECONDS,
-    _library_sector_labels_snapshot,
-    retrieval_signature,
-)
+from .source_search import retrieve
+from .source_service import _library_sector_labels_snapshot, retrieval_signature
 from .source_validity import effective_case_reference_date
 from .workflow import build_graph
 
@@ -199,9 +195,11 @@ class PoolDrafts:
         with ExitStack() as stack:
             case, checks, titles = self._read(self.cases.get(case_id), stack)
             with progress_step("library") as library_output:
+                state, sources, chunks, entry = self.sources._search_snapshot(case_id)
                 with self.library.lock:
-                    collections = self.library.linked_collections(case_id)
-                    sources, chunks = self.library.snapshot(case_id)
+                    if self.sources._generation(case_id) != digest(state):
+                        raise DomainError("Cambió la biblioteca. Reintenta el borrador.")
+                    collections = state["scope"]
                     sector_labels, (labels_digest, has_retrieval_labels) = (
                         _library_sector_labels_snapshot(self.library, case_id)
                     )
@@ -219,41 +217,35 @@ class PoolDrafts:
                 writer = _provider(stack, self.drafts.engine, self.settings, OpenAIDraftEngine,
                                    procedure_scope_pilot=self.settings.procedure_scope_pilot)
                 audit_catalog = [s for s in catalog if s.get("sha256") != case["sha256"]]
-                chunks = authorized_rows(chunks, case_id, collections, case["sha256"])
-                semantic = SemanticIndex(
-                    self.settings.data_dir / "semantic", model_factory=self.sources.semantic_model,
-                    matrix_cache_bytes=self.settings.semantic_matrix_cache_mb * 1024 * 1024,
-                    preparation_budget_seconds=INTERACTIVE_SEMANTIC_BUDGET_SECONDS,
-                )
-                if chunks:
-                    semantic.prepare(chunks)
-                with self.sources.retrieval_lock:
+                check_catalog = self.sources.watch_catalog(case_id, state)
+
+                def check_scope():
                     self._require_scope(case_id, collections)
-                    search = SearchSession(
-                        chunks, requests, semantic, titles=titles,
-                        prepared_terms=self.library.prepared_terms(chunks),
-                    )
+                    check_catalog()
+
+                search = self.sources.prepare_search(
+                    case, requests, titles, state, sources, chunks, entry, check_scope,
+                )
+                chunks, semantic = search.rows, search.semantic
                 library_output["allowed_collection_ids"] = collections
 
-            def locate(request, _):
-                with self.sources.retrieval_lock:
-                    self._require_scope(case_id, collections)
-                    selected = retrieve(
-                        request,
-                        chunks,
-                        index=search,
-                        semantic=semantic,
-                        sector_labels=sector_labels,
-                    )
-                    self._require_scope(case_id, collections)
-                    return selected
+            def locate(request):
+                check_scope()
+                selected = retrieve(
+                    request, chunks, index=search, semantic=semantic, sector_labels=sector_labels,
+                )
+                check_scope()
+                return selected
 
+            batch = stack.enter_context(ParallelSearch(
+                self.sources.search_workers, requests, locate, check_scope=check_scope,
+            ))
             read_saver, draft_saver = [stack.enter_context(SqliteSaver.from_conn_string(str(
                 self.settings.data_dir / filename)))
                 for filename in ("source_checkpoints.sqlite", "draft_checkpoints.sqlite")]
             source_graph = build_source_graph(
-                locate, assessor, read_saver, check_scope=lambda: self._require_scope(
-                    case_id, collections), independent_ocr_read=self.settings.independent_ocr_read)
+                batch.get, assessor, read_saver, check_scope=check_scope,
+                independent_ocr_read=self.settings.independent_ocr_read)
             draft_graph = build_draft_graph(writer, draft_saver)
             retrieval = retrieval_signature(self.settings.data_dir)
             catalog_parts = [
@@ -273,7 +265,7 @@ class PoolDrafts:
 
             def respond(request):
                 with progress_step("sources", request["id"]) as source_output:
-                    self._require_scope(case_id, collections)
+                    check_scope()
                     request["request_intent"] = classify_request_intent(request)
                     key = f"{case_id}:pool:{request['id']}:{digest([request, catalog_key])}"
                     if chunks:
@@ -288,7 +280,7 @@ class PoolDrafts:
                                    "summary": "La biblioteca vinculada no contiene texto "
                                               "consultable.",
                                    "supports": [], "missing": [], "warnings": []}
-                    self._require_scope(case_id, collections)
+                    check_scope()
                     audited = catalog_audit(request, finding, audit_catalog, chunks=chunks,
                                             retrieval_error=semantic.warning)
                     finding = apply_evidence_contract(audited, finding, applications=applications)
@@ -297,7 +289,7 @@ class PoolDrafts:
                     policy = getattr(writer, "cache_key", type(writer).__qualname__)
                     result = _checkpoint(draft_graph, key + ":" + digest([finding, policy]),
                                          {"request": request, "finding": finding}, "checks")
-                    self._require_scope(case_id, collections)
+                    check_scope()
                     draft_output.update(_draft_result(request, finding, result))
                 return {**_identified_row(request), **source_output, **draft_output}
 
@@ -305,7 +297,7 @@ class PoolDrafts:
             with ThreadPoolExecutor(max_workers=max(1, limit)) as workers:
                 futures = [submit_context(workers, respond, request) for request in requests]
                 rows = [future.result() for future in futures]
-            self._require_scope(case_id, collections)
+            check_scope()
             # The search and drafting can take minutes. Verify that the exact
             # cited originals still belong to the current authorized snapshot.
             cited = {s["source_id"] for row in rows for s in row["sources"]}

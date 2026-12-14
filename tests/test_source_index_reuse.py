@@ -170,13 +170,15 @@ def test_withdrawal_during_warm_read_hides_results_and_rebuilds_with_remaining_s
         common.json()["id"]}
 
 
-def test_two_cases_and_multiple_questions_search_locally_one_at_a_time(fiaga, monkeypatch):
+def test_local_search_uses_six_workers_independent_of_two_readers(fiaga, monkeypatch):
     app, client, _ = fiaga
     cases = [confirmed_case(app), confirmed_case(app)]
     identification = cases[0]["identification"]
-    identification["requests"].append({**identification["requests"][0], "id": "P2"})
+    identification["requests"].extend(
+        {**identification["requests"][0], "id": f"P{n}"} for n in range(2, 9)
+    )
     cases[0] = app.state.store.update(cases[0]["id"], identification=identification,
-                                      request_count=2)
+                                      request_count=8)
     assert upload_source(client).status_code == 201
     assert SourcePreparation(app.state.library).process_one()
     retrieval = source_service.retrieve
@@ -190,7 +192,7 @@ def test_two_cases_and_multiple_questions_search_locally_one_at_a_time(fiaga, mo
             active += 1
             calls += 1
             peak = max(peak, active)
-            if active > 1:
+            if active == 6:
                 overlap.set()
         try:
             entered.set()
@@ -205,12 +207,12 @@ def test_two_cases_and_multiple_questions_search_locally_one_at_a_time(fiaga, mo
         start_search(client, cases[0])
         assert entered.wait(5)
         start_search(client, cases[1])
-        assert not overlap.wait(0.2)
+        assert overlap.wait(5)
     finally:
         release.set()
     for case in cases:
         assert wait_search(app, client, case["id"])["status"] == "ready"
-    assert calls == 3 and peak == 1
+    assert calls == 9 and peak == 6
 
 
 def test_global_style_reference_keeps_saved_searches(fiaga):
@@ -246,7 +248,7 @@ def test_global_style_reference_keeps_saved_searches(fiaga):
         assert client.get(f"/api/cases/{case['id']}/sources").json()["stale"]
 
 
-def test_warm_search_uses_newly_ready_terms_without_rebuilding_corpus(fiaga, monkeypatch):
+def test_warm_search_keeps_compiled_terms_as_the_queue_advances(fiaga, monkeypatch):
     app, client, reader = fiaga
     case = confirmed_case(app)
     library = app.state.library
@@ -280,9 +282,203 @@ def test_warm_search_uses_newly_ready_terms_without_rebuilding_corpus(fiaga, mon
     ):
         renewed = search(app, client, case, retry=True)
         assert diagnostics[-1]["computed"] == 0
-        assert diagnostics[-1]["prepared_hits"] >= 2
+        assert diagnostics[-1]["reused"] >= 2
         assert renewed["results"][0]["supports"] == first["results"][0]["supports"]
         search(app, client, case, retry=True)
-        terms.assert_called_once_with({second.json()["id"]})
+        terms.assert_not_called()
         snapshot.assert_not_called()
         vectors.assert_not_called()
+
+
+def another_case(app, original, body=b"Segundo PDF del banco"):
+    case = app.state.store.create("otro.pdf", body)
+    return app.state.store.update(
+        case["id"], status="confirmed", identification=original["identification"],
+    )
+
+
+def test_shared_scope_reuses_both_indexes_across_pdfs_but_not_the_reader(fiaga):
+    app, client, reader = fiaga
+    first = confirmed_case(app)
+    other = another_case(app, first)
+    assert first["sha256"] != other["sha256"]
+    assert upload_source(client).status_code == 201
+    a = search(app, client, first)
+    assert a["retrieval_progress"]["matrix_builds"] == 1
+    with patch.object(app.state.library, "snapshot", side_effect=AssertionError("relectura")):
+        b = search(app, client, other)
+    assert b["retrieval_progress"]["ra_cache_hit"]
+    assert b["retrieval_progress"]["matrix_reused"]
+    assert b["retrieval_progress"]["matrix_builds"] == 0
+    assert a["id"] != b["id"] and a["index_generation"] != b["index_generation"]
+    assert reader.calls["P1"] == 2
+
+
+def test_changed_pdf_exclusion_never_uses_a_shared_document_as_its_own_source(fiaga):
+    app, client, _ = fiaga
+    case = confirmed_case(app)
+    content = "El comité de prácticas autorizó la actividad."
+    other = another_case(app, case, content.encode())
+    source = upload_source(client, content=content).json()
+    assert search(app, client, case)["results"][0]["supports"][0]["source_id"] == source["id"]
+    different = search(app, client, other)
+    assert not different["retrieval_progress"]["ra_cache_hit"]
+    assert not different["results"][0]["supports"]
+    restored = search(app, client, case, retry=True)
+    assert restored["results"][0]["supports"][0]["source_id"] == source["id"]
+
+
+def test_private_evidence_and_partial_vectors_do_not_cross_cases(fiaga):
+    app, client, _ = fiaga
+    case = confirmed_case(app)
+    other = another_case(app, case)
+    public = upload_source(client).json()
+    private = upload_source(
+        client, case_id=case["id"], category="case_evidence",
+        content="Acta privada del comité de prácticas para una persona.",
+    ).json()
+    search(app, client, case)
+    assert not app.state.sources._index_entry.shared
+    result = search(app, client, other)
+    assert not result["retrieval_progress"]["ra_cache_hit"]
+    assert result["retrieval_progress"]["ra_reused_rows"] == 1
+    assert result["results"][0]["supports"][0]["source_id"] == public["id"]
+    assert all(c["source_id"] != private["id"] for c in app.state.sources._index_entry.chunks)
+
+
+def test_shared_cache_does_not_hide_private_evidence_from_before_scope_tokens(fiaga):
+    app, client, _ = fiaga
+    case = confirmed_case(app)
+    other = another_case(app, case)
+    public = upload_source(client).json()
+    private = upload_source(
+        client, case_id=other["id"], category="case_evidence",
+        content="El comité recibió el soporte privado de prácticas.",
+    ).json()
+    with app.state.library.connect() as conn:
+        conn.execute("DELETE FROM retrieval_scope_revision WHERE owner=?", (other["id"],))
+    search(app, client, case)
+    assert app.state.sources._index_entry.shared
+    result = search(app, client, other)
+    assert not result["retrieval_progress"]["ra_cache_hit"]
+    entry = app.state.sources._index_entry
+    assert not entry.shared
+    assert {row["source_id"] for row in entry.chunks} == {public["id"], private["id"]}
+
+
+@pytest.mark.parametrize("phase", ["prepare", "retrieve"])
+def test_changed_source_is_not_delivered_to_reader_during_search(fiaga, monkeypatch, phase):
+    app, client, reader = fiaga
+    case = confirmed_case(app)
+    source = upload_source(client).json()
+    module, name = ((source_service, "retrieve") if phase == "retrieve"
+                    else (source_semantic.SemanticIndex, "prepare"))
+    original = getattr(module, name)
+    changed = threading.Event()
+
+    def replace_source(*args, **kwargs):
+        result = original(*args, **kwargs)
+        with app.state.library.connect() as conn:
+            conn.execute("UPDATE sources SET body=json_set(body,'$.title','Corregido') WHERE id=?",
+                         (source["id"],))
+        changed.set()
+        return result
+
+    monkeypatch.setattr(module, name, replace_source)
+    app.state.sources.start(case["id"], case["version"])
+    result = wait_search(app, client, case["id"])
+    assert changed.is_set() and not reader.calls
+    assert result["status"] == "stale" and result["stale"]
+    assert app.state.library.latest_run(case["id"])["status"] == "error"
+
+
+def test_only_changed_sources_are_split_after_an_update(fiaga):
+    from pqrs_claro import source_library
+
+    app, client, _ = fiaga
+    case = confirmed_case(app)
+    first = upload_source(client).json()
+    second = upload_source(client, content="El comité resolvió los plazos.").json()
+    queue = SourcePreparation(app.state.library)
+    assert queue.process_one() and queue.process_one()
+    search(app, client, case)
+    new = upload_source(
+        client, document_id=first["document_id"], content="Se revisan los plazos de prácticas.",
+    ).json()
+    with patch.object(source_library, "make_chunks", wraps=source_library.make_chunks) as split:
+        result = search(app, client, case)
+    assert [args.args[0]["id"] for args in split.call_args_list] == [new["id"]]
+    assert result["retrieval_progress"]["ra_reused_rows"] == 1
+    current = app.state.sources._index_entry
+    assert {r["source_id"] for r in current.chunks} == {second["id"], new["id"]}
+
+
+def test_restart_restores_compiled_index_with_no_reader_or_saved_questions(fiaga, monkeypatch):
+    app, client, reader = fiaga
+    case = confirmed_case(app)
+    assert upload_source(client).status_code == 201
+    before = search(app, client, case)
+    service = app.state.sources
+    path = service.settings.data_dir / "ra-index" / "compiled.ra"
+    assert path.is_file()
+    service._index_entry = None
+    monkeypatch.setattr(source_service, "PRELOAD_MIN_SOURCES", 1)
+    service.preload().result(timeout=10)
+    info = client.get("/api/library/preparation").json()["ra"]
+    assert info["resident"] and info["workers"] == 6
+    assert info["preload"]["status"] == "ready" and info["preload"]["from_disk"]
+    assert case["id"] not in str(info)
+    assert reader.calls == {"P1": 1}
+    after = search(app, client, case, retry=True)
+    assert after["retrieval_progress"]["ra_cache_hit"]
+    assert after["retrieval_progress"]["matrix_reused"]
+    assert before["results"] == after["results"]
+    service._index_entry = None
+    path.write_bytes(b"truncated")
+    rebuilt = search(app, client, case, retry=True)
+    assert not rebuilt["retrieval_progress"]["ra_disk_hit"]
+    assert rebuilt["results"] == before["results"]
+    assert path.stat().st_size > len(b"truncated")
+
+
+def test_large_index_defers_missing_vectors_only_with_a_live_worker(fiaga, monkeypatch):
+    app, client, _ = fiaga
+    case = confirmed_case(app)
+    source = upload_source(client).json()
+    queue = Mock()
+    queue.thread.is_alive.return_value = True
+    monkeypatch.setattr(source_service, "BACKGROUND_MIN_PASSAGES", 1)
+    monkeypatch.setattr(app.state.sources, "semantic_preparation", queue)
+    partial = search(app, client, case)
+    assert partial["retrieval_progress"]["budget_exhausted"]
+    assert partial["retrieval_progress"]["pending"] == 1
+    assert partial["retrieval_progress"]["encoded"] == 0
+    assert partial["retrieval_warning"]
+    assert partial["results"][0]["supports"][0]["source_id"] == source["id"]
+    queue.enqueue.assert_called_once()
+    queue.thread.is_alive.return_value = False
+    full = search(app, client, case, retry=True)
+    assert full["retrieval_progress"]["ra_cache_hit"]
+    assert full["retrieval_progress"]["complete"]
+    assert full["retrieval_progress"]["encoded"] == 1
+    assert not full["retrieval_warning"]
+
+
+def test_updated_model_or_empty_budget_never_reuses_a_dense_matrix(fiaga, monkeypatch):
+    from dataclasses import replace
+
+    app, client, _ = fiaga
+    case = confirmed_case(app)
+    assert upload_source(client).status_code == 201
+    assert search(app, client, case)["retrieval_progress"]["matrix_builds"] == 1
+    service = app.state.sources
+    monkeypatch.setattr(service, "settings", replace(service.settings, semantic_matrix_cache_mb=0))
+    again = search(app, client, case, retry=True)
+    assert again["retrieval_progress"]["matrix_hits"] == 0
+    assert again["retrieval_progress"]["matrix_cache_bytes"] == 0
+    assert again["retrieval_progress"]["matrix_builds"] == 1
+    model_dir = service.settings.data_dir / "semantic" / "models" / source_semantic.MODEL_REVISION
+    (model_dir / "tokenizer.json").write_bytes(b"new model")
+    renewed = search(app, client, case, retry=True)
+    assert not renewed["retrieval_progress"].get("matrix_reused")
+    assert renewed["index_generation"] != again["index_generation"]
