@@ -42,7 +42,14 @@ El ensayo aislado usó 19.024 fuentes de once colecciones, 243.134 pasajes y vec
 
 La aplicación reprodujo los 1.896 puestos de referencia de RA en 79 consultas. En los cinco escritos con entrada comparable, el motor anterior recuperó 11/68 y RA 30/68 entre 24, conservando las once citas. Los otros dos escritos habían usado entradas distintas. La reserva ciega siguió cerrada.
 
-La ruta serial con títulos enriquecidos tardó 7,949 segundos en las 53 consultas de tres escritos. La validación posterior tardó 1,464 segundos adicionales. La construcción inicial del índice de texto y unidades auxiliares tomó 56,620 segundos en esa prueba y se midió aparte. Se reutilizó ese índice tras verificar que las filas autorizadas eran idénticas. Un cambio de expediente, permisos, versión o exclusiones puede exigir reconstruirlo en el servicio. Estas cifras excluyen la identificación remota, la preparación de vectores pendientes, la lectura y la redacción. La meta de cinco segundos para las 53 consultas queda pendiente.
+Las dos mediciones seriales reprodujeron las mismas listas. Los tiempos se expresan en segundos para las 53 consultas con títulos enriquecidos de tres escritos. La construcción inicial se midió una vez por ensayo, por separado.
+
+| Entorno | Construcción inicial del índice de texto | Búsqueda serial | Validación posterior |
+|---|---:|---:|---:|
+| Ensayo de integración | 56,620 | 7,949 | 1,464 |
+| Código final con Python 3.12 del arranque de FIAGA | 84,261 | 10,905 | 1,777 |
+
+Se reutilizó el índice de texto tras verificar que las filas autorizadas eran idénticas. Un cambio de expediente, permisos, versión o exclusiones puede exigir reconstruirlo en el servicio. La búsqueda incluye el montaje de FAISS por escrito. Quedan fuera del tiempo de búsqueda la preparación de datos y vectores pendientes, la comprobación previa del ámbito, la identificación remota, la lectura y la redacción. La meta de cinco segundos para las 53 consultas queda pendiente.
 
 ## Código y trazabilidad
 
