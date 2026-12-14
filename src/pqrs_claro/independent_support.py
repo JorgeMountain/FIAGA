@@ -6,6 +6,7 @@ import re
 import unicodedata
 from copy import deepcopy
 
+from .evidence_contract import source_version
 from .models import DomainError
 from .performance_metrics import operation
 from .periods import (
@@ -24,29 +25,35 @@ def secondary_source_ids(finding):
             for sid in c["linked_source_ids"]}
 
 
-def _complete_coverage(request, finding):
+def _coverage_matches(request, finding, *, pending=None):
+    """Check every requirement, optionally allowing one named pending OCR gap."""
     coverage = finding.get("sufficiency") or {}
     requirements = request.get("request_requirements") or []
     checks = coverage.get("requirement_checks") or []
+
+    def matches(check):
+        disputed = pending is not None and check["requirement_id"] == pending
+        missing = check.get("missing_indexes")
+        return (
+            check["status"] == ("pending" if disputed else "supported")
+            and check["coverage_indexes"]
+            and (missing == [0] if disputed else not missing)
+            and not check.get("uncertainty_indexes")
+        )
+
     return bool(
         finding.get("request_id") == request["id"]
         and finding.get("status") in {"references_found", "needs_evidence"}
         and not finding.get("error")
         and requirements
         and coverage.get("request_requirements") == requirements
-        and coverage.get("coverage_complete") is True
+        and coverage.get("coverage_complete") is (pending is None)
         and coverage.get("attribution_only_allowed") is True
         and not coverage.get("uncertainties")
-        and not coverage.get("evaluated_gaps")
+        and (pending is not None or not coverage.get("evaluated_gaps"))
         and len(checks) == len(requirements)
         and {c["requirement_id"] for c in checks} == {r["id"] for r in requirements}
-        and all(
-            c["status"] == "supported"
-            and c["coverage_indexes"]
-            and not c.get("missing_indexes")
-            and not c.get("uncertainty_indexes")
-            for c in checks
-        )
+        and all(matches(c) for c in checks)
         and coverage.get("coverage")
         and all(
             row["use"] in {"attributed_content", "rule"}
@@ -55,6 +62,63 @@ def _complete_coverage(request, finding):
             for row in coverage["coverage"]
         )
     )
+
+
+def _explicit_transcription(request, finding, candidates):
+    """A single unresolved OCR fact must have literal, otherwise usable coverage.
+
+    Require the reader's own gap and the normalized passage check to agree. A
+    search failure, a second unresolved component or a private fact is ineligible.
+    """
+    coverage = finding.get("sufficiency") or {}
+    if finding.get("status") != "needs_evidence" or coverage.get("coverage_complete") is not False:
+        return None
+    gaps = coverage.get("evaluated_gaps") or []
+    missing = finding.get("missing") or []
+    checks = coverage.get("requirement_checks") or []
+    pending = [c for c in checks if c.get("status") == "pending"]
+    if (
+        finding.get("actions") or "analysis_error" in finding.get("evidence_states", [])
+        or len(gaps) != 1 or len(missing) != 1 or len(pending) != 1
+        or not _coverage_matches(request, finding, pending=pending[0]["requirement_id"])
+    ):
+        return None
+    gap, check = gaps[0], missing[0]
+    chunks = gap.get("source_chunk_ids") or []
+    if (
+        gap.get("kind") != "fact" or gap.get("reason_code") != "transcription"
+        or gap.get("stage") != "evidence" or gap.get("basis") not in {"unspecified", "content_gap"}
+        or not gap.get("affected_claim") or not gap.get("why_unresolved")
+        or any(check.get(key) != value for key, value in gap.items() if key != "source_chunk_ids")
+        or len(chunks) != 1 or check.get("linked_chunk_ids") != chunks
+        or check.get("scope_key") != "passage" or check.get("state") != "confirmation_pending"
+        or check.get("request_ids") != [request["id"]] or not check.get("blocks_approval")
+        or (check.get("resolution") or {}).get("status") != "open"
+    ):
+        return None
+    supports = finding.get("supports", [])
+    source = next((s for s in supports if s["chunk_id"] == chunks[0]), None)
+    if (
+        not source or not source.get("document_id") or not source.get("sha256")
+        or source.get("method") != "ocr" or source.get("needs_review") is not True
+        or source.get("is_latest") is not True or source.get("validity") == "superseded"
+        or check.get("linked_source_ids") != [source["source_id"]]
+        or check.get("source_versions") != [source_version(source)]
+        or any(s.get("case_id") or s.get("category") == "case_evidence"
+               or not source_in_scope(request, s) for s in supports)
+        or not _citations_match(finding, candidates)
+    ):
+        return None
+    rows = coverage["coverage"]
+    if {i for c in checks for i in c["coverage_indexes"]} != set(range(len(rows))):
+        return None
+    if not any(
+        rows[i]["use"] == "attributed_content"
+        and any(c["chunk_id"] == chunks[0] for c in rows[i]["citations"])
+        for i in pending[0]["coverage_indexes"]
+    ):
+        return None
+    return source
 
 
 def _fallback_source(check, selected):
@@ -89,11 +153,11 @@ def _document_name_tokens(value):
     return " ".join(re.findall(r"[^\W_]+", text))
 
 
-def _native_candidates(request, finding, candidates):
+def _native_candidates(request, finding, candidates, *, explicit=None):
     checks = finding.get("missing") or []
     if (
         not checks
-        or not _complete_coverage(request, finding)
+        or (explicit is None and not _coverage_matches(request, finding))
     ):
         return []
     own_texts = [
@@ -121,8 +185,15 @@ def _native_candidates(request, finding, candidates):
         question, re.I,
     ):
         return []
+    if explicit and re.search(
+        r"\b(?:originales|resoluciones|decretos|acuerdos|circulares|leyes|sentencia|"
+        r"actas?|mi (?:expediente|caso|historial))\b", authority_text, re.I,
+    ):
+        return []
     selected = {s["chunk_id"]: s for s in finding["supports"]}
-    transcription_sources = [_fallback_source(c, selected) for c in checks]
+    transcription_sources = (
+        [explicit] if explicit else [_fallback_source(c, selected) for c in checks]
+    )
     if not all(transcription_sources):
         return []
     explicit_names = {
@@ -142,6 +213,7 @@ def _native_candidates(request, finding, candidates):
         and c["sha256"] not in hashes
         and c["source_id"] not in excluded
         and c.get("document_id") not in documents
+        and (not explicit or (not c.get("case_id") and c.get("category") != "case_evidence"))
         and source_in_scope(request, c)
         and c.get("method") == "native"
         and c.get("needs_review") is False
@@ -782,6 +854,7 @@ def _claim_invariants(claim, source_titles, *, narrowed_periods=()):
     return {
         "periods": tuple(all_periods),
         "numbers_dates": tuple(sorted(numbers)),
+        "ordered_values": tuple(numbers),
         "negations": negations,
         "modality": (occurred_past, reschedule),
         "authorities": frozenset(authorities),
@@ -985,8 +1058,118 @@ def _verify_independent_hypotheses(primary, alternate):
     return None, None
 
 
-def _native_citations_match(finding, native):
-    by_id = {c["chunk_id"]: c for c in native}
+_DESCRIBED_DOCUMENT = re.compile(
+    rf"^(?:la |el )?(.+?),\s*(?:identificad[oa]|descrit[oa]|presentad[oa])"
+    rf"(?: en el (?:fragmento|pasaje|texto|documento))? como ({_DOCUMENT_SUBJECT}),\s*"
+    rf"(?:{_ATTRIBUTION_VERBS})\s+(?:que\s+)?"
+)
+_DATED_MONTH = re.compile(
+    r"\b(" + "|".join(sorted(_SPANISH_MONTHS)) + r") de ((?:19|20|21)\d{2})\b"
+)
+
+
+def _transcription_claim(row, primary):
+    """Discard a source label only for comparison, never rewrite a reader's citation."""
+    text = _normalize_claim_text(row["claim"])
+    frame = _DESCRIBED_DOCUMENT.match(text)
+    if frame:
+        cited = {c["chunk_id"] for c in row["citations"]}
+        ocr = [s for s in primary["supports"] if s["chunk_id"] in cited and s["method"] == "ocr"]
+        if frame[1] in _support_titles({"supports": ocr}):
+            return f"según {frame[2]}, {text[frame.end():]}"
+    return text
+
+
+def _independent_row_mismatches(question, row, primary, other, alternate):
+    """Check two independent readings against each other and the literal native passage."""
+    claim = _transcription_claim(row, primary)
+    answer = _normalize_claim_text(other["claim"])
+    titles, other_titles = _support_titles(primary), _support_titles(alternate)
+    quoted, _ = _cited_support_texts([row], primary)
+    native, native_titles = _cited_support_texts([other], alternate)
+    native = _normalize_claim_text(native)
+    left = _claim_invariants(claim, titles)
+    right = _claim_invariants(answer, other_titles)
+    failures = _native_evidence_scope_mismatches(
+        {**row, "claim": claim}, primary, [other], alternate
+    )
+    periods = set(_extract_periods(question))
+    if periods and not periods <= set(_extract_periods(native + " " + native_titles)):
+        failures.append("periods")
+    # A native source may spell out an omitted calendar year. Do not derive it
+    # from the semester, publication date or file name. A competing year blocks.
+    dates = list(_DATED_MONTH.finditer(answer))
+    if len(dates) == 1 and dates[0][0] in native:
+        month, year = dates[0].groups()
+        years = set(re.findall(
+            r"\b(?:19|20|21)\d{2}\b", PERIOD_RE.sub(" ", f"{question} {quoted}")
+        ))
+        if (len(left["ordered_values"]) > 1 and left["ordered_values"][-1] == month
+                and left["ordered_values"] + (year,) == right["ordered_values"]
+                and years <= {year}):
+            answer = _DATED_MONTH.sub(r"\1", answer)
+
+    failures.extend(_invariant_mismatches(claim, answer, titles, other_titles))
+    if left["ordered_values"] != _claim_invariants(answer, other_titles)["ordered_values"]:
+        failures.append("numbers_dates")
+    if left["topic"] != right["topic"]:
+        failures.append("topic_mismatch")
+    native_evidence = _claim_invariants(native, set())
+    for facts, evidence in ((left, _claim_invariants(quoted, set())), (right, native_evidence)):
+        if evidence["periods"] and not set(facts["periods"]) <= set(evidence["periods"]):
+            failures.append("periods")
+        values, literal = facts["ordered_values"], evidence["ordered_values"]
+        if not any(literal[i:i + len(values)] == values for i in range(len(literal) + 1)):
+            failures.append("literal_values")
+        for key in ("negations", "modality"):
+            if facts[key] != evidence[key]:
+                failures.append(key)
+    # A native citation must itself identify the event. A shared date or a
+    # broad subject in the document title cannot ground a different event.
+    if not right["topic"] or not right["topic"] <= native_evidence["topic"]:
+        failures.append("literal_topic")
+    # Offering two delivery modes in a passage about a date need not change
+    # the date. Keep requested conditions and reject mutually exclusive scopes
+    # on the same axis, without treating an incidental detail as an obligation.
+    for axis in (
+        _POPULATION_LEVEL_QUALIFIERS, _MODALITY_SCOPE_QUALIFIERS, _AUDIENCE_SCOPE_QUALIFIERS,
+    ):
+        requested = _extract_scope_set(question, axis)
+        original = _extract_scope_set(quoted, axis)
+        scope = _extract_scope_set(native, axis) or _extract_scope_set(native_titles, axis)
+        if not requested <= scope or (original and scope and original.isdisjoint(scope)):
+            failures.append("qualifiers")
+    return list(dict.fromkeys(failures))
+
+
+def _compare_independent_readings(request, primary, alternate):
+    # All components must be present; compare assertions within the same
+    # requirement only. Ambiguous splits or merges need manual review.
+    first, second = primary["sufficiency"], alternate["sufficiency"]
+    by_id = {c["requirement_id"]: c["coverage_indexes"] for c in second["requirement_checks"]}
+    linked = {i for indexes in by_id.values() for i in indexes}
+    if linked != set(range(len(second["coverage"]))):
+        return "incomplete_coverage", None
+    requirements = {r["id"]: r["text"] for r in request["request_requirements"]}
+    for check in first["requirement_checks"]:
+        rid = check["requirement_id"]
+        indexes = check["coverage_indexes"]
+        if len(indexes) != len(by_id[rid]):
+            return "claim_mismatch", {"requirement_id": rid}
+        for i, j in zip(indexes, by_id[rid], strict=True):
+            row, other = first["coverage"][i], second["coverage"][j]
+            if row["use"] != other["use"]:
+                return "use_mismatch", {"requirement_id": rid}
+            failures = _independent_row_mismatches(
+                requirements[rid], row, primary, other, alternate
+            )
+            if failures:
+                return "invariant_mismatch", {"requirement_id": rid, "failed_invariants": failures}
+    return None, None
+
+
+def _citations_match(finding, candidates):
+    by_id = {c["chunk_id"]: c for c in candidates}
     citations = [c for row in finding["sufficiency"]["coverage"] for c in row["citations"]]
     cited = {c["chunk_id"] for c in citations}
     selected = {s["chunk_id"] for s in finding["supports"]}
@@ -1015,7 +1198,7 @@ def _native_conflicts(request, alternate, native):
     ]
     if (not conflicts or alternate.get("request_id") != request["id"]
             or coverage.get("request_requirements") != request.get("request_requirements")
-            or not _native_citations_match(alternate, native)):
+            or not _citations_match(alternate, native)):
         return []
     sources = {c["chunk_id"]: c for c in native}
     records = []
@@ -1042,16 +1225,10 @@ def _native_conflicts(request, alternate, native):
     return records
 
 
-def assess_with_independent_support(request, candidates, assess, *, check_scope=None):
-    primary = assess(request, candidates)
-    native = _native_candidates(request, primary, candidates)
-    if not native:
-        return primary
-    if check_scope:
-        check_scope()
+def _hypotheses(primary):
     sufficiency = primary["sufficiency"]
     primary_titles = _support_titles(primary)
-    targets = [
+    return [
         {
             "requirement_id": check["requirement_id"],
             "claims": [
@@ -1070,9 +1247,27 @@ def assess_with_independent_support(request, candidates, assess, *, check_scope=
         }
         for check in sufficiency["requirement_checks"]
     ]
+
+
+def assess_with_independent_support(request, candidates, assess, *, check_scope=None):
+    primary = assess(request, candidates)
+    explicit = _explicit_transcription(request, primary, candidates)
+    native = _native_candidates(request, primary, candidates, explicit=explicit)
+    if not native:
+        return primary
+    if check_scope:
+        check_scope()
+    sufficiency = primary["sufficiency"]
+    # A disputed reading must not be lent to the second reader as a hypothesis.
+    # Give it the entire original question and compare the independent results locally.
+    second_request = dict(request)
+    if explicit:
+        second_request.pop("_claims_to_verify", None)
+    else:
+        second_request["_claims_to_verify"] = _hypotheses(primary)
     try:
         with operation("sources.read_independent"):
-            alternate = assess({**request, "_claims_to_verify": targets}, native)
+            alternate = assess(second_request, native)
     except DomainError:
         # A failed optional reading cannot invalidate the completed primary one.
         return {
@@ -1097,10 +1292,12 @@ def assess_with_independent_support(request, candidates, assess, *, check_scope=
     elif alternate.get("status") != "references_found":
         reason = "alternate_status"
         detail = {"status": alternate.get("status")}
-    elif not _complete_coverage(request, alternate):
+    elif not _coverage_matches(request, alternate):
         reason = "incomplete_coverage"
-    elif not _native_citations_match(alternate, native):
+    elif not _citations_match(alternate, native):
         reason = "citation_mismatch"
+    elif explicit:
+        reason, detail = _compare_independent_readings(request, primary, alternate)
     elif "independent_verifications" in alternate:
         reason, detail = _verify_independent_hypotheses(primary, alternate)
     elif _claim_values(alternate) != _claim_values(primary):

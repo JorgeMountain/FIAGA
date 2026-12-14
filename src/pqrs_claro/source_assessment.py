@@ -323,8 +323,13 @@ Elige un rango breve y continuo que respalde la afirmación. No escribas el text
 Python copia esas líneas exactas. No unas frases distantes ni selecciones el fragmento
 completo por comodidad. Python conserva el fragmento completo en supports.
 Antes de cerrar cada coverage, contrasta CADA afirmación y límite con el pasaje
-específico de la fuente a la que los atribuyes. Dos citas del mismo archivo no son
-intercambiables: un pasaje sobre un procedimiento o su efecto no acredita por sí
+que la respalda. Para cada inciso examina también las continuaciones de la página.
+En consultas informativas, si una fuente nativa revisada e independiente permite
+contestar íntegramente, cítala directamente y atribúyele solo su propio contenido.
+No exijas cotejar una transcripción OCR que no se usa. Conserva las discrepancias
+reales y los controles sobre documentos, autoridades o copias solicitados expresamente.
+Dos citas del mismo archivo no son intercambiables. Un pasaje sobre un
+procedimiento o su efecto no acredita por sí
 solo una afirmación sobre vigencia, integridad, procedencia o transición. Si el
 límite está declarado en otro candidato del documento, selecciona también ese
 fragmento y cita sus líneas exactas; no uses una cita cercana para sustituirlo.
