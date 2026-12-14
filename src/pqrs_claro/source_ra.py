@@ -1,6 +1,7 @@
 """Recuperación RA de FIAGA V2. Índice por ámbito y apoyo independiente por escrito."""
 
 import re
+import threading
 from collections import Counter, deque
 from copy import copy
 from dataclasses import dataclass
@@ -21,6 +22,16 @@ _REFILL = "NPNEDH"
 _DEPTH = 48
 _WRITTEN_SCORE_BYTES = 24 * 1024**2
 _RRF_BASE = lcm(*range(61, 61 + _DEPTH))
+_worker = threading.local()
+
+
+def _init_faiss_worker():
+    # Algunos runtimes de Windows comparten el límite entre trabajadores.
+    # Escribir siempre el mismo valor y nunca restaurarlo sobre otra búsqueda.
+    # En runtimes con estado por hilo cada trabajador debe inicializarse.
+    if not getattr(_worker, "configured", False):
+        faiss.omp_set_num_threads(1)
+        _worker.configured = True
 
 
 def channel(row):
@@ -260,16 +271,11 @@ class RAIndex:
             query = np.ascontiguousarray(vector, dtype=np.float32).reshape(1, -1)
             if query.shape[1] != self.dimension or not np.isclose(np.linalg.norm(query), 1.0):
                 raise ValueError("Vector de consulta inválido.")
-        previous_threads = faiss.omp_get_max_threads()
-        try:
-            # FAISS usa OpenMP por hilo. Evitar multiplicar los trabajadores del servicio.
-            faiss.omp_set_num_threads(1)
-            lexical = prepared.scores.get(text)
-            if lexical is None:
-                lexical = self.lexical.score(words)
-            return self._select(lexical, title, description, prepared.support, query)
-        finally:
-            faiss.omp_set_num_threads(previous_threads)
+            _init_faiss_worker()
+        lexical = prepared.scores.get(text)
+        if lexical is None:
+            lexical = self.lexical.score(words)
+        return self._select(lexical, title, description, prepared.support, query)
 
     def _select(self, lexical, title, description, support, query):
         groups = {}
