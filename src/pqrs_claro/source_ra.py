@@ -114,20 +114,17 @@ def _ranks(values):
     return 40.0 / (40 + np.searchsorted(np.sort(-values), -values))
 
 
-def _rerank(original, proposals, lexical, dense, query, protected, limit):
-    extra = dict(proposals)
-    rows = np.array(sorted(set(original).union(extra)), dtype=np.int64)
+def _rerank(original, bonuses, lexical, dense, query, protected, limit):
+    rows = np.asarray(original, dtype=np.int64)
+    rows = np.union1d(rows, bonuses[0]) if bonuses else np.sort(rows)
     bm = lexical[rows]
     scores = 0.25 * _ranks(bm) * (bm > 0)
     if dense is not None and query is not None:
         present, values = dense.subset(query, rows)
         scores[present] += 0.30 * _ranks(values)
-    for j, i in enumerate(rows.tolist()):
-        if i in extra:
-            details = extra[i]
-            scores[j] += (
-                0.20 * details["unidad"] + 0.10 * details["documento"] + 0.15 * details["escrito"]
-            )
+    if bonuses:
+        ids, values = bonuses
+        scores[np.searchsorted(rows, ids)] += values
     chosen = original[:protected]
     fixed = set(chosen)
     for j in np.argsort(-scores, kind="stable"):
@@ -282,12 +279,12 @@ class RAIndex:
         baseline = _allocate(groups)
         protected = Counter(k for k, _ in baseline[:8])
         counts = Counter(k for k, _ in baseline)
-        proposals = self.passages.propose(title, description, support)
+        bonuses = self.passages.bonuses(title, description, support)
         for k in ("N", "P"):
             if counts[k]:
                 groups[k] = _rerank(
                     groups[k],
-                    proposals[k],
+                    bonuses.get(k),
                     lexical,
                     self.dense.get(k),
                     query,

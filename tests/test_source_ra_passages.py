@@ -14,6 +14,25 @@ def _index(*data):
 
 
 class PassageIndexTests(unittest.TestCase):
+    def test_numeric_bonuses_are_exactly_the_diagnostic_weights(self):
+        index = _index(
+            ("N", "a", "sol " * 72 + " mar nube tierra"),
+            ("N", "a", "mar"),
+            ("N", "b", "sol nube"),
+            ("P", "p", "río"),
+        )
+        support = index.written_support([np.array([3, 1, 5, 6], dtype=np.float32)])
+        for text in ("sol nube mar río", "sol", "ausente"):
+            details = index.propose("", text, support)
+            numeric = index.bonuses("", text, support)
+            for channel, selected in details.items():
+                ids, values = numeric[channel]
+                self.assertEqual(ids.tolist(), [i for i, _ in selected])
+                np.testing.assert_array_equal(values, [
+                    0.20 * d["unidad"] + 0.10 * d["documento"] + 0.15 * d["escrito"]
+                    for _, d in selected
+                ])
+
     def test_empty_scope_and_no_indexable_tokens(self):
         for data in [(), (("D", "d", "sol"),), (("P", "p", "de la y"), ("N", "n", ""))]:
             with self.subTest(data=data):

@@ -146,3 +146,20 @@ def test_calendar_keeps_the_first_rows_at_a_tied_cutoff(monkeypatch):
     query_period = query("Fecha del taller de diseño 2027-1")
     labels = {"2": {"period": "2027-1"}, "0": {"period": "2026-1"}}
     assert index.supplement(query_period, [], labels)[0]["source_id"] == "1"
+
+
+def test_date_windows_are_bounded_and_recheck_permissions_and_periods(monkeypatch):
+    rows = [piece("primero", "El taller de diseño será el 15 de junio de 2027."),
+            piece("segundo", "El taller de diseño será el 16 de junio de 2027.")]
+    index = EditionIndex(rows)
+    q = query("Fecha del taller de diseño 2027-1")
+    assert index.supplement(q, [])[0]["source_id"] == "primero"
+    assert len(index._windows) == 2
+    assert index.supplement({**q, "allowed_collection_ids": []}, []) == []
+    labels = {"primero": {"period": "2026-1"}, "segundo": {"period": "2027-1"}}
+    assert index.supplement(q, [], labels)[0]["source_id"] == "segundo"
+    monkeypatch.setattr(ra_editions, "_WINDOW_ROWS", 1)
+    monkeypatch.setattr(ra_editions, "_WINDOW_WORDS", 0)
+    compact = EditionIndex(rows)
+    assert compact.supplement(q, []) == index.supplement(q, [])
+    assert compact._words == 0 and not compact._windows

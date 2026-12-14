@@ -1,9 +1,10 @@
 """Ediciones equivalentes y citas con una fecha explícita cerca del evento consultado."""
 
 import re
-from collections import Counter, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from functools import cache
 from itertools import islice
+from threading import Lock
 
 import numpy as np
 
@@ -24,6 +25,8 @@ _DATE = re.compile(
 _WHEN = re.compile(r"\b(?:fechas?|calendarios?|cuando)\b")
 _BUDGET = 256
 _DATES_PER_PASSAGE = 8
+_WINDOW_WORDS = 65536
+_WINDOW_ROWS = 4096
 
 
 @cache
@@ -75,6 +78,9 @@ class EditionIndex:
         self._dated = np.zeros(len(rows), dtype=np.bool_)
         for term in _date_hints():
             self._dated[self._positions(term)] = True
+        self._windows = OrderedDict()
+        self._words = 0
+        self._lock = Lock()
 
     def _positions(self, term):
         i = self.lexical.vocab.get(term)
@@ -103,6 +109,41 @@ class EditionIndex:
                     present.add(row["chunk_id"])
                     break
 
+    def _date_windows(self, quotes):
+        """Solo rasgos del texto ya autorizado, sin preguntas, etiquetas ni puntuaciones."""
+        known = {}
+        with self._lock:
+            for quote in quotes:
+                if quote in self._windows:
+                    known[quote] = self._windows[quote]
+                    self._windows.move_to_end(quote)
+
+        pending = {}
+        windows = []
+        for quote in quotes:
+            if quote in known or quote in pending:
+                continue
+            start = len(windows)
+            for match in islice(_DATE.finditer(quote), _DATES_PER_PASSAGE):
+                windows.append(quote[max(0, match.start() - 100):match.end() + 100])
+            pending[quote] = slice(start, len(windows))
+        if not pending:
+            return known
+        # Tokenizar en grupo fuera del bloqueo. Cada sesión decide después qué
+        # fechas coinciden con su evento y si el período de la fuente es apto.
+        words = [frozenset(w) for w in _tokenize(windows)] if windows else []
+        with self._lock:
+            for quote, part in pending.items():
+                known[quote] = features = tuple(words[part])
+                if quote in self._windows:
+                    continue
+                self._windows[quote] = features
+                self._words += sum(map(len, features))
+                while self._words > _WINDOW_WORDS or len(self._windows) > _WINDOW_ROWS:
+                    _, removed = self._windows.popitem(last=False)
+                    self._words -= sum(map(len, removed))
+        return known
+
     def _calendar(self, request, text, periods, labels):
         event = {w for w in tokenize(text) if len(w) > 2 and w.isalpha()} - _generic()
         if not event:
@@ -121,7 +162,7 @@ class EditionIndex:
             tied = ids[values == threshold][:_BUDGET - len(better)]
             ids = np.concatenate((better, tied))
         ranked = ids[np.argsort(-score[ids], kind="stable")]
-        windows, candidates = [], []
+        candidates = []
         for i in ranked:
             row = self.rows[i]
             if not _eligible(request, row) or row["category"] == "historical_petition":
@@ -129,15 +170,11 @@ class EditionIndex:
             explicit = _label(labels, row) or extract_periods(row.get("title"))
             if len(periods) == 1 and explicit and periods.isdisjoint(explicit):
                 continue
-            quote = row["quote"]
-            for match in islice(_DATE.finditer(quote), _DATES_PER_PASSAGE):
-                windows.append(quote[max(0, match.start() - 100):match.end() + 100])
-                candidates.append((i, len(periods) == 1 and periods == explicit))
-        if not windows:
-            return None
+            candidates.append((i, len(periods) == 1 and periods == explicit, row["quote"]))
+        windows = self._date_windows([quote for _, _, quote in candidates])
         best = None
-        for (i, same_period), tokens in zip(candidates, _tokenize(windows), strict=True):
-            hits = len(event.intersection(tokens))
+        for i, same_period, quote in candidates:
+            hits = max((len(event & tokens) for tokens in windows[quote]), default=0)
             if hits:
                 rank = same_period, hits, score[i], -int(i)
                 if best is None or rank > best:

@@ -221,20 +221,39 @@ class PassageIndex:
             support += _normalize(maxima, self._doc_groups) ** 3
         return _normalize(support, self._doc_groups)
 
-    def propose(self, title: str, description: str, support):
-        """Devuelve por canal la fila original y el desglose de cada coincidencia local."""
+    def _candidates(self, title, description, support):
         if support.shape != (self._n_docs,):
             raise ValueError("El apoyo del escrito no corresponde a las fuentes del índice.")
-        candidates = {"N": [], "P": []}
         if not self._vocab:
-            return candidates
+            return
         local, scores = self._score(title, description)
         unit = _normalize(local, self._by_channel.values())
         document = self._best_three(local)
         combined = 0.55 * unit + 0.18 * document[self._docs] + 0.27 * support[self._docs]
         combined[local <= 0] = 0
         for channel, rows in self._by_channel.items():
-            for i in _top(combined, rows):
+            yield channel, _top(combined, rows), unit, document, combined, scores
+
+    def bonuses(self, title: str, description: str, support):
+        """Solo los valores usados al ordenar. Mismo orden de operaciones en doble precisión."""
+        result = {}
+        for channel, ids, unit, document, _, _ in self._candidates(title, description, support):
+            docs = self._docs[ids]
+            values = (
+                0.20 * unit[ids].astype(np.float64)
+                + 0.10 * document[docs].astype(np.float64)
+                + 0.15 * support[docs].astype(np.float64)
+            )
+            result[channel] = self._rows[ids], values
+        return result
+
+    def propose(self, title: str, description: str, support):
+        """Desglose para diagnóstico. Solo aquí se localiza la ventana dentro de cada pasaje."""
+        candidates = {"N": [], "P": []}
+        for channel, ids, unit, document, combined, scores in self._candidates(
+            title, description, support
+        ):
+            for i in ids:
                 start = self._starts[i]
                 stop = self._starts[i + 1] if i + 1 < len(self._starts) else len(scores)
                 best = int(np.argmax(scores[start:stop]))
