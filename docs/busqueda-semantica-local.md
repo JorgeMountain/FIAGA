@@ -44,10 +44,10 @@ primera vez puede tomar varios minutos; ese coste no se repite por pregunta.
 
 El servicio de búsqueda carga E5 en la primera consulta que requiere inferencia
 y reutiliza esa sesión ONNX en los expedientes siguientes del mismo proceso.
-Cada ejecución reconstruye su propio índice con los documentos autorizados.
-Las matrices, las preguntas y las referencias de un expediente quedan en esa
-ejecución. El trabajador que prepara documentos en segundo plano tiene su
-propio ciclo de vida.
+El índice de texto y los vectores completos pueden servir a otro expediente con
+las mismas fuentes autorizadas y sin soportes privados. Las consultas, su contexto
+y los resultados pertenecen a una única ejecución. La preparación en segundo plano
+tiene su propio ciclo de vida.
 
 Antes de reutilizar la sesión, el servicio comprueba la ruta, la configuración
 de hilos y las huellas del modelo y del tokenizador. Un fallo de carga o de
@@ -96,18 +96,20 @@ La fusión combina hasta 48 posiciones semánticas y 48 léxicas por canal. Las 
 siempre proceden de las filas vigentes de la sesión.
 
 `PQRS_CLARO_SEMANTIC_MATRIX_CACHE_MB` permite retener los índices de FAISS para
-las demás consultas del mismo escrito. Acepta valores enteros de 0 a 1024 MiB y
+las demás consultas del escrito y para ámbitos compatibles cuando se ha completado
+la cobertura. Acepta valores enteros de 0 a 1024 MiB y
 por defecto usa 512 MiB. Se configura al arrancar en `.env.local` o en el entorno
 del proceso, que tiene prioridad. El presupuesto cuenta los vectores y sus
 posiciones. Con cero o si se supera el presupuesto se reconstruyen en cada consulta.
 El modelo, los textos, las estructuras léxicas y los cálculos temporales necesitan
 memoria adicional.
 
-Los índices vectoriales del escrito se liberan al terminar la ejecución. El servicio
-puede reutilizar los términos, el índice de texto y los vectores completos para un
-reintento tras verificar las fuentes originales, el ámbito, la huella de la entrada
-y las revisiones de los datos y del modelo. Una edición de otra solicitud también
-obliga a recalcular el apoyo documental del escrito.
+El servicio conserva en memoria como máximo un conjunto de índices FAISS entre
+búsquedas. La reutilización exige el mismo índice de pasajes, la clave de modelo
+verificada y la revisión de la caché vectorial. Cada sesión valida de nuevo sus
+permisos y las exclusiones del PDF. Las matrices parciales se liberan al terminar
+la ejecución. Tras un reinicio se reconstruye FAISS con los vectores locales.
+Véase la [operación de RA](busqueda-ra.md) para conocer los límites de la precarga.
 
 Las mediciones anteriores a RA se conservan en
 [OPTIMIZACION_RAG.md](OPTIMIZACION_RAG.md).

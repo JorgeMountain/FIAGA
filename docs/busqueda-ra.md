@@ -27,11 +27,24 @@ Desde la raíz del proyecto, estos comandos preparan las dependencias de `.runti
 .\scripts\dev-python.ps1 -m pytest -q tests/test_source_ra.py tests/test_source_ra_passages.py tests/test_ra_identification.py tests/test_source_index_reuse.py
 ```
 
-Al iniciar FIAGA con `.\scripts\start.ps1`, la cola reconstruye los términos cuya versión sea anterior a `ra-bm25s-es-1`. La búsqueda puede calcular los términos que falten. El primer índice grande requiere tiempo y memoria adicional. La preparación semántica interactiva dispone de 15 segundos antes de dejar trabajo en segundo plano. RA usa los vectores disponibles y mantiene la vía léxica si falta el modelo o falla FAISS. Conviene revisar los avisos y el avance en `/api/library/preparation` y `/api/library/semantic-preparation`.
+Al iniciar FIAGA con `.\scripts\start.ps1`, el servidor revisa en segundo plano el último expediente abierto que se consultó si su búsqueda cubría al menos 1.000 fuentes. Comprueba que sigue abierto y vuelve a determinar sus permisos. La precarga no llama al proveedor, no lanza una nueva petición y no modifica los resultados del expediente.
+
+### Qué se conserva
+
+- El servicio mantiene un índice de texto en memoria. Puede compartirlo entre expedientes sin documentos privados cuando coinciden el ámbito, las revisiones documentales y las exclusiones efectivas. Aunque dos escritos sean distintos, sus huellas pueden excluir exactamente el mismo conjunto vacío.
+- Una copia local reemplazable en `data/ra-index/compiled.ra` permite recuperar el último índice compartido al reiniciar. Contiene vocabularios y estructuras numéricas derivadas de los documentos. Debe protegerse igual que la biblioteca. No almacena preguntas, citas completas ni respuestas. Los índices con soportes privados quedan fuera de este archivo. Si las firmas, los contenidos o el orden no coinciden, FIAGA rechaza la copia.
+- Cuando cambia la biblioteca, FIAGA vuelve a determinar las fuentes elegibles. Reutiliza los pasajes de fuentes con la misma generación y revisión. Reaprovecha los conteos y las ventanas de las filas idénticas y recalcula las estadísticas del conjunto vigente. Los originales se siguen comprobando por SHA-256, incluso si no ha cambiado la fecha del archivo.
+- Cada escrito conserva su propio contexto. Hasta seis consultas locales pueden ejecutarse a la vez en un grupo de trabajadores compartido por la aplicación. Los lectores usan su propia configuración. Se comprueba el acceso al buscar y de nuevo antes de entregar los resultados, incluso los ya calculados.
+
+### Preparación y diagnóstico
+
+La cola de términos usa `ra-bm25s-es-1`. El primer arranque de una biblioteca grande puede tardar más mientras se construye la copia. El campo `ra` de `GET /api/library/preparation` indica el límite de trabajadores, si hay un índice residente y cómo terminó la precarga. Cada búsqueda informa en `retrieval_progress` si reutilizó el índice de memoria (`ra_cache_hit`), el de disco (`ra_disk_hit`), cuántos pasajes reaprovechó (`ra_reused_rows`) y si reutilizó FAISS (`matrix_reused`).
+
+A partir de 4.096 pasajes, con el trabajador de vectores activo, la consulta carga los vectores ya preparados y deja las inferencias pendientes en la cola. En los demás casos conserva un presupuesto de 15 segundos. RA indica si la cobertura semántica es parcial y sigue usando el texto autorizado. Se puede comprobar la cola en `GET /api/library/semantic-preparation`. Con la cobertura incompleta pueden cambiar los resultados.
 
 La caché E5 exige la revisión y las huellas correctas del modelo y del tokenizador. Las claves antiguas sin esas garantías no se convierten automáticamente en vectores verificados. Véase la [guía semántica](busqueda-semantica-local.md).
 
-## Validación del 14 de diciembre de 2026
+## Referencia previa a la ejecución paralela del 14 de diciembre de 2026
 
 El ensayo aislado usó 19.024 fuentes de once colecciones, 243.134 pasajes y vectores locales verificados. Se reprodujeron las identificaciones C ya capturadas. Una referencia cuenta cuando se recuperan la fuente, la página y las líneas exigidas dentro del límite de candidatos.
 
@@ -49,7 +62,21 @@ Las dos mediciones seriales reprodujeron las mismas listas. Los tiempos se expre
 | Ensayo de integración | 56,620 | 7,949 | 1,464 |
 | Código final con Python 3.12 del arranque de FIAGA | 84,261 | 10,905 | 1,777 |
 
-Se reutilizó el índice de texto tras verificar que las filas autorizadas eran idénticas. Un cambio de expediente, permisos, versión o exclusiones puede exigir reconstruirlo en el servicio. La búsqueda incluye el montaje de FAISS por escrito. Quedan fuera del tiempo de búsqueda la preparación de datos y vectores pendientes, la comprobación previa del ámbito, la identificación remota, la lectura y la redacción. La meta de cinco segundos para las 53 consultas queda pendiente.
+Se reutilizó el índice de texto tras verificar que las filas autorizadas eran idénticas. Un cambio de expediente, permisos, versión o exclusiones puede exigir reconstruirlo en el servicio. La búsqueda incluye el montaje de FAISS por escrito. Quedan fuera del tiempo de búsqueda la preparación de datos y vectores pendientes, la comprobación previa del ámbito, la identificación remota, la lectura y la redacción. Esta medición serial superó la meta de cinco segundos para las 53 consultas.
+
+## Prueba de ejecución paralela del 14 de diciembre de 2026
+
+En el ensayo aislado `ra05` se repitieron las 53 consultas de tres escritos con las mismas 243.134 filas y vectores completos. Los 1.272 puestos coincidieron con el control `ra03` en cada pasada. La reserva ciega permaneció cerrada.
+
+| Recuperación con el índice de texto listo | Primera ronda | Segunda ronda | Mediana |
+|---|---:|---:|---:|
+| Referencia previa, FAISS por escrito | 10,662 s | 11,148 s | 10,905 s |
+| FAISS compartido en serie | 4,182 s | 4,693 s | 4,438 s |
+| FAISS compartido con hasta seis consultas simultáneas | 2,353 s | 2,464 s | 2,408 s |
+
+Al incluir el filtro y la validación del laboratorio, el ciclo paralelo dio una mediana de 5,354 s. La primera construcción del índice de texto duró 112,316 s. Guardarlo tomó 3,577 s y recuperarlo desde disco con las filas ya cargadas tomó 4,744 s. Al volver a consultar el primer escrito con FAISS vacío coincidieron los 528 puestos.
+
+Estos tiempos excluyen el arranque del servicio, la comprobación de los archivos originales de la biblioteca, la generación de vectores faltantes, la identificación, la lectura y la redacción. El tiempo hasta recibir un borrador también depende de esas etapas.
 
 ## Código y trazabilidad
 
