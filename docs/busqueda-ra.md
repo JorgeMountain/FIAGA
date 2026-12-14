@@ -100,6 +100,8 @@ Con el índice residente, la selección de pasajes para esas diez preguntas ocup
 
 Después de optimizar la selección se repitió la recuperación local con las mismas consultas y vectores. En las tres pasadas coincidieron los 240 puestos de la ejecución real en identidad, texto y canal. La mediana de sesión y selección fue 1,185 s. La identificación y la redacción de la copia se conservaron para estas repeticiones.
 
+El [diagnóstico de latencia](latencia-ra32.md) separa las llamadas a la IA del trabajo local y compara la preparación con las respuestas guardadas.
+
 ### Comparación final por turnos
 
 En el ensayo local `ra10` se alternaron el control `fc6e752` y el motor `e17ecca` en un mismo proceso, con el mismo modelo, vectores completos, 416 etiquetas de período y seis trabajadores. Se invirtió el orden en la segunda ronda. La tabla muestra la mediana de la búsqueda con índice listo. Se excluyen la preparación de la biblioteca, los filtros del laboratorio, la validación posterior y las llamadas a IA.
