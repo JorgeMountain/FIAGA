@@ -31,6 +31,9 @@ dependencies = [
   "winrt-Windows.Media.Ocr==3.2.1; sys_platform == 'win32'",
   "winrt-Windows.Storage==3.2.1; sys_platform == 'win32'",
   "winrt-Windows.Storage.Streams==3.2.1; sys_platform == 'win32'",
+  "bm25s==0.3.17",
+  "pystemmer==2.2.0.3",
+  "faiss-cpu==1.16.1",
 ]
 
 [dependency-groups]
