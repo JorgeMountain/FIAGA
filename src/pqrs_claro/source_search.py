@@ -1,5 +1,7 @@
 """Sesión de recuperación de un escrito. Única vía de búsqueda de la aplicación."""
 
+from threading import RLock
+
 from .periods import extract_periods
 from .source_ra import RAIndex, query_text
 from .source_scope import _EVIDENCE_CATEGORIES, source_in_scope
@@ -43,11 +45,30 @@ def _scope(request):
     return request.get("case_id"), frozenset(request.get("allowed_collection_ids", ()))
 
 
+class DenseCache:
+    """Una única matriz FAISS para la misma proyección y modelo verificados.
+
+    El servicio cambia esta caché cuando varía la revisión de vectores. Nunca se
+    retienen en ella consultas, resultados o matrices de cobertura parcial.
+    """
+
+    def __init__(self):
+        self.lock = RLock()
+        self.compiled = self.engine = self.key = None
+        self.size = 0
+
+    def clear(self):
+        with self.lock:
+            self.compiled = self.engine = self.key = None
+            self.size = 0
+
+
 class SearchSession:
     """Las consultas, sus permisos y el contexto nunca se comparten entre escritos."""
 
     def __init__(
-        self, rows, requests, semantic, *, titles=None, prepared_terms=None, compiled=None
+        self, rows, requests, semantic, *, titles=None, prepared_terms=None, compiled=None,
+        dense_cache=None,
     ):
         self.rows = rows
         self.semantic = semantic
@@ -71,17 +92,38 @@ class SearchSession:
             self.texts.values(),
             descriptions=[q.get("description", "") for q in requests],
         )
+        self.dense_cache = dense_cache or DenseCache()
         self._active = None
         self._semantic_enabled = semantic is not None and bool(semantic.diagnostics.get("prepared"))
         if semantic is not None:
             semantic.diagnostics["engine"] = "RA"
 
-    def _engine(self):
+    def _select(self, text):
+        with self.dense_cache.lock:
+            engine = self._resolve_engine()
+            if engine.dense and self._active is None:
+                # Sin presupuesto, terminar y soltar la matriz temporal antes de
+                # permitir otra construcción. No multiplicar la memoria por seis.
+                return engine.search(text, self.prepared, self.semantic.query_vector(text))
+        vector = self.semantic.query_vector(text) if engine.dense else None
+        return engine.search(text, self.prepared, vector)
+
+    def _resolve_engine(self):
         if not self._semantic_enabled:
             return self.compiled
         diagnostics = self.semantic.diagnostics
         if self._active is not None:
             diagnostics["matrix_hits"] += 1
+            return self._active
+        cache = self.dense_cache
+        budget = diagnostics["matrix_cache_budget_bytes"]
+        key = self.semantic.vector_key if diagnostics.get("complete") else None
+        if (key and cache.compiled is self.compiled and cache.key == key
+                and cache.size <= budget):
+            self._active = cache.engine
+            diagnostics["matrix_hits"] += 1
+            diagnostics["matrix_cache_bytes"] = cache.size
+            diagnostics["matrix_reused"] = True
             return self._active
         part = self.semantic.passage_vectors(self.rows)
         if part is None:
@@ -91,9 +133,12 @@ class SearchSession:
         engine = self.compiled.with_vectors(positions, matrix)
         # Solo FAISS retiene las coordenadas. Un presupuesto cero impide su reutilización.
         size = matrix.nbytes + positions.nbytes
-        if size <= diagnostics["matrix_cache_budget_bytes"]:
+        if size <= budget:
             self._active = engine
             diagnostics["matrix_cache_bytes"] = size
+            if key and len(positions) == len(self.rows):
+                cache.compiled, cache.key = self.compiled, key
+                cache.engine, cache.size = engine, size
         return engine
 
     def find(self, request):
@@ -105,20 +150,21 @@ class SearchSession:
             or request.get("parent_id") != parent
         ):
             raise ValueError("La solicitud o el ámbito de búsqueda cambió durante el análisis.")
+        attempted_dense = self._semantic_enabled
         try:
-            engine = self._engine()
-            vector = self.semantic.query_vector(text) if engine.dense else None
-            selected = engine.search(text, self.prepared, vector)
+            selected = self._select(text)
         except (MemoryError, RuntimeError) as error:
-            if not self._semantic_enabled:
+            if not attempted_dense:
                 raise
-            self._active = None
-            self._semantic_enabled = False
-            self.semantic.diagnostics["matrix_cache_bytes"] = 0
-            self.semantic.warning = (
-                f"FAISS no está disponible ({type(error).__name__}). "
-                "Se mantiene la búsqueda léxica de RA."
-            )
+            with self.dense_cache.lock:
+                self.dense_cache.clear()
+                self._active = None
+                self._semantic_enabled = False
+                self.semantic.diagnostics["matrix_cache_bytes"] = 0
+                self.semantic.warning = (
+                    f"FAISS no está disponible ({type(error).__name__}). "
+                    "Se mantiene la búsqueda léxica de RA."
+                )
             selected = self.compiled.search(text, self.prepared)
         # Sin candidatos propios (por ejemplo, sin E5 para «confirmar su nombre»),
         # recuperar solo por el padre explícito de esta misma sesión. El lector
