@@ -4,7 +4,7 @@ from copy import deepcopy
 
 import pytest
 
-from pqrs_claro.source_search_audit import target_document_search
+from pqrs_claro.source_search_audit import CatalogInventory, target_document_search
 
 
 def request(description="Entregue copia del acta 15."):
@@ -36,6 +36,40 @@ def test_generic_filename_with_document_header_is_found_in_full_text():
     assert match["match_basis"] == ["document_header"]
     assert match["matching_chunks"][0]["quote"] == full_text["quote"]
     assert result["search_audit"]["negative_sufficient_references"] == []
+
+
+def test_group_once_per_snapshot_but_never_share_targets_matches_or_access(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from unittest.mock import Mock
+
+    from pqrs_claro import source_search_audit as audit
+
+    catalog = [source(), source(id="empty", document_id="other", extraction_status="pending")]
+    chunks = [chunk("ACTA No. 15\nEl comité estudió el asunto.")]
+    queries = [request(), request("Informe el motivo"), request("Entregue copia del acta 17."),
+               {**request(), "access_limited": True}]
+    expected = [target_document_search(q, {}, catalog, chunks) for q in queries]
+    group = Mock(wraps=audit._group)
+    monkeypatch.setattr(audit, "_group", group)
+    view = CatalogInventory(request(), catalog, chunks)
+
+    def run(q):
+        return target_document_search(q, {}, catalog, chunks, view=view)
+
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        results = list(pool.map(run, queries * 3))
+    assert results == expected * 3
+    results[0]["catalog_matches"][0]["matching_chunks"][0]["quote"] = "cambio"
+    results[0]["search_audit"]["unread_source_ids"].clear()
+    assert run(queries[0]) == expected[0]
+    assert group.call_count == 1
+    for change in ({"case_id": "other"}, {"allowed_collection_ids": []}):
+        with pytest.raises(ValueError, match="ámbito"):
+            run({**request(), **change})
+    with pytest.raises(ValueError, match="ámbito"):
+        target_document_search(request(), {}, catalog, list(chunks), view=view)
+    with pytest.raises(ValueError, match="ámbito"):
+        target_document_search(request(), {}, list(catalog), chunks, view=view)
 
 
 def test_no_numbered_target_keeps_readability_audit_without_rescanning_headers(monkeypatch):

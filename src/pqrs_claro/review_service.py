@@ -378,20 +378,12 @@ class ReviewService:
             return self.get(case_id)
 
     def _inputs(self, case_id, version):
-        case, source_run, findings, _ = self.drafts_service._inputs(case_id, version)
-        # El mapa ya valida el catálogo completo. La revisión sólo materializa y
-        # vuelve a cotejar los originales de sus soportes/candidatos concretos.
-        selected = {source["source_id"] for finding in findings.values()
-                    for source in [*finding.get("supports", []),
-                                   *finding.get("candidate_documents", [])]}
-        _, chunks = self.library.snapshot(case_id, source_ids=selected)
-        return (
-            case,
-            source_run,
-            findings,
-            {c["chunk_id"]: c for c in chunks},
-            self._base(case_id)[2],
+        # Use the exact passages reconciled under the current library lock.
+        # No snapshot or original-file verification is reused across calls.
+        case, source_run, findings, _, chunks = self.drafts_service._inputs_with_chunks(
+            case_id, version
         )
+        return case, source_run, findings, chunks, self._base(case_id)[2]
 
     @staticmethod
     def _supports(request, finding, chunks):
@@ -936,8 +928,7 @@ class ReviewService:
             if getattr(self, "initial_review", None):
                 self.initial_review.assert_allowed(case_id)
             case = self.cases.get(case_id)
-            # _inputs already reconciles every selected passage. Approval does
-            # not need the second materialization performed by review._inputs.
+            # _inputs already reconciles every selected passage.
             _, run, _, _ = self.drafts_service._inputs(case_id, case["version"])
             selected = frozenset(source["source_id"] for finding in run.get("results", [])
                                  for source in [*finding.get("supports", []),

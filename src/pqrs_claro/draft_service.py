@@ -229,6 +229,11 @@ class DraftService:
         return {**run, "status": "stale" if stale else run["status"], "stale": stale}
 
     def _inputs(self, case_id, version):
+        case, run, findings, fingerprint, _ = self._inputs_with_chunks(case_id, version)
+        return case, run, findings, fingerprint
+
+    def _inputs_with_chunks(self, case_id, version):
+        """Expose the reconciled passages to this same review synchronization only."""
         with self.library.lock:
             case, source_run, fingerprint, current = self._current(case_id)
             if case["status"] != "confirmed":
@@ -356,7 +361,7 @@ class DraftService:
                     "candidate_documents": documents,
                 }
             case["allowed_collection_ids"] = self.library.linked_collections(case_id)
-            return case, source_run, reconciled, fingerprint
+            return case, source_run, reconciled, fingerprint, by_chunk
 
     def start(self, case_id, version, *, ready_only=False):
         with self.lock:
@@ -504,8 +509,7 @@ class DraftService:
                     document["source_id"]
                     for document in (finding or {}).get("candidate_documents", [])
                 )
-                for source_id in source_ids:
-                    self.library.original(source_id, case_id)
+                self.library.verify_selection(case_id, source_ids)
         except (ValueError, KeyError):
             raise _InputsChanged() from None
 

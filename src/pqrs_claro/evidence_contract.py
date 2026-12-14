@@ -57,14 +57,14 @@ def source_version(source):
     }
 
 
-def catalog_audit(request, finding, catalog, *, chunks=(), retrieval_error=None):
+def catalog_audit(request, finding, catalog, *, chunks=(), retrieval_error=None, view=None):
     """Auditoría del catálogo y contenido completo autorizado; no incluye sistemas externos."""
     from .source_search_audit import target_document_search
 
     return {
         **request,
         **target_document_search(
-            request, finding, catalog, chunks, retrieval_error=retrieval_error
+            request, finding, catalog, chunks, retrieval_error=retrieval_error, view=view
         ),
     }
 

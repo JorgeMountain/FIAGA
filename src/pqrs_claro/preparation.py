@@ -183,10 +183,10 @@ class PreparationService:
                 return
         try:
             self.check(job)
-            mapping = self.sources.get(case_id, compact=True)
-            if mapping["status"] == "running" and job.get("retry_failed_only"):
+            running = self.sources.is_running(case_id)
+            if running and job.get("retry_failed_only"):
                 raise Conflict("Ya hay otra búsqueda en curso. Espera a que termine.")
-            if mapping["status"] != "running":
+            if not running:
                 self.sources.start(
                     case_id,
                     version,
@@ -198,11 +198,12 @@ class PreparationService:
                 raise ValueError(mapping.get("error") or "Actualiza la búsqueda de fuentes.")
             self.check(job)
             self.save(job, stage="points")
-            self.reviews.start(case_id, version, before_draft=True)
+            # start ya proyecta la revisión con permisos y originales verificados.
+            # drafts.start vuelve a validar las entradas antes de enviar nada.
+            rows = self.reviews.start(case_id, version, before_draft=True)["requests"]
             attempted = set()
             while True:
                 self.check(job)
-                rows = self.reviews.get(case_id)["requests"]
                 findings = {r["request_id"]: r for r in mapping.get("results", [])}
                 eligible = [
                     r
@@ -226,8 +227,7 @@ class PreparationService:
                         draft.get("error") or "La preparación cambió durante la redacción."
                     )
                 self.save(job, stage="review")
-                self.reviews.start(case_id, version, before_draft=True)
-            rows = self.reviews.get(case_id)["requests"]
+                rows = self.reviews.start(case_id, version, before_draft=True)["requests"]
             waiting = [r["request_id"] for r in rows if not r["paragraphs"]]
             errors = [
                 r["request_id"] for r in mapping.get("results", []) if r.get("status") == "error"

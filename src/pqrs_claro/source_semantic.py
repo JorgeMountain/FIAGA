@@ -32,6 +32,7 @@ MODEL_ARTIFACTS = (MODEL_FILE, "config.json", "tokenizer.json", "tokenizer_confi
                    "special_tokens_map.json")
 DEFAULT_CACHE_DIR = Path("data/semantic")
 DEFAULT_MATRIX_CACHE_BYTES = 512 * 1024 * 1024
+_DocumentKeys = tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]
 _artifact_cache = OrderedDict()
 _artifact_lock = threading.Lock()
 
@@ -240,6 +241,7 @@ class SemanticIndex:
         matrix_cache_bytes: int = DEFAULT_MATRIX_CACHE_BYTES,
         preparation_budget_seconds: float | None = None,
         stop_event: threading.Event | None = None,
+        document_keys: _DocumentKeys | None = None,
     ) -> None:
         if preparation_budget_seconds is not None and (
             not math.isfinite(preparation_budget_seconds) or preparation_budget_seconds < 0
@@ -273,7 +275,7 @@ class SemanticIndex:
         self._passage_dimension: int | None = None
         self._queries: OrderedDict[str, Any] = OrderedDict()
         self._matrices: OrderedDict[tuple[str, ...], Any] = OrderedDict()
-        self._scope_keys: tuple[tuple[Any, ...], tuple[Any, ...], tuple[str, ...]] | None = None
+        self._scope_keys = document_keys if matrix_cache_bytes > 0 else None
         self._last_matrix: tuple[tuple[str, ...], Any] | None = None
         self._matrix_budget = max(0, matrix_cache_bytes)
         self._failed = False
@@ -285,6 +287,30 @@ class SemanticIndex:
 
     def _cancelled(self) -> bool:
         return bool(self._stop_event is not None and self._stop_event.is_set())
+
+    @property
+    def partial_keys(self) -> _DocumentKeys | None:
+        """Solo huellas y referencias a las cadenas del ámbito, nunca vectores parciales."""
+        if self._preparation_deferred and not self._failed and not self._cancelled():
+            return self._scope_keys
+        return None
+
+    def _document_keys(self, eligible, *, cache=True):
+        if cache and self._scope_keys is not None:
+            titles, quotes, keys = self._scope_keys
+            if len(eligible) == len(keys) and all(
+                chunk.get("title", "") == title and chunk.get("quote", "") == quote
+                for chunk, title, quote in zip(eligible, titles, quotes, strict=True)
+            ):
+                return keys
+        keys = tuple(_text_key(_document_text(chunk)) for chunk in eligible)
+        if cache and self._matrix_budget > 0:
+            self._scope_keys = (
+                tuple(chunk.get("title", "") for chunk in eligible),
+                tuple(chunk.get("quote", "") for chunk in eligible),
+                keys,
+            )
+        return keys
 
     def prepared_document_vectors(self) -> dict[str, Any] | None:
         """Only the complete corpus can seed a fresh, query-empty index."""
@@ -356,6 +382,35 @@ class SemanticIndex:
             raise ValueError("El modelo produjo un vector vacío")
         return result / norm
 
+    def _read_batch(self, rows, pending):
+        """Validar en bloque sin cambiar el producto escalar float32 de _normalize."""
+        import numpy as np
+
+        if not rows:
+            return
+        width = rows[0][1]
+        if (isinstance(width, int) and width > 0
+                and all(d == width and len(b) == 4 * width for _, d, b in rows)):
+            raw = b"".join(b for _, _, b in rows)
+            matrix = np.frombuffer(raw, dtype="<f4").reshape(len(rows), width)
+            if np.isfinite(matrix).all() and matrix.any(axis=1).all():
+                # norm(axis=1) no tiene el mismo orden de suma que norm(vector).
+                norms = np.sqrt(np.vecdot(matrix, matrix))
+                if np.isfinite(norms).all() and (norms > 0).all():
+                    batch = matrix / norms[:, None]
+                    for (key, _, _), vector in zip(rows, batch, strict=True):
+                        self._vectors[key] = vector
+                        pending.remove(key)
+                    self.diagnostics["cached"] += len(rows)
+                    return
+        # Con datos mixtos o dañados conservar el tratamiento individual anterior.
+        for key, dimensions, value in rows:
+            vector = np.frombuffer(value, dtype="<f4")
+            if len(vector) == dimensions and np.isfinite(vector).all() and vector.any():
+                self._vectors[key] = self._normalize(vector)
+                pending.remove(key)
+                self.diagnostics["cached"] += 1
+
     def prepare(
         self,
         eligible: list[dict[str, Any]],
@@ -375,15 +430,20 @@ class SemanticIndex:
             if self._preparation_budget is not None and self._preparation_deadline is None:
                 self._preparation_deadline = time.monotonic() + self._preparation_budget
             try:
-                import numpy as np
-
                 texts = {}
-                for chunk in eligible:
-                    text = _document_text(chunk)
-                    texts[_text_key(text)] = text
-                pending = set(texts).difference(self._vectors)
+                if self._preparation_budget == 0:
+                    # Sin inferencias solo se necesitan las claves. Volver a consultar
+                    # SQLite en cada búsqueda, aunque ya conozcamos sus huellas.
+                    pending = set(self._document_keys(eligible))
+                else:
+                    for chunk in eligible:
+                        text = _document_text(chunk)
+                        texts[_text_key(text)] = text
+                    pending = set(texts)
+                total = len(pending)
+                pending.difference_update(self._vectors)
                 if not pending:
-                    self._complete(len(texts), progress)
+                    self._complete(total, progress)
                     return True
                 self.cache_dir.mkdir(parents=True, exist_ok=True)
                 with closing(sqlite3.connect(
@@ -405,21 +465,19 @@ class SemanticIndex:
                             f"WHERE model_key = ? AND text_key IN ({placeholders})",
                             (self.vector_key, *batch),
                         )
-                        for key, dimensions, value in rows:
-                            vector = np.frombuffer(value, dtype="<f4")
-                            if (len(vector) == dimensions and np.isfinite(vector).all()
-                                    and vector.any()):
-                                self._vectors[key] = self._normalize(vector)
-                                pending.remove(key)
-                                self.diagnostics["cached"] += 1
+                        self._read_batch(rows.fetchall(), pending)
                         if self._cancelled():
-                            self._progress(len(texts), len(pending))
+                            self._progress(total, len(pending))
                             self._defer(cancelled=True)
-                            self._progress(len(texts), len(pending), progress)
+                            self._progress(total, len(pending), progress)
                             return False
                     # Report the real cold-cache workload before the first ONNX batch.
                     # Even a zero budget loads every reusable, authorized vector.
-                    self._progress(len(texts), len(pending), progress)
+                    self._progress(total, len(pending), progress)
+                    if pending and self._preparation_budget == 0:
+                        self._defer(cancelled=self._cancelled())
+                        self._progress(total, len(pending), progress)
+                        return False
                     # El padding de ONNX alcanza el texto más largo del lote.
                     # Agrupar longitudes evita rellenar párrafos breves de DOCX
                     # hasta 512 tokens, sin recortar ni cambiar su contenido.
@@ -429,7 +487,7 @@ class SemanticIndex:
                         if cancelled or (self._preparation_deadline is not None
                                          and time.monotonic() >= self._preparation_deadline):
                             self._defer(cancelled=cancelled)
-                            self._progress(len(texts), len(keys) - offset, progress)
+                            self._progress(total, len(keys) - offset, progress)
                             return False
                         batch = keys[offset : offset + self.batch_size]
                         vectors = list(
@@ -459,8 +517,8 @@ class SemanticIndex:
                         )
                         connection.commit()
                         self.diagnostics["encoded"] += len(batch)
-                        self._progress(len(texts), len(keys) - offset - len(batch), progress)
-                self._complete(len(texts), progress)
+                        self._progress(total, len(keys) - offset - len(batch), progress)
+                self._complete(total, progress)
                 return True
             except Exception as error:
                 self._fail(error)
@@ -481,8 +539,8 @@ class SemanticIndex:
 
                 positions = np.empty(len(eligible), dtype=np.int64)
                 vectors = []
-                for position, chunk in enumerate(eligible):
-                    vector = self._vectors.get(_text_key(_document_text(chunk)))
+                for position, key in enumerate(self._document_keys(eligible)):
+                    vector = self._vectors.get(key)
                     if vector is not None:
                         positions[len(vectors)] = position
                         vectors.append(vector)
@@ -601,22 +659,7 @@ class SemanticIndex:
     ) -> tuple[list[dict[str, Any]], Any] | None:
         import numpy as np
 
-        keys: tuple[str, ...] | None = None
-        if cache_matrix and self._scope_keys is not None:
-            cached_titles, cached_quotes, cached_keys = self._scope_keys
-            if len(eligible) == len(cached_keys) and all(
-                chunk.get("title", "") == title and chunk.get("quote", "") == quote
-                for chunk, title, quote in zip(eligible, cached_titles, cached_quotes)
-            ):
-                keys = cached_keys
-        if keys is None:
-            keys = tuple(_text_key(_document_text(chunk)) for chunk in eligible)
-            if cache_matrix and self._matrix_budget > 0:
-                self._scope_keys = (
-                    tuple(chunk.get("title", "") for chunk in eligible),
-                    tuple(chunk.get("quote", "") for chunk in eligible),
-                    keys,
-                )
+        keys = self._document_keys(eligible, cache=cache_matrix)
         if (cache_matrix and not self._preparation_deferred
                 and any(key not in self._vectors for key in keys)):
             self.prepare(eligible)

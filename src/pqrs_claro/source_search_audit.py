@@ -96,13 +96,34 @@ def _references(request, finding):
     ))
 
 
-def target_document_search(request, finding, catalog, chunks, *, retrieval_error=None):
-    """Devuelve ``catalog_matches`` y ``search_audit`` sin modificar ninguna entrada.
+class CatalogInventory:
+    """Vista privada de una sola ejecución, sin resultados de ninguna pregunta.
 
-    ``chunks`` debe ser el snapshot completo, nunca los 24 resultados recuperados.
-    Los IDs de versiones y ámbitos ajenos se descartan antes de leer su contenido.
+    El servicio mantiene fijas las filas y comprueba la vigencia de los permisos
+    durante el trabajo. Esta vista no se guarda en el índice compartido.
     """
-    references = _references(request, finding)
+
+    def __init__(self, request, catalog, chunks):
+        self._scope = self._key(request)
+        self._catalog = catalog
+        self._chunks = chunks
+        self._rows = _group(request, catalog, chunks)
+
+    @staticmethod
+    def _key(request):
+        allowed = request.get("allowed_collection_ids")
+        if not isinstance(allowed, (tuple, list, set, frozenset)):
+            allowed = ()
+        return "case_id" in request, request.get("case_id"), frozenset(allowed)
+
+    def rows(self, request, catalog, chunks):
+        if (self._scope != self._key(request) or self._catalog is not catalog
+                or self._chunks is not chunks):
+            raise ValueError("El ámbito del inventario documental cambió.")
+        return self._rows
+
+
+def _group(request, catalog, chunks):
     latest = {}
     for source in catalog:
         if (not source_in_scope(request, source) or source.get("category") not in _CATEGORIES
@@ -113,7 +134,8 @@ def target_document_search(request, finding, catalog, chunks, *, retrieval_error
             continue
         key = source.get("document_id") or sid
         if key not in latest or (source.get("version") or 0) > (latest[key].get("version") or 0):
-            latest[key] = {**deepcopy(source), "source_id": sid}
+            # Las copias profundas solo se entregan al publicar coincidencias.
+            latest[key] = {**source, "source_id": sid}
     inventory = {source["source_id"]: source for source in latest.values()}
     grouped = {sid: [] for sid in inventory}
     for chunk in chunks:
@@ -133,6 +155,16 @@ def target_document_search(request, finding, catalog, chunks, *, retrieval_error
         sid for sid, source in inventory.items()
         if source.get("extraction_status", "ready") != "ready" or not grouped[sid]
     ]
+    return inventory, grouped, unread
+
+
+def target_document_search(request, finding, catalog, chunks, *, retrieval_error=None, view=None):
+    """Auditar todas las filas autorizadas. Cada pregunta conserva sus propios objetivos."""
+    references = _references(request, finding)
+    inventory, grouped, unread = (
+        view.rows(request, catalog, chunks) if view is not None
+        else _group(request, catalog, chunks)
+    )
     matches = {}
     embedded = {reference: [] for reference in references}
 
@@ -204,7 +236,7 @@ def target_document_search(request, finding, catalog, chunks, *, retrieval_error
             "negative_sufficient_references": [
                 target["reference"] for target in targets if target["negative_sufficient"]
             ],
-            "matched_source_ids": list(matches), "unread_source_ids": unread,
+            "matched_source_ids": list(matches), "unread_source_ids": list(unread),
             "targets": targets, "retrieval_error": retrieval_error,
             "access_limited": access_limited, "external_systems_searched": [],
         },

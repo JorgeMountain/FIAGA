@@ -30,6 +30,7 @@ from .source_library import (
 from .source_passages import PASSAGE_SELECTION_VERSION, diagnostic
 from .source_ra import RAIndex
 from .source_search import DenseCache, SearchSession, authorized_rows, retrieve
+from .source_search_audit import CatalogInventory
 from .source_semantic import (
     MODEL_FILE,
     MODEL_KEY,
@@ -156,6 +157,14 @@ def _corpus_key(state):
     return digest({k: v for k, v in state.items() if k != "case_id"})
 
 
+def _eligible_catalog(catalog):
+    """Mismos filtros que scoped(evidence_only=True), para un catálogo ya autorizado."""
+    return [source for source in catalog
+            if source.get("category") != "archive_only"
+            and ("extraction_status" not in source
+                 or source["extraction_status"] in {"ready", "partial"})]
+
+
 @dataclass(frozen=True)
 class PreparedCorpus:
     """Material documental, sin preguntas, lecturas ni decisiones del expediente."""
@@ -171,6 +180,7 @@ class PreparedCorpus:
     vectors: dict | None
     dense: DenseCache
     shared: bool
+    partial_keys: tuple | None = None
 
     def compatible(self, state):
         if self.generation == digest(state):
@@ -219,9 +229,10 @@ class SourceService:
 
         return check
 
-    def _search_snapshot(self, case_id):
+    def _search_snapshot(self, case_id, *, with_catalog=False):
         # Retain a reference while checking the originals, so that UI reads and
         # permission updates can continue during the (potentially long) file I/O.
+        catalog = None
         with self.library.lock:
             index_state = self.library.retrieval_generation(case_id, verify_model=True)
             entry = self._index_entry
@@ -232,7 +243,8 @@ class SourceService:
             if entry is not None and entry.generation != digest(index_state):
                 # Una biblioteca migrada puede tener soportes privados anteriores a
                 # los tokens de revisión. Confirmar el catálogo al cambiar de caso.
-                if self.library.eligible(case_id) != entry.sources:
+                catalog = self.catalog(case_id)
+                if _eligible_catalog(catalog) != entry.sources:
                     entry = None
         if entry is None:
             sources, chunks = self.library.snapshot(case_id, for_search=True, previous=previous)
@@ -245,7 +257,9 @@ class SourceService:
                         self._index_entry = None
                 raise
             sources, chunks = entry.sources, entry.chunks
-        return index_state, sources, chunks, entry
+        snapshot = index_state, sources, chunks, entry
+        # El consumidor comprueba la generación bajo bloqueo después del cotejo SHA.
+        return (*snapshot, catalog) if with_catalog else snapshot
 
     def _read_terms(self, batch):
         terms, _ = self.library.prepared_terms_for_sources({row["source_id"] for row in batch})
@@ -312,6 +326,7 @@ class SourceService:
                 vector_key=state.get("vector_cache_key"),
                 matrix_cache_bytes=self.settings.semantic_matrix_cache_mb * 1024 * 1024,
                 preparation_budget_seconds=0 if deferred else INTERACTIVE_SEMANTIC_BUDGET_SECONDS,
+                document_keys=entry.partial_keys if full and deferred else None,
             )
             with operation("library.semantic_prepare"):
                 if vectors is not None:
@@ -340,7 +355,7 @@ class SourceService:
                     self._index_entry = PreparedCorpus(
                         generation, key, state["namespace"], revision, sources, chunks,
                         excluded, compiled,
-                        vectors, dense, shared,
+                        vectors, dense, shared, getattr(semantic, "partial_keys", None),
                     )
                     published = True
             if published and persist and entry is None and not restored:
@@ -534,6 +549,12 @@ class SourceService:
         )
         return case, sources, chunks, fingerprint
 
+    def is_running(self, case_id):
+        """Consulta interna de cola. No entrega textos, resultados ni decisiones."""
+        with self.library.lock:
+            run = self.library.latest_run(case_id, compact=True)
+            return bool(run and run["status"] == "running")
+
     def progress(self, case_id):
         """Estado para sondeo; un resultado terminal siempre valida su vigencia."""
         with self.library.lock:
@@ -562,12 +583,7 @@ class SourceService:
         # A caller already holding library.lock may share this exact read within
         # one validation. Nothing is cached across requests or changes of scope.
         catalog = self.catalog(case_id) if _catalog is None else _catalog
-        # Es el mismo alcance de scoped(evidence_only=True), sin decodificar
-        # dos veces los metadatos del catálogo para una sola validación.
-        sources = [source for source in catalog
-                   if source.get("category") != "archive_only"
-                   and ("extraction_status" not in source
-                        or source["extraction_status"] in {"ready", "partial"})]
+        sources = _eligible_catalog(catalog)
         collections = self.library.linked_collections(case_id)
         if run and self._scope_revoked(case_id, run, current=collections):
             # Free-text findings, pending actions and catalog audits may all quote
@@ -666,14 +682,17 @@ class SourceService:
             self.cases.assert_open(case_id)
             if getattr(self, "initial_review", None):
                 self.initial_review.assert_allowed(case_id)
-            index_state, sources, chunks, entry = self._search_snapshot(case_id)
+            index_state, sources, chunks, entry, catalog = self._search_snapshot(
+                case_id, with_catalog=True,
+            )
             generation = digest(index_state)
             # Every input that can contribute text to a finding belongs to this
             # same permission snapshot, including catalog-only documents and checks.
             with self.library.lock:
                 if generation != self._generation(case_id):
                     raise Conflict("La Biblioteca o sus permisos cambiaron. Actualiza la búsqueda.")
-                catalog = self.catalog(case_id)
+                if catalog is None:
+                    catalog = self.catalog(case_id)
                 sector_labels, retrieval_info = _library_sector_labels_snapshot(
                     self.library, case_id
                 )
@@ -905,6 +924,8 @@ class SourceService:
                 check_scope, progress=index_progress,
             )
             chunks, semantic = search.rows, search.semantic
+            with operation("library.audit_inventory"):
+                audit_view = CatalogInventory(requests[0], catalog, chunks)
             run["retrieval_warning"] = semantic.warning
             run["retrieval_progress"] = {"phase": "searching", **semantic.diagnostics}
             if (semantic.diagnostics.get("budget_exhausted") and self.semantic_preparation
@@ -969,8 +990,10 @@ class SourceService:
                             )
                             finding = graph.invoke(initial, config)["finding"]
                         check_scope()
-                        scoped_request = catalog_audit(request, finding, catalog, chunks=chunks,
-                                                       retrieval_error=semantic.warning)
+                        scoped_request = catalog_audit(
+                            request, finding, catalog, chunks=chunks, view=audit_view,
+                            retrieval_error=semantic.warning,
+                        )
                         finding = apply_evidence_contract(scoped_request, finding,
                                                           applications=applications)
                         if self.verifications:

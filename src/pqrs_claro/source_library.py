@@ -803,9 +803,23 @@ class SourceLibrary:
 
     def scoped(self, case_id, *, evidence_only=False):
         """Filter in SQLite before decoding metadata; preserve catalog order and scope."""
+        return self._scoped_sources(case_id, evidence_only=evidence_only)
+
+    def _scoped_sources(self, case_id, *, evidence_only, source_ids=None):
+        # The scope and latest-version predicates must be identical for both
+        # paths. Restrict only the outer rows, never the version lookup.
+        if source_ids is None:
+            relation = "sources s INDEXED BY sources_collection_scope"
+            parameters = (case_id, case_id)
+        elif not source_ids:
+            return []
+        else:
+            # Drive lookups from the small selection, not the whole collection.
+            relation = "json_each(?) chosen CROSS JOIN sources s ON s.id=chosen.value"
+            parameters = (json.dumps(list(source_ids)), case_id, case_id)
         with self.connect() as conn:
             rows = conn.execute(
-                "SELECT s.body FROM sources s INDEXED BY sources_collection_scope WHERE "
+                f"SELECT s.body FROM {relation} WHERE "
                 "COALESCE(json_extract(s.body,'$.collection_id'),'') IN "
                 "(SELECT '' UNION SELECT collection_id FROM case_source_collections "
                 "WHERE case_id=?) "
@@ -822,9 +836,26 @@ class SourceLibrary:
                     if evidence_only else ""
                 )
                 + "ORDER BY s.rowid DESC",
-                (case_id, case_id),
+                parameters,
             ).fetchall()
         return [{**json.loads(row[0]), "is_latest": True} for row in rows]
+
+    def verify_selection(self, case_id, source_ids):
+        """Verificar el conjunto en cada paso de redacción, sin cachear el permiso ni el SHA."""
+        wanted = set(source_ids)
+        if not wanted:
+            return
+
+        def current():
+            selected = self._scoped_sources(case_id, evidence_only=True, source_ids=wanted)
+            if {s["id"] for s in selected} != wanted:
+                raise SourceScopeError("Una fuente seleccionada ya no pertenece al expediente.")
+            return selected
+
+        sources = current()
+        self.verify_originals(sources)
+        if current() != sources:
+            raise SourceScopeError("Las fuentes cambiaron durante la comprobación.")
 
     def original(self, source_id, case_id=None):
         # Verifying the original only needs its authorized filename and digest.
@@ -1119,12 +1150,13 @@ class SourceLibrary:
         if for_search and source_ids is None:
             return self._search_snapshot(case_id, previous)
         with self.lock:
-            sources = self.eligible(case_id)
-            if source_ids is not None:
+            if source_ids is None:
+                sources = self.eligible(case_id)
+            else:
                 wanted = set(source_ids)
+                sources = self._scoped_sources(case_id, evidence_only=True, source_ids=wanted)
                 if wanted.difference(source["id"] for source in sources):
                     raise SourceScopeError("Una fuente seleccionada ya no pertenece al expediente.")
-                sources = [source for source in sources if source["id"] in wanted]
             source_ids = [s["id"] for s in sources]
             pages = {}
             with self.connect() as conn:

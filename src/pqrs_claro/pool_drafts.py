@@ -30,6 +30,7 @@ from .source_context import build_source_requests
 from .source_graph import build_source_graph
 from .source_library import digest
 from .source_search import retrieve
+from .source_search_audit import CatalogInventory
 from .source_service import _library_sector_labels_snapshot, retrieval_signature
 from .source_validity import effective_case_reference_date
 from .workflow import build_graph
@@ -195,7 +196,9 @@ class PoolDrafts:
         with ExitStack() as stack:
             case, checks, titles = self._read(self.cases.get(case_id), stack)
             with progress_step("library") as library_output:
-                state, sources, chunks, entry = self.sources._search_snapshot(case_id)
+                state, sources, chunks, entry, catalog = self.sources._search_snapshot(
+                    case_id, with_catalog=True,
+                )
                 with self.library.lock:
                     if self.sources._generation(case_id) != digest(state):
                         raise DomainError("Cambió la biblioteca. Reintenta el borrador.")
@@ -203,7 +206,8 @@ class PoolDrafts:
                     sector_labels, (labels_digest, has_retrieval_labels) = (
                         _library_sector_labels_snapshot(self.library, case_id)
                     )
-                    catalog = self.sources.catalog(case_id)
+                    if catalog is None:
+                        catalog = self.sources.catalog(case_id)
                     applications = (self.sources.verifications.active_applications(case, sources)
                                     if self.sources.verifications else [])
                 requests = build_source_requests(
@@ -227,6 +231,7 @@ class PoolDrafts:
                     case, requests, titles, state, sources, chunks, entry, check_scope,
                 )
                 chunks, semantic = search.rows, search.semantic
+                audit_view = CatalogInventory(requests[0], audit_catalog, chunks)
                 library_output["allowed_collection_ids"] = collections
 
             def locate(request):
@@ -282,7 +287,7 @@ class PoolDrafts:
                                    "supports": [], "missing": [], "warnings": []}
                     check_scope()
                     audited = catalog_audit(request, finding, audit_catalog, chunks=chunks,
-                                            retrieval_error=semantic.warning)
+                                            retrieval_error=semantic.warning, view=audit_view)
                     finding = apply_evidence_contract(audited, finding, applications=applications)
                     source_output.update(_source_result(finding))
                 with progress_step("drafting", request["id"]) as draft_output:
