@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .source_library import make_chunks
 from .source_preparation import worker_lock
-from .source_retrieval import _EVIDENCE_CATEGORIES, HISTORICAL_CATEGORIES
+from .source_scope import _EVIDENCE_CATEGORIES, HISTORICAL_CATEGORIES
 from .source_semantic import (
     MODEL_ARTIFACTS,
     MODEL_KEY,

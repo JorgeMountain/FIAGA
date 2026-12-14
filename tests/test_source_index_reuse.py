@@ -43,6 +43,24 @@ def search(app, client, case, *, retry=False):
     return result
 
 
+def test_ra_does_not_use_the_petition_itself_as_evidence_or_catalog_entry(fiaga, monkeypatch):
+    app, client, _ = fiaga
+    case = confirmed_case(app)
+    original = app.state.library.add(
+        "entrada.txt", b"PDF ficticio no procesado", title="Acta del comité de prácticas",
+        category="institutional_norm", origin="Ficticio",
+    )
+    assert original["sha256"] == case["sha256"]
+    permitted = upload_source(client).json()
+    audit = Mock(wraps=source_service.catalog_audit)
+    monkeypatch.setattr(source_service, "catalog_audit", audit)
+    result = search(app, client, case)
+    assert result["retrieval_engine"] == "RA"
+    assert result["results"][0]["supports"][0]["source_id"] == permitted["id"]
+    assert {s["id"] for s in audit.call_args.args[2]} == {permitted["id"]}
+    assert {c["source_id"] for c in audit.call_args.kwargs["chunks"]} == {permitted["id"]}
+
+
 def test_progress_retains_index_and_new_document_version_replaces_citations(fiaga, monkeypatch):
     app, client, reader = fiaga
     case = confirmed_case(app)
@@ -120,7 +138,9 @@ def test_withdrawal_during_warm_read_hides_results_and_rebuilds_with_remaining_s
         origin="Ficticio", collection_id=collection)
     allowed = client.put(path + "/source-collections", json={"collection_ids": [collection]})
     assert allowed.is_success
-    common = upload_source(client, content="El reglamento publica la lista de requisitos.")
+    # El doble vectorial distingue nómina y docente. Así el control de revocación
+    # no depende de cuál UUID resuelve un empate entre dos vectores idénticos.
+    common = upload_source(client, title="Nómina", content="El reglamento publica la nómina.")
     assert common.status_code == 201
     lexical_queue = SourcePreparation(library)
     assert lexical_queue.process_one() and lexical_queue.process_one()

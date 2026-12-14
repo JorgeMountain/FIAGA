@@ -3,7 +3,7 @@
 import sqlite3
 from contextlib import closing
 
-from .source_retrieval import TERMS_VERSION
+from .source_ra_lexical import TERMS_VERSION
 from .source_semantic import MODEL_KEY, model_artifact_hashes, vector_key_from_hashes
 
 

@@ -61,7 +61,7 @@ from .request_trace import build_request_trace, trace_repair_issues
 from .response_scope import RESPONSE_SCOPE_GUIDANCE
 from .source_assessment import _allowed_roles, _historical_document_status
 from .source_documents import requested_document
-from .source_retrieval import source_in_scope
+from .source_scope import source_in_scope
 from .source_sufficiency import DOCUMENT_STATE_GUIDANCE
 
 

@@ -13,7 +13,7 @@ from copy import deepcopy
 
 from .request_intent import classify_request_intent
 from .source_documents import named_document_candidates, numbered_document_references
-from .source_retrieval import source_in_scope
+from .source_scope import source_in_scope
 
 _CATEGORIES = {
     "national_norm", "institutional_norm", "case_evidence", "historical_response",

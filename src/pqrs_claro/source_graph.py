@@ -11,7 +11,7 @@ from langgraph.graph import END, START, StateGraph
 from .independent_support import assess_with_independent_support
 from .performance_metrics import operation
 from .source_library import digest
-from .source_retrieval import source_in_scope
+from .source_scope import source_in_scope
 
 logger = logging.getLogger(__name__)
 _VALID_FINDING_STATUSES = {"references_found", "needs_evidence", "no_matches"}

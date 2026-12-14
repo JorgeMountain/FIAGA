@@ -589,7 +589,7 @@ def _consolidate_transcription(request, items, sources, decisions=(), *, resolve
     closed by checking just that date when its linked chunk is the full passage.
     Only the exact local fallback is redundant; two material issues stay distinct.
     """
-    from .source_retrieval import source_in_scope
+    from .source_scope import source_in_scope
 
     decisions = deepcopy(list(decisions))
     current = {s["chunk_id"]: s for s in sources if s.get("chunk_id")
@@ -710,7 +710,7 @@ def _delivery_is_represented(request, finding):
     """Only exact requirement/gap/current-action links can replace inferred delivery."""
     from .request_intent import classify_request_intent, delivery_request_text
     from .request_requirements import build_requirements
-    from .source_retrieval import source_in_scope
+    from .source_scope import source_in_scope
 
     requirements = request.get("request_requirements") or build_requirements(request)
     requested = [r for r in requirements if classify_request_intent(

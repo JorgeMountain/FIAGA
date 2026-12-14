@@ -13,7 +13,7 @@ import unicodedata
 
 from .source_assessment import _historical_document_status
 from .source_documents import _DOCUMENT_KINDS
-from .source_retrieval import HISTORICAL_CATEGORIES
+from .source_scope import HISTORICAL_CATEGORIES
 
 
 def _plain(text: str) -> str:

@@ -22,12 +22,13 @@ from .pool_integration import OpenAIPoolIntegration, apply_contributions, contri
 from .pool_progress import progress_step, report_requests, report_step
 from .pool_text import reply_text
 from .preanalysis_engine import CHECK_VERSION, OpenAIPreanalysisEngine, materialize
+from .ra_titles import search_titles
 from .request_intent import classify_request_intent
 from .source_assessment import OpenAISourceAssessor
 from .source_context import build_source_requests
 from .source_graph import build_source_graph
 from .source_library import digest
-from .source_retrieval import RetrievalIndex, retrieve
+from .source_search import SearchSession, authorized_rows, retrieve
 from .source_semantic import SemanticIndex
 from .source_service import (
     INTERACTIVE_SEMANTIC_BUDGET_SECONDS,
@@ -184,8 +185,9 @@ class PoolDrafts:
                           identification_warnings=identification.get("warnings", []),
                           requests=[_identified_row(r) for r in identification["requests"]])
             report_requests(identification["requests"])
-        return {**case, "pages": projection["pages"],
-                "reading": reading, "identification": identification}, checks
+        identified = {**case, "pages": projection["pages"],
+                      "reading": reading, "identification": identification}
+        return identified, checks, search_titles(identified, projection.get("ra_titles", {}))
 
     def _require_scope(self, case_id, collection_ids):
         if self.library.scope_revoked(case_id, collection_ids):
@@ -195,7 +197,7 @@ class PoolDrafts:
     def initial(self, case_id):
         self.cases.assert_open(case_id)
         with ExitStack() as stack:
-            case, checks = self._read(self.cases.get(case_id), stack)
+            case, checks, titles = self._read(self.cases.get(case_id), stack)
             with progress_step("library") as library_output:
                 with self.library.lock:
                     collections = self.library.linked_collections(case_id)
@@ -216,7 +218,8 @@ class PoolDrafts:
                     service_tier=self.settings.source_service_tier)
                 writer = _provider(stack, self.drafts.engine, self.settings, OpenAIDraftEngine,
                                    procedure_scope_pilot=self.settings.procedure_scope_pilot)
-                lexical = RetrievalIndex(chunks, prepared_terms=self.library.prepared_terms(chunks))
+                audit_catalog = [s for s in catalog if s.get("sha256") != case["sha256"]]
+                chunks = authorized_rows(chunks, case_id, collections, case["sha256"])
                 semantic = SemanticIndex(
                     self.settings.data_dir / "semantic", model_factory=self.sources.semantic_model,
                     matrix_cache_bytes=self.settings.semantic_matrix_cache_mb * 1024 * 1024,
@@ -224,17 +227,26 @@ class PoolDrafts:
                 )
                 if chunks:
                     semantic.prepare(chunks)
+                with self.sources.retrieval_lock:
+                    self._require_scope(case_id, collections)
+                    search = SearchSession(
+                        chunks, requests, semantic, titles=titles,
+                        prepared_terms=self.library.prepared_terms(chunks),
+                    )
                 library_output["allowed_collection_ids"] = collections
 
             def locate(request, _):
                 with self.sources.retrieval_lock:
-                    return retrieve(
+                    self._require_scope(case_id, collections)
+                    selected = retrieve(
                         request,
                         chunks,
-                        index=lexical,
+                        index=search,
                         semantic=semantic,
                         sector_labels=sector_labels,
                     )
+                    self._require_scope(case_id, collections)
+                    return selected
 
             read_saver, draft_saver = [stack.enter_context(SqliteSaver.from_conn_string(str(
                 self.settings.data_dir / filename)))
@@ -245,6 +257,7 @@ class PoolDrafts:
             draft_graph = build_draft_graph(writer, draft_saver)
             retrieval = retrieval_signature(self.settings.data_dir)
             catalog_parts = [
+                digest([case["identification"]["requests"], titles]),
                 self.sources.reader_policy(),
                 sources,
                 catalog,
@@ -276,7 +289,7 @@ class PoolDrafts:
                                               "consultable.",
                                    "supports": [], "missing": [], "warnings": []}
                     self._require_scope(case_id, collections)
-                    audited = catalog_audit(request, finding, catalog, chunks=chunks,
+                    audited = catalog_audit(request, finding, audit_catalog, chunks=chunks,
                                             retrieval_error=semantic.warning)
                     finding = apply_evidence_contract(audited, finding, applications=applications)
                     source_output.update(_source_result(finding))

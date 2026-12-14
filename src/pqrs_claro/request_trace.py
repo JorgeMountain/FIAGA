@@ -11,7 +11,7 @@ from .answer_coverage import detail_issues, unit_issues, validate_units
 from .evidence_contract import _delivery_is_represented, request_scope, source_version
 from .models import DomainError
 from .request_requirements import build_requirements, draft_requirement_issues
-from .source_retrieval import source_in_scope
+from .source_scope import source_in_scope
 
 
 def _unique(rows, key):

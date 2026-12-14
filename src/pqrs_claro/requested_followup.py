@@ -11,7 +11,7 @@ import unicodedata
 from copy import deepcopy
 
 from .request_requirements import build_requirements
-from .source_retrieval import source_in_scope
+from .source_scope import source_in_scope
 
 
 def _plain(value):

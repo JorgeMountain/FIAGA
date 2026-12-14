@@ -36,6 +36,42 @@ def test_source_checkpoint_survives_unrelated_petition_edit(source_app, pdf_byte
     assert assessor.calls == {'P1': 2, 'P2': 1}
 
 
+def test_sibling_edit_rechecks_the_reader_if_ra_selection_changes(
+    source_app, pdf_bytes, monkeypatch,
+):
+    from pqrs_claro import source_service
+
+    app, client, assessor, _ = source_app
+    case = make_case(client, pdf_bytes)
+    upload_source(client)
+    original = source_service.retrieve
+    rerun = False
+    visited = []
+
+    def observe(request, *args, **kwargs):
+        selected = original(request, *args, **kwargs)
+        visited.append(request["id"])
+        # Simular una selección distinta por el apoyo de la otra solicitud.
+        if request["id"] == "P2":
+            assert selected
+            if rerun:
+                return []
+        return selected
+
+    monkeypatch.setattr(source_service, "retrieve", observe)
+    start_search(client, case)
+    assert wait_search(app, client, case["id"])["status"] == "ready"
+    identification = deepcopy(case["identification"])
+    identification["requests"][0]["description"] = "Solicito requisitos nuevos de inscripción."
+    case = app.state.store.update(case["id"], identification=identification)
+    rerun = True
+    start_search(client, case)
+    row = wait_search(app, client, case["id"])
+    assert row["status"] == "ready" and not row["results"][1]["supports"]
+    assert sorted(visited) == ["P1", "P1", "P2", "P2"]
+    assert assessor.calls == {"P1": 2, "P2": 2}
+
+
 def test_draft_checkpoint_survives_unrelated_petition_edit(draft_app):
     app, client, engine, _ = draft_app
     case, _ = prepared_case(app)

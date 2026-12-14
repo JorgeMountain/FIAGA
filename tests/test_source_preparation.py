@@ -5,7 +5,8 @@ import pytest
 
 from pqrs_claro.source_library import SourceLibrary
 from pqrs_claro.source_preparation import SourcePreparation, worker_lock
-from pqrs_claro.source_retrieval import RetrievalIndex, retrieve, terms_key
+from pqrs_claro.source_ra_lexical import BM25, terms_key, tokenize
+from pqrs_claro.source_search import SearchSession, retrieve
 
 
 @pytest.fixture
@@ -36,13 +37,18 @@ def test_prepared_index_preserves_exact_ranking_scores_and_passages(library):
     add(library)
     add(library, "El docente presenta el informe.\nLa evaluación usa dos pruebas.\n" * 80)
     _, chunks = library.snapshot("case")
-    queries = [dict(title=q, description=q, case_id="case") for q in (
-        "fecha del examen 2027", "informe del docente", "cuántas pruebas evaluación")]
-    expected = [retrieve(q, chunks) for q in queries]
+    questions = ["fecha del examen 2027", "informe del docente", "cuántas pruebas evaluación"]
+    queries = [dict(id=f"P{i}", title=q, description=q, case_id="case")
+               for i, q in enumerate(questions, 1)]
+    fresh = SearchSession(chunks, queries, None)
+    expected = [retrieve(q, chunks, index=fresh) for q in queries]
     worker = drain(library)
     prepared = library.prepared_terms(chunks)
-    index = RetrievalIndex(chunks, prepared_terms=prepared)
+    index = SearchSession(chunks, queries, None, prepared_terms=prepared)
     assert [retrieve(q, chunks, index=index) for q in queries] == expected
+    for question in questions:
+        words = dict.fromkeys(tokenize(question), 1)
+        assert (fresh.compiled.lexical.score(words) == index.compiled.lexical.score(words)).all()
     assert index.diagnostics["prepared_hits"] == len(chunks)
     assert index.diagnostics["computed"] == 0
     assert worker.status()["ready"] == 2
@@ -67,11 +73,12 @@ def test_direct_ocr_and_title_updates_invalidate_atomically(library):
     assert row(library, source)["status"] == "queued"
     _, chunks = library.snapshot("case")
     assert library.prepared_terms(chunks) == {}
-    before = retrieve(dict(title="noviembre examen"), chunks)
+    q = dict(id="P1", title="noviembre examen")
+    before = retrieve(q, chunks, index=SearchSession(chunks, [q], None))
     drain(library)
-    index = RetrievalIndex(chunks, prepared_terms=library.prepared_terms(chunks))
-    assert retrieve(dict(title="noviembre examen"), chunks, index=index) == before
-    assert "noviembre" in library.prepared_terms(chunks)[terms_key(chunks[0])]
+    index = SearchSession(chunks, [q], None, prepared_terms=library.prepared_terms(chunks))
+    assert retrieve(q, chunks, index=index) == before
+    assert tokenize("noviembre")[0] in library.prepared_terms(chunks)[terms_key(chunks[0])]
 
 
 @pytest.mark.parametrize("change", ["update", "delete"])
@@ -109,8 +116,9 @@ def test_scope_unlink_and_content_mutation_cannot_reuse_unauthorized_or_old_coun
     prepared = library.prepared_terms(chunks)
     assert not any("secretoextranjero" in c for c in prepared.values())
     chunks[0]["quote"] = "contenido cambiado pendiente"
-    index = RetrievalIndex(chunks, prepared_terms=prepared)
-    assert index.statistics(chunks) == RetrievalIndex(chunks).statistics(chunks)
+    index = BM25(chunks, prepared_terms=prepared)
+    words = dict.fromkeys(tokenize("contenido cambiado"), 1)
+    assert (index.score(words) == BM25(chunks).score(words)).all()
     assert index.diagnostics["computed"] == 1
 
 
@@ -122,9 +130,10 @@ def test_corrupted_cache_falls_back_without_changing_results(library):
                            (source["id"],))
     _, chunks = library.snapshot("case")
     assert library.prepared_terms(chunks) == {}
-    query = dict(title="fecha examen")
-    assert retrieve(query, chunks, index=RetrievalIndex(
-        chunks, prepared_terms=library.prepared_terms(chunks))) == retrieve(query, chunks)
+    query = dict(id="P1", title="fecha examen")
+    index = SearchSession(chunks, [query], None, prepared_terms=library.prepared_terms(chunks))
+    fresh = SearchSession(chunks, [query], None)
+    assert retrieve(query, chunks, index=index) == retrieve(query, chunks, index=fresh)
 
 
 def test_algorithm_upgrade_queues_old_index_without_changing_original(library):

@@ -12,7 +12,8 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from .source_retrieval import TERMS_VERSION, terms_key, tokenize
+from .source_ra_lexical import TERMS_VERSION, terms_key, tokenize
+from .source_semantic import _document_text
 
 logger = logging.getLogger(__name__)
 
@@ -191,8 +192,7 @@ class SourcePreparation:
                         break
                     key = terms_key(chunk)
                     if key not in counts:
-                        counts[key] = dict(Counter(tokenize(
-                            f"{chunk.get('title', '')} {chunk['quote']}")))
+                        counts[key] = dict(Counter(tokenize(_document_text(chunk))))
                     chunk_count += 1
                 if status == "ready" and not chunk_count:
                     status = "unreadable"

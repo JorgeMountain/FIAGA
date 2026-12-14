@@ -9,7 +9,7 @@ from pydantic import Field, ValidationError
 from .models import DomainError, StrictModel
 from .performance_metrics import metrics_http_client, provider_call
 from .source_library import digest
-from .source_retrieval import tokenize
+from .source_scope import tokenize
 
 
 class ContributionCitation(StrictModel):

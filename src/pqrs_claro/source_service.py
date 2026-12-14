@@ -13,6 +13,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from .config import MAX_SOURCE_CONCURRENCY, Settings
 from .evidence_contract import apply_evidence_contract, catalog_audit, group_checks
 from .performance_metrics import operation, submit_context, track_case
+from .ra_titles import search_titles
 from .request_intent import classify_request_intent
 from .service import user_error
 from .source_assessment import OpenAISourceAssessor
@@ -25,7 +26,8 @@ from .source_library import (
     sector_labels_retrieval_signature,
 )
 from .source_passages import PASSAGE_SELECTION_VERSION, diagnostic
-from .source_retrieval import RetrievalIndex, retrieve
+from .source_ra import RAIndex
+from .source_search import SearchSession, authorized_rows, retrieve
 from .source_semantic import (
     MODEL_FILE,
     MODEL_KEY,
@@ -36,7 +38,7 @@ from .source_semantic import (
 from .source_validity import effective_case_reference_date
 from .storage import Conflict, now
 
-SOURCE_ANALYSIS_VERSION = 30
+SOURCE_ANALYSIS_VERSION = 31
 # Version the prompt, schema and validation policy used by a reader checkpoint.
 SOURCE_READER_POLICY_VERSION = 15
 # Only searches whose catalog includes a bounded edition depend on this policy.
@@ -155,6 +157,8 @@ class PreparedCorpus:
     terms: dict
     pending_term_sources: frozenset[str]
     vectors: dict | None
+    input_sha: str
+    compiled: RAIndex
 
 
 class SourceService:
@@ -220,6 +224,10 @@ class SourceService:
     def _case_reference_date(self, case):
         return effective_case_reference_date(case, self.cases)
 
+    def _search_titles(self, case):
+        read = getattr(self.cases, "ra_titles", None)
+        return search_titles(case, read(case["id"])) if read else {}
+
     def _fingerprint_base_inputs(self, case, catalog, sources, collections):
         payload = {
             "identification": case["identification"],
@@ -232,6 +240,9 @@ class SourceService:
             "retrieval": retrieval_signature(self.settings.data_dir),
             "collections": collections,
         }
+        titles = self._search_titles(case)
+        if titles:
+            payload["ra_titles_digest"] = digest(titles)
         if any(source.get("validity_from") or source.get("validity_until") for source in sources):
             payload["reference_date"] = self._case_reference_date(case)
             payload["validity_period_policy"] = VALIDITY_PERIOD_POLICY_VERSION
@@ -533,10 +544,20 @@ class SourceService:
                 key: base_inputs[key] for key in ("reference_date", "validity_period_policy")
                 if key in base_inputs
             }
+            # El apoyo documental de RA depende de todas las consultas del escrito.
+            titles = self._search_titles(case)
+            if (digest(titles) if titles else None) != base_inputs.get("ra_titles_digest"):
+                raise Conflict("Cambió la identificación. Actualiza la búsqueda.")
             analysis_payload.update(temporal_inputs)
             if has_retrieval_labels:
                 analysis_payload["sector_labels_digest"] = labels_digest
-            analysis_fingerprint = digest(analysis_payload)
+            # Si solo cambian otras peticiones, RA vuelve a localizar los pasajes.
+            # El grafo exige la misma solicitud y la misma lista ordenada de candidatos
+            # para reutilizar la lectura, incluso cuando el catálogo queda intacto.
+            reader_inputs_digest = digest(analysis_payload)
+            analysis_fingerprint = digest([
+                reader_inputs_digest, case["identification"]["requests"], titles,
+            ])
             retained = ([deepcopy(r) for r in previous["results"] if r["status"] != "error"]
                         if retry_failed_only else [])
             retry_ids = ([r["request_id"] for r in previous["results"] if r["status"] == "error"]
@@ -560,7 +581,9 @@ class SourceService:
                     )
                 )
             )
-            if (reader_policy["reader"] and previous and previous.get("status") == "ready"
+            if (previous and previous.get("status") == "ready"
+                    and (reader_policy["reader"]
+                         or previous.get("reader_inputs_digest") == reader_inputs_digest)
                     and previous.get("reader_policy") == reader_policy
                     and previous.get("analysis_version") == SOURCE_ANALYSIS_VERSION
                     and previous.get("validity_period_policy")
@@ -575,8 +598,10 @@ class SourceService:
                 id=uuid4().hex,
                 index_generation=generation,
                 analysis_fingerprint=analysis_fingerprint,
+                reader_inputs_digest=reader_inputs_digest,
                 sector_labels_digest=labels_digest,
                 analysis_version=SOURCE_ANALYSIS_VERSION,
+                retrieval_engine="RA",
                 reader_policy=reader_policy,
                 case_id=case_id,
                 status="running",
@@ -606,6 +631,7 @@ class SourceService:
                     run,
                     entry=entry,
                     vector_key=index_state.get("vector_cache_key"),
+                    titles=titles,
                     catalog=catalog,
                     applications=applications,
                     prior_read=prior_read,
@@ -619,7 +645,7 @@ class SourceService:
     @track_case("sources", "case")
     def run(
         self, case, chunks, run, *, catalog, applications, prior_read=None, sector_labels=None,
-        entry=None, vector_key=None,
+        entry=None, vector_key=None, titles=None,
     ):
         owned_assessor = None
         case_id = case["id"]
@@ -642,13 +668,21 @@ class SourceService:
                 )
             check_scope()
             material_revision = self.library.retrieval_cache_revision()
-            if entry is not None and entry.revision != material_revision:
+            if entry is not None and (
+                entry.revision != material_revision or entry.input_sha != case["sha256"]
+            ):
                 entry = None
+            catalog = [s for s in catalog if s.get("sha256") != case["sha256"]]
+            snapshot_chunks = chunks
             if entry is None:
+                chunks = authorized_rows(
+                    chunks, case_id, run.get("allowed_collection_ids", []), case["sha256"]
+                )
                 terms, pending_term_sources = self.library.prepared_terms_for_sources(
                     {chunk["source_id"] for chunk in chunks}
                 )
             else:
+                chunks = entry.compiled.rows
                 terms, pending_term_sources = entry.terms, entry.pending_term_sources
                 if pending_term_sources:
                     additions, pending_term_sources = self.library.prepared_terms_for_sources(
@@ -656,7 +690,6 @@ class SourceService:
                     )
                     if additions:
                         terms = terms | additions
-            lexical = RetrievalIndex(chunks, prepared_terms=terms)
             # No bloquear la primera consulta hasta indexar toda la biblioteca.
             # La recuperación léxica mantiene su alcance completo y el canal
             # semántico declara su cobertura real; el resto se prepara aparte.
@@ -684,15 +717,29 @@ class SourceService:
                     semantic.prepare(chunks, progress=index_progress)
                     if semantic.diagnostics.get("complete") and not semantic.warning:
                         vectors = semantic.prepared_document_vectors()
-            # Even with a partial/unavailable model the verified corpus and lexical
-            # terms can be reused. Each new search gets another chance to prepare E5.
+            requests = build_source_requests(
+                case,
+                allowed_collection_ids=run.get("allowed_collection_ids", []),
+                reference_date=(run["reference_date"] if "reference_date" in run
+                                else self._case_reference_date(case)),
+            )
+            with self.retrieval_lock, operation("library.ra_prepare"):
+                check_scope()
+                compiled = entry.compiled if entry and terms is entry.terms else None
+                search = SearchSession(
+                    chunks, requests, semantic, titles=titles, prepared_terms=terms,
+                    compiled=compiled,
+                )
+                check_scope()
+            # Los vectores incompletos se vuelven a preparar en la siguiente ejecución.
             with self.library.lock:
                 if (material_revision is not None
                         and run["index_generation"] == self._generation(case_id)
                         and material_revision == self.library.retrieval_cache_revision()):
                     self._index_entry = PreparedCorpus(
                         run["index_generation"], material_revision, run["source_snapshot"],
-                        chunks, terms, pending_term_sources, vectors,
+                        snapshot_chunks, terms, pending_term_sources, vectors,
+                        case["sha256"], search.compiled,
                     )
             run["retrieval_warning"] = semantic.warning
             run["retrieval_progress"] = {"phase": "searching", **semantic.diagnostics}
@@ -704,12 +751,6 @@ class SourceService:
                     # Una cola auxiliar no debe perder pasajes recuperables ni
                     # convertir una limitación de cobertura en un fallo del caso.
                     logger.warning("No se pudo encolar la preparación semántica pendiente.")
-            requests = build_source_requests(
-                case,
-                allowed_collection_ids=run.get("allowed_collection_ids", []),
-                reference_date=(run["reference_date"] if "reference_date" in run
-                                else self._case_reference_date(case)),
-            )
             order = {request["id"]: i for i, request in enumerate(requests)}
             concurrency = self.request_concurrency
             run["concurrency"] = concurrency
@@ -728,13 +769,15 @@ class SourceService:
                 with self.retrieval_lock:
                     check_scope()
                     with operation("library.retrieve", request_id=request["id"]):
-                        return retrieve(
+                        selected = retrieve(
                             request,
                             chunks,
-                            index=lexical,
+                            index=search,
                             semantic=semantic,
                             sector_labels=sector_labels,
                         )
+                        check_scope()
+                        return selected
 
             def evaluate(request):
                 with operation("sources.request", request_id=request["id"]):

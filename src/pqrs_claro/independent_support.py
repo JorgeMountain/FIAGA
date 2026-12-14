@@ -16,7 +16,7 @@ from .periods import (
 )
 from .request_intent import classify_request_intent
 from .source_documents import numbered_document_references
-from .source_retrieval import source_in_scope
+from .source_scope import source_in_scope
 
 
 def secondary_source_ids(finding):

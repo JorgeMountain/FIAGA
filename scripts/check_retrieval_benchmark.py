@@ -12,8 +12,9 @@ import time
 import unicodedata
 from pathlib import Path
 
+from pqrs_claro.ra_titles import search_titles
 from pqrs_claro.source_context import build_source_requests
-from pqrs_claro.source_retrieval import RetrievalIndex, retrieve
+from pqrs_claro.source_search import SearchSession, authorized_rows, retrieve
 from pqrs_claro.source_semantic import SemanticIndex
 
 
@@ -36,15 +37,20 @@ def main():
     case, chunks, scope, reference = [read(getattr(args, key))
                                       for key in ("case", "chunks", "scope", "reference")]
     requests = build_source_requests(case, allowed_collection_ids=scope)
-    lexical = RetrievalIndex(chunks)
+    chunks = authorized_rows(chunks, case["id"], scope, case.get("sha256"))
     semantic = SemanticIndex(args.semantic_cache) if args.semantic_cache else None
+    if semantic and chunks:
+        semantic.prepare(chunks)
+    index = SearchSession(
+        chunks, requests, semantic, titles=search_titles(case, case.get("_ra_titles", {})),
+    )
     results = {"case_id": case["id"], "llm_calls": 0, "rows": [], "checks": []}
     args.output.parent.mkdir(parents=True, exist_ok=True)
     for request in requests:
         if args.requests and request["id"] not in args.requests:
             continue
         started = time.monotonic()
-        found = retrieve(request, chunks, index=lexical, semantic=semantic)
+        found = retrieve(request, chunks, index=index, semantic=semantic)
         row = {"request": request, "candidates": found,
                "seconds": round(time.monotonic() - started, 3)}
         results["rows"].append(row)

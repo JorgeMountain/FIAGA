@@ -34,7 +34,7 @@ from .source_passages import (
     numbered_lines,
     resolve_passages,
 )
-from .source_retrieval import HISTORICAL_CATEGORIES, source_in_scope
+from .source_scope import HISTORICAL_CATEGORIES, source_in_scope
 from .source_sufficiency import (
     COVERAGE_USES_BY_ROLE,
     DOCUMENT_STATE_GUIDANCE,

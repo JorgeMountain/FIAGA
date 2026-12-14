@@ -39,7 +39,7 @@ from .office_word import convert_word, pdf_capabilities
 from .review_models import ReviewParagraph
 from .review_service import blocks_approval, input_hash
 from .source_library import digest
-from .source_retrieval import source_in_scope
+from .source_scope import source_in_scope
 
 OFFICE_VERSION = 5
 __all__ = [

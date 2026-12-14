@@ -15,7 +15,7 @@ from pydantic import Field, StrictBool, StrictInt, ValidationError
 from .models import DomainError, StrictModel
 from .request_requirements import build_requirements
 from .source_passages import PassageRange
-from .source_retrieval import source_in_scope
+from .source_scope import source_in_scope
 
 MAX_UNITS = 64
 MAX_UNIT_CITATIONS = 8
