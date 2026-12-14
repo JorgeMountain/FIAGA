@@ -146,12 +146,23 @@ class _Written:
 class RAIndex:
     """Filas canónicas autorizadas y agrupadas por fuente, con vectores completos o parciales."""
 
-    def __init__(self, rows, vectors=None, *, prepared_terms=None, positions=None):
+    def __init__(self, rows, vectors=None, *, prepared_terms=None, positions=None, previous=None):
         self.rows = rows
         self._identity = object()
-        self.lexical = BM25(rows, prepared_terms)
+        # Guardar referencias a las cadenas inmutables. Comparar con los diccionarios
+        # vivos no detectaría una corrección realizada en la propia fila original.
+        self._titles = tuple(row.get("title", "") for row in rows)
+        self._quotes = tuple(row["quote"] for row in rows)
         channels = [channel(row) for row in rows]
-        self.passages = PassageIndex(rows, channels)
+        reuse = self._reuse(previous) if previous is not None else None
+        if reuse is None or not np.any(reuse >= 0):
+            self.lexical = BM25(rows, prepared_terms)
+            self.passages = PassageIndex(rows, channels)
+        else:
+            self.lexical = BM25(
+                rows, prepared_terms, previous=previous.lexical, reuse=reuse
+            )
+            self.passages = PassageIndex(rows, channels, previous=previous.passages, reuse=reuse)
         labels = np.asarray(channels, dtype="U1")
         self.groups = {k: np.flatnonzero(labels == k) for k in "NEPDH"}
         self.dense = {}
@@ -159,6 +170,21 @@ class RAIndex:
         self.labels = labels
         if vectors is not None:
             self._add_vectors(positions, vectors)
+
+    def _reuse(self, previous):
+        # Correspondencia uno a uno. Las variantes de ámbito (canal, exclusión
+        # del original, permiso o versión) se obtienen siempre del nuevo conjunto.
+        old = {row.get("chunk_id", i): i for i, row in enumerate(previous.rows)}
+        reuse = np.full(len(self.rows), -1, dtype=np.int32)
+        for i, row in enumerate(self.rows):
+            j = old.pop(row.get("chunk_id", i), None)
+            if (
+                j is not None
+                and self._titles[i] == previous._titles[j]
+                and self._quotes[i] == previous._quotes[j]
+            ):
+                reuse[i] = j
+        return reuse
 
     def with_vectors(self, positions, vectors):
         """Compartir solo las estructuras de texto. FAISS siempre usa las filas de esta sesión."""

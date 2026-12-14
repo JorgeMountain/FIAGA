@@ -8,6 +8,8 @@ import numpy as np
 import Stemmer
 from bm25s.tokenization import STOPWORDS_SPANISH
 
+from .source_ra_incremental import Postings, merge_postings
+
 _SECTION = re.compile(r"(?im)(?=^[ \t]*(?:art[ií]culos?|art\.|par[aá]grafos?|cap[ií]tulos?)\s+)")
 _WORDS = re.compile(r"[a-záéíóúüñ]{2,}|\d+")
 _STOPWORDS = frozenset(STOPWORDS_SPANISH)
@@ -52,39 +54,87 @@ def _top(values, indices):
     return indices[np.argsort(-values[indices], kind="stable")[:_LIMIT]]
 
 
+def _build(rows, selected):
+    analyze = _analyzer()
+    vocab = {}
+    starts, lengths, terms, following = (array("i") for _ in range(4))
+    for pos in selected:
+        starts.append(len(lengths))
+        for section in _SECTION.split(rows[pos]["quote"]):
+            tokens = analyze(section)
+            for offset in range(0, len(tokens), _WINDOW):
+                unit = tokens[offset : offset + _WINDOW]
+                ids = [vocab.setdefault(t, len(vocab)) for t in unit]
+                lengths.append(len(ids))
+                terms.extend(ids)
+                following.extend(ids[1:])
+                following.append(-1)
+        if len(lengths) == starts[-1]:
+            lengths.append(0)
+
+    # Índice invertido estable. El sucesor -1 impide formar pares entre dos ventanas.
+    terms = np.asarray(terms)
+    lengths = np.asarray(lengths)
+    order = np.argsort(terms, kind="stable").astype(np.int32)
+    positions = np.repeat(np.arange(len(lengths), dtype=np.int32), lengths)[order]
+    ptr = np.cumsum(np.r_[0, np.bincount(terms)], dtype=np.int32)
+    scale = (1 / (0.82 + 0.18 * np.sqrt(lengths / _WINDOW))).astype(np.float32)
+    return np.asarray(starts), scale, Postings(vocab, ptr, positions, np.asarray(following)[order])
+
+
+def _unit_map(starts, lengths, target):
+    # La traslación de una ventana se aplica a todas las ventanas de su pasaje.
+    mapped = np.arange(lengths.sum(), dtype=np.int32)
+    mapped += np.repeat(target - starts, lengths)
+    mapped[np.repeat(target < 0, lengths)] = -1
+    return mapped
+
+
+def _increment(rows, selected, previous, reuse):
+    # Una fila que acaba de pasar a N o P no tenía ventanas en el índice anterior.
+    lookup = np.full(previous._size + 1, -1, dtype=np.int32)
+    lookup[previous._rows] = np.arange(len(previous._rows))
+    prior = lookup[reuse[selected]]
+    if np.array_equal(prior, np.arange(len(previous._rows))):
+        return previous._starts, previous._scale, previous._postings
+    keep = prior >= 0
+    new_starts, new_scale, added = _build(rows, selected[~keep])
+    new_lengths = np.diff(np.r_[new_starts, len(new_scale)])
+    old_lengths = np.diff(np.r_[previous._starts, len(previous._scale)])
+    lengths = np.empty(len(selected), dtype=np.int32)
+    lengths[keep] = old_lengths[prior[keep]]
+    lengths[~keep] = new_lengths
+    starts = np.cumsum(lengths, dtype=np.int32) - lengths
+
+    target = np.full(len(previous._starts), -1, dtype=np.int32)
+    target[prior[keep]] = starts[keep]
+    old_map = _unit_map(previous._starts, old_lengths, target)
+    added_map = _unit_map(new_starts, new_lengths, starts[~keep])
+    valid = old_map >= 0
+    scale = np.empty(lengths.sum(), dtype=np.float32)
+    scale[old_map[valid]] = previous._scale[valid]
+    scale[added_map] = new_scale
+    postings = merge_postings(previous._postings, added, old_map, added_map, successors=True)
+    return starts, scale, postings
+
+
 class PassageIndex:
     """Índice auxiliar en memoria sobre N y P, agrupado por fuente y sin texto original."""
 
-    def __init__(self, rows, channels):
-        analyze = _analyzer()
+    def __init__(self, rows, channels, *, previous=None, reuse=None):
         self._size = len(rows)
-        self._vocab = {}
         documents = {}
         row_ids, doc_ids, kinds = array("i"), array("i"), array("B")
-        starts, lengths, terms, following = (array("i") for _ in range(4))
         for i, (row, channel) in enumerate(zip(rows, channels, strict=True)):
             if channel not in ("N", "P"):
                 continue
             row_ids.append(i)
             doc_ids.append(documents.setdefault(row["source_id"], len(documents)))
             kinds.append(ord(channel))
-            starts.append(len(lengths))
-            for section in _SECTION.split(row["quote"]):
-                tokens = analyze(section)
-                for offset in range(0, len(tokens), _WINDOW):
-                    unit = tokens[offset : offset + _WINDOW]
-                    ids = [self._vocab.setdefault(t, len(self._vocab)) for t in unit]
-                    lengths.append(len(ids))
-                    terms.extend(ids)
-                    following.extend(ids[1:])
-                    following.append(-1)
-            if len(lengths) == starts[-1]:
-                lengths.append(0)
 
         self._rows = np.asarray(row_ids)
         self._docs = np.asarray(doc_ids)
         self._n_docs = len(documents)
-        self._starts = np.asarray(starts)
         self._first = np.flatnonzero(np.diff(self._docs, prepend=-1))
         if not np.array_equal(self._docs[self._first], np.arange(self._n_docs)):
             raise ValueError("Los pasajes deben estar agrupados por fuente.")
@@ -95,14 +145,13 @@ class PassageIndex:
         self._by_channel = {k: np.flatnonzero(kinds == ord(k)) for k in "NP"}
         self._doc_groups = tuple(np.flatnonzero(doc_kinds == ord(k)) for k in "NP")
 
-        # Índice invertido estable. El sucesor -1 impide formar pares entre dos ventanas.
-        terms = np.asarray(terms)
-        lengths = np.asarray(lengths)
-        order = np.argsort(terms, kind="stable").astype(np.int32)
-        self._positions = np.repeat(np.arange(len(lengths), dtype=np.int32), lengths)[order]
-        self._following = np.asarray(following)[order]
-        self._ptr = np.cumsum(np.r_[0, np.bincount(terms)], dtype=np.int32)
-        self._scale = (1 / (0.82 + 0.18 * np.sqrt(lengths / _WINDOW))).astype(np.float32)
+        if previous is None:
+            self._starts, self._scale, self._postings = _build(rows, self._rows)
+        else:
+            self._starts, self._scale, self._postings = _increment(
+                rows, self._rows, previous, reuse
+            )
+        self._vocab, self._ptr, self._positions, self._following = self._postings
 
     def _matches(self, term, following):
         i = self._vocab.get(term)
