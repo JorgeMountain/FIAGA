@@ -3,6 +3,7 @@
 import re
 from collections import defaultdict
 
+from .ra_replies import ReplyIndex
 from .source_documents import (
     _DOCUMENT_KIND_SET,
     _named_objects,
@@ -112,7 +113,10 @@ class ReferenceIndex:
     def __init__(self, rows):
         documents = {}
         self._lookup = defaultdict(list)
-        for row in rows:
+        self._replies = ReplyIndex()
+        for i, row in enumerate(rows):
+            if row["category"] == "historical_response":
+                self._replies.consider(rows, i)
             source = row["source_id"]
             if source not in documents:
                 name = _plain_lexical_text(f"{row.get('title', '')} {row.get('filename', '')}")
@@ -134,7 +138,8 @@ class ReferenceIndex:
         if not references:
             return result
         desired = {}
-        wants_mail = referenced_document(request) == "correo"
+        requested = referenced_document(request)
+        wants_mail = requested == "correo"
         for ref in references:
             key = ref["kind"], _key(ref["number"])
             mail = wants_mail and ref["kind"] == "oficio"
@@ -154,8 +159,12 @@ class ReferenceIndex:
             if len(result) + len(additions) <= 24:
                 break
             if (result[i]["chunk_id"] not in desired
-                    and not result[i].get("retrieval_channel", "").endswith("_requirement")):
+                    and not result[i].get("retrieval_channel", "").endswith(
+                        ("_requirement", "_reference", "_calendar", "_answer")
+                    )):
                 result.pop(i)
         for row in additions[:24 - len(result)]:
             result.append({**row, "retrieval_channel": f"ra_{channel(row)}_reference"})
+        if len(references) == 1 and requested == references[0]["kind"]:
+            self._replies.supplement(request, result, references[0])
         return result
