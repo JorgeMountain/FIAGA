@@ -86,6 +86,24 @@ def test_scope_before_bm25_dense_and_support():
         authorized_rows([rows[0], rows[0]], "case", ["shared"], "petition")
 
 
+def test_empty_subquestion_uses_only_its_explicit_parent_in_the_same_session():
+    rows = [row(1)]
+    parent = request()
+    child = request(
+        id="P2", title="Confirmación", description="Confirmar su nombre.", parent_id="P1"
+    )
+    sibling = {**child, "id": "P3", "parent_id": None}
+    independent = {**parent, "id": "P4", "parent_id": "P1"}
+    session = SearchSession(rows, [parent, child, sibling, independent], None)
+    assert session.find(child) == [{**rows[0], "retrieval_channel": "ra_N_parent"}]
+    assert session.find(sibling) == []
+    assert session.find(independent)[0]["retrieval_channel"] == "ra_N"
+    assert session.find(parent)[0]["retrieval_channel"] == "ra_N"
+    assert SearchSession(rows, [child], None).find(child) == []
+    with pytest.raises(ValueError):
+        session.find({**sibling, "parent_id": "P1"})
+
+
 def test_channels_preserve_status():
     p = row(1, "historical_attachment", title="Resolución de prueba")
     assert channel(p) == "P"

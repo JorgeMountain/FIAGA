@@ -12,7 +12,7 @@ Antes de indexar, el servicio restringe los documentos al expediente y a sus col
 
 1. BM25 con raíces en español busca en los textos autorizados. Si hay vectores locales válidos, E5 y FAISS aportan una segunda lista por grupo mediante producto interno exacto. La fusión combina las posiciones de hasta 48 candidatos de cada lista.
 2. RA distribuye hasta 24 pasajes entre normas (N), resoluciones y series históricas (P), soportes del expediente (E), actas (D) y resto del histórico (H). Redistribuye los turnos de los grupos vacíos.
-3. El reordenamiento conserva los primeros ocho puestos de la fusión. Para N y P considera además artículos, ventanas de texto y el respaldo documental del conjunto de solicitudes. Un período explícito permite desempatar copias con igual título, texto, categoría y canal.
+3. El reordenamiento conserva los primeros ocho puestos de la fusión. Para N y P considera además artículos, ventanas de texto y el respaldo documental del conjunto de solicitudes. Un período explícito permite desempatar copias con igual título, texto, categoría y canal. Si una subpregunta queda sin candidatos, RA busca por el texto de su padre explícito dentro de la misma sesión. El sufijo `_parent` identifica esos pasajes y el lector sigue evaluando la subpregunta.
 4. El lector recibe las citas originales, con su identidad y ubicación. Una resolución histórica sigue siendo un antecedente. El grupo de búsqueda y la coincidencia de período no otorgan vigencia ni autoridad normativa.
 
 La edición de una solicitud obliga a volver a localizar pasajes para el escrito. El grafo puede reutilizar la lectura de otra solicitud si las entradas del lector y la lista ordenada de candidatos siguen siendo idénticas y la política del lector lo permite.

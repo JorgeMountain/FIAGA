@@ -60,6 +60,7 @@ class SearchSession:
         if any(not source_in_scope(scope, row) for row in rows):
             raise ValueError("El índice contiene una fuente fuera del ámbito permitido.")
         self.texts = {q["id"]: query_text(q, self.titles.get(q["id"])) for q in requests}
+        self.parents = {q["id"]: q.get("parent_id") for q in requests}
         if len(self.texts) != len(requests) or any(_scope(q) != self.scope for q in requests):
             raise ValueError("Solicitudes repetidas o con permisos diferentes.")
         if compiled is not None and compiled.rows is not rows:
@@ -97,7 +98,12 @@ class SearchSession:
 
     def find(self, request):
         text = query_text(request, self.titles.get(request["id"]))
-        if _scope(request) != self.scope or self.texts.get(request["id"]) != text:
+        parent = self.parents.get(request["id"])
+        if (
+            _scope(request) != self.scope
+            or self.texts.get(request["id"]) != text
+            or request.get("parent_id") != parent
+        ):
             raise ValueError("La solicitud o el ámbito de búsqueda cambió durante el análisis.")
         try:
             engine = self._engine()
@@ -114,6 +120,13 @@ class SearchSession:
                 "Se mantiene la búsqueda léxica de RA."
             )
             selected = self.compiled.search(text, self.prepared)
+        # Sin candidatos propios (por ejemplo, sin E5 para «confirmar su nombre»),
+        # recuperar solo por el padre explícito de esta misma sesión. El lector
+        # conserva la pregunta hija y debe evaluar cada cita por separado.
+        if not selected and parent and parent in self.texts:
+            selected = self.compiled.search(self.texts[parent], self.prepared)
+            for row in selected:
+                row["retrieval_channel"] += "_parent"
         if any(not source_in_scope(request, row) for row in selected):
             raise ValueError("La búsqueda produjo una fuente fuera del ámbito permitido.")
         return selected
