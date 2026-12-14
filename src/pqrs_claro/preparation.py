@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from fastapi import APIRouter
 from pydantic import BaseModel, Field, StrictBool
 
+from .performance_metrics import operation, track_case
 from .redaction_notice import install_publication_notices
 from .service import user_error
 from .storage import Conflict, now
@@ -25,6 +26,7 @@ class PreparationService:
     def __init__(self, cases, identification, sources, drafts, reviews):
         self.cases, self.identification = cases, identification
         self.sources, self.drafts, self.reviews = sources, drafts, reviews
+        self.settings = sources.settings
         self.lock = threading.RLock()
         self.stop = threading.Event()
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="preparation")
@@ -174,6 +176,7 @@ class PreparationService:
                 return result
             self.stop.wait(0.3)
 
+    @track_case("preparation", "job")
     def run(self, job):
         case_id, version = job["case_id"], job["version"]
         # ThreadPoolExecutor can queue the callback before failing to start a thread.
@@ -187,12 +190,13 @@ class PreparationService:
             if running and job.get("retry_failed_only"):
                 raise Conflict("Ya hay otra búsqueda en curso. Espera a que termine.")
             if not running:
-                self.sources.start(
-                    case_id,
-                    version,
-                    retry_analysis=job.get("retry_analysis", False),
-                    retry_failed_only=job.get("retry_failed_only", False),
-                )
+                with operation("preparation.start_sources"):
+                    self.sources.start(
+                        case_id,
+                        version,
+                        retry_analysis=job.get("retry_analysis", False),
+                        retry_failed_only=job.get("retry_failed_only", False),
+                    )
             mapping = self.wait(self.sources, job)
             if mapping.get("stale") or mapping["status"] not in {"ready", "error"}:
                 raise ValueError(mapping.get("error") or "Actualiza la búsqueda de fuentes.")
@@ -200,7 +204,8 @@ class PreparationService:
             self.save(job, stage="points")
             # start ya proyecta la revisión con permisos y originales verificados.
             # drafts.start vuelve a validar las entradas antes de enviar nada.
-            rows = self.reviews.start(case_id, version, before_draft=True)["requests"]
+            with operation("preparation.points"):
+                rows = self.reviews.start(case_id, version, before_draft=True)["requests"]
             attempted = set()
             while True:
                 self.check(job)
@@ -220,14 +225,16 @@ class PreparationService:
                     break
                 attempted.update((r["request_id"], self.drafts._review_input(r)) for r in eligible)
                 self.save(job, stage="drafts")
-                self.drafts.start(case_id, version, ready_only=True)
+                with operation("preparation.start_drafts"):
+                    self.drafts.start(case_id, version, ready_only=True)
                 draft = self.wait(self.drafts, job)
                 if draft.get("stale"):
                     raise ValueError(
                         draft.get("error") or "La preparación cambió durante la redacción."
                     )
                 self.save(job, stage="review")
-                rows = self.reviews.start(case_id, version, before_draft=True)["requests"]
+                with operation("preparation.review"):
+                    rows = self.reviews.start(case_id, version, before_draft=True)["requests"]
             waiting = [r["request_id"] for r in rows if not r["paragraphs"]]
             errors = [
                 r["request_id"] for r in mapping.get("results", []) if r.get("status") == "error"

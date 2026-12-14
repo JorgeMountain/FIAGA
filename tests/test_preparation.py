@@ -6,6 +6,8 @@ import time
 from test_draft_service_api import FakeDraftEngine
 from test_source_service_api import make_case, pdf_bytes, source_app, upload_source  # noqa: F401
 
+from pqrs_claro.performance_metrics import read_metrics
+
 
 def wait(app, client, case_id):
     deadline = time.monotonic() + 20
@@ -19,7 +21,7 @@ def wait(app, client, case_id):
 
 
 def test_confirm_automatically_prepares_once_without_approval(source_app, pdf_bytes):
-    app, client, assessor, _ = source_app
+    app, client, assessor, settings = source_app
     engine = FakeDraftEngine()
     app.state.drafts.engine = engine
     case = make_case(client, pdf_bytes, confirm=False)
@@ -31,6 +33,14 @@ def test_confirm_automatically_prepares_once_without_approval(source_app, pdf_by
     assert repeated.status_code == 202
     assert repeated.json()["case"]["version"] == first.json()["case"]["version"]
     assert wait(app, client, case["id"])["status"] == "ready"
+    events = read_metrics(settings.data_dir, case["id"])["events"]
+    steps = [e for e in events if e["stage"] == "preparation"]
+    assert [e["operation"] for e in steps if e["operation"].startswith("preparation.")] == [
+        "preparation.start_sources", "preparation.points",
+        "preparation.start_drafts", "preparation.review",
+    ]
+    assert any(e["operation"] == "sources.validate_progress" for e in steps)
+    assert all(e["kind"] == "local" and e["seconds"] >= 0 for e in steps)
     rows = client.get(prefix + "/review").json()["requests"]
     assert len(rows) == 2 and all(r["paragraphs"] and r["approval"] is None for r in rows)
     calls = dict(engine.calls), dict(assessor.calls)

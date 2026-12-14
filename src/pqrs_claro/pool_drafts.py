@@ -231,7 +231,9 @@ class PoolDrafts:
                     case, requests, titles, state, sources, chunks, entry, check_scope,
                 )
                 chunks, semantic = search.rows, search.semantic
-                audit_view = CatalogInventory(requests[0], audit_catalog, chunks)
+                audit_view = (
+                    CatalogInventory(requests[0], audit_catalog, chunks) if requests else None
+                )
                 library_output["allowed_collection_ids"] = collections
 
             def locate(request):

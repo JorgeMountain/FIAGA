@@ -250,7 +250,8 @@ class SourceService:
             sources, chunks = self.library.snapshot(case_id, for_search=True, previous=previous)
         else:
             try:
-                self.library.verify_originals(entry.sources)
+                with operation("library.verify_originals"):
+                    self.library.verify_originals(entry.sources)
             except Exception:
                 with self.library.lock:
                     if self._index_entry is entry:
@@ -564,7 +565,8 @@ class SourceService:
                 # Partial findings have the same permission boundary as final citations.
                 # Polling a modern run only checks its collection links.
                 return {**run, "stale": None, "freshness_checked": False}
-            return self._checked_map(case, run)
+            with operation("sources.validate_progress"):
+                return self._checked_map(case, run)
 
     def _scope_revoked(self, case_id, run, *, current=None):
         if "allowed_collection_ids" in run:
@@ -925,13 +927,14 @@ class SourceService:
             )
             chunks, semantic = search.rows, search.semantic
             with operation("library.audit_inventory"):
-                audit_view = CatalogInventory(requests[0], catalog, chunks)
+                audit_view = CatalogInventory(requests[0], catalog, chunks) if requests else None
             run["retrieval_warning"] = semantic.warning
             run["retrieval_progress"] = {"phase": "searching", **semantic.diagnostics}
             if (semantic.diagnostics.get("budget_exhausted") and self.semantic_preparation
                     and retrieval_signature(self.settings.data_dir)["semantic_installed"]):
                 try:
-                    self.semantic_preparation.enqueue(run["source_snapshot"])
+                    with operation("library.queue_vectors"):
+                        self.semantic_preparation.enqueue(run["source_snapshot"])
                 except Exception:
                     # Una cola auxiliar no debe perder pasajes recuperables ni
                     # convertir una limitación de cobertura en un fallo del caso.
