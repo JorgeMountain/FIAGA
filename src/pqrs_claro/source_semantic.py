@@ -270,6 +270,7 @@ class SemanticIndex:
         self._factory = model_factory or (lambda path: _load_model(path, threads=threads))
         self._model: Any = None
         self._vectors: dict[str, Any] = {}
+        self._passage_dimension: int | None = None
         self._queries: OrderedDict[str, Any] = OrderedDict()
         self._matrices: OrderedDict[tuple[str, ...], Any] = OrderedDict()
         self._scope_keys: tuple[tuple[Any, ...], tuple[Any, ...], tuple[str, ...]] | None = None
@@ -351,7 +352,7 @@ class SemanticIndex:
         if result.ndim != 1 or not result.size or not np.isfinite(result).all():
             raise ValueError("El modelo produjo un vector inválido")
         norm = np.linalg.norm(result)
-        if norm <= 0:
+        if not math.isfinite(norm) or norm <= 0:
             raise ValueError("El modelo produjo un vector vacío")
         return result / norm
 
@@ -464,6 +465,65 @@ class SemanticIndex:
             except Exception as error:
                 self._fail(error)
                 return False
+
+    def passage_vectors(self, eligible: list[dict[str, Any]]) -> tuple[Any, Any] | None:
+        """Exporta a FAISS solo las filas ya preparadas del ámbito autorizado.
+
+        Los índices son relativos a eligible. Dos citas con el mismo texto
+        conservan sus dos posiciones aunque compartan un único vector en caché.
+        No inicia preparación ni conserva otra matriz después de la entrega.
+        """
+        with self._lock:
+            if self._failed or self._cancelled() or not eligible or not self._vectors:
+                return None
+            try:
+                import numpy as np
+
+                positions = np.empty(len(eligible), dtype=np.int64)
+                vectors = []
+                for position, chunk in enumerate(eligible):
+                    vector = self._vectors.get(_text_key(_document_text(chunk)))
+                    if vector is not None:
+                        positions[len(vectors)] = position
+                        vectors.append(vector)
+                if not vectors or self._cancelled():
+                    return None
+                # prepare ya normalizó cada vector bajo la clave de artefactos.
+                # Una sola asignación contigua, sin normalizar de nuevo los empates.
+                matrix = np.asarray(vectors, dtype=np.float32, order="C")
+                self._passage_dimension = matrix.shape[1]
+                self.diagnostics["matrix_builds"] += 1
+                return positions[:len(vectors)], matrix
+            except Exception as error:
+                self._fail(error)
+                return None
+
+    def _query_vector(self, query: str) -> Any:
+        """Consulta la caché común con el bloqueo adquirido por el llamador."""
+        if query not in self._queries:
+            vectors = list(self._embedding_model().embed([f"query: {query}"], batch_size=1))
+            if len(vectors) != 1:
+                raise ValueError("El modelo no devolvió el vector de la consulta")
+            self._queries[query] = self._normalize(vectors[0])
+            self.diagnostics["queries"] += 1
+            if len(self._queries) > 128:
+                self._queries.popitem(last=False)
+        self._queries.move_to_end(query)
+        return self._queries[query]
+
+    def query_vector(self, query: str) -> Any | None:
+        """Devuelve una copia normalizada para buscar en el índice de pasajes."""
+        with self._lock:
+            if self._failed or self._cancelled() or not isinstance(query, str) or not query.strip():
+                return None
+            try:
+                vector = self._query_vector(query)
+                if self._passage_dimension is not None and len(vector) != self._passage_dimension:
+                    raise ValueError("Las dimensiones de consulta y pasaje no coinciden")
+                return vector.copy()
+            except Exception as error:
+                self._fail(error)
+                return None
 
     def rank(
         self, query: str, eligible: list[dict[str, Any]], limit: int = 60
@@ -623,18 +683,9 @@ class SemanticIndex:
                 if resolved is None:
                     return []
                 eligible, matrix = resolved
-                if query not in self._queries:
-                    vectors = list(self._embedding_model().embed([f"query: {query}"], batch_size=1))
-                    if len(vectors) != 1:
-                        raise ValueError("El modelo no devolvió el vector de la consulta")
-                    self._queries[query] = self._normalize(vectors[0])
-                    self.diagnostics["queries"] += 1
-                    if len(self._queries) > 128:
-                        self._queries.popitem(last=False)
-                self._queries.move_to_end(query)
                 # Matrices cache only vectors in eligible order, never metadata.
                 # Current identifiers, permissions and citations come from eligible.
-                scores = matrix @ self._queries[query]
+                scores = matrix @ self._query_vector(query)
                 positions = _top_positions(scores, eligible, limit)
                 return [
                     {**eligible[index], "semantic_score": round(float(scores[index]), 8)}
