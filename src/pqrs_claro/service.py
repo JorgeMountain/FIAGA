@@ -143,6 +143,7 @@ class CaseService:
                         self.store.update(
                             case_id,
                             identification=update["identify_requests"]["identification"],
+                            _ra_titles=update["identify_requests"].get("ra_titles", {}),
                             event="Solicitudes identificadas con referencias al original.",
                         )
                 snapshot = graph.get_state(config)
@@ -172,6 +173,7 @@ class CaseService:
                 case_id,
                 pages=values.get("pages", []),
                 identification=values.get("identification"),
+                _ra_titles=values.get("ra_titles", {}),
                 status="confirmed" if confirmed else "needs_review",
                 error=None,
                 confirmed_at=now() if confirmed else None,

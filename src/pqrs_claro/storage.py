@@ -9,6 +9,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
+from .ra_titles import search_titles
+
 
 def now():
     return datetime.now(timezone.utc).isoformat()
@@ -141,7 +143,13 @@ class CaseStore:
 
     def get(self, case_id, *, include_deleted=False):
         body = self._case_record(case_id, include_deleted=include_deleted, with_body=True)
-        return json.loads(body)
+        case = json.loads(body)
+        case.pop("_ra_titles", None)
+        return case
+
+    def ra_titles(self, case_id):
+        """Solo para el buscador. El expediente público y las revisiones no llevan términos."""
+        return json.loads(self._case_record(case_id, with_body=True)).get("_ra_titles", {})
 
     def list(self, *, deleted=False):
         with self.connect() as conn:
@@ -309,6 +317,11 @@ class CaseStore:
                     (case_id, version, json.dumps(case["identification"])),
                 )
             case.update(changes)
+            if "_ra_titles" in case and "identification" in changes:
+                records = case.pop("_ra_titles")
+                valid = search_titles(case, records)
+                if valid:
+                    case["_ra_titles"] = {key: records[key] for key in valid}
             case["version"] = version + 1
             case["request_count"] = len((case.get("identification") or {}).get("requests", []))
             if event:
@@ -317,6 +330,7 @@ class CaseStore:
                 "UPDATE cases SET version=?,body=? WHERE id=?",
                 (case["version"], json.dumps(case), case_id),
             )
+        case.pop("_ra_titles", None)
         return case
 
     def original(self, case_id):

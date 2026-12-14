@@ -7,7 +7,7 @@ import re
 import unicodedata
 
 from openai import OpenAI, OpenAIError
-from pydantic import Field, ValidationError
+from pydantic import Field, PrivateAttr, ValidationError
 
 from .models import (
     DomainError,
@@ -22,6 +22,7 @@ from .models import (
 )
 from .performance_metrics import metrics_http_client, provider_call
 from .provider_errors import IdentificationProviderError
+from .ra_titles import _expanded_title
 
 
 class _LineSelection(StrictModel):
@@ -36,6 +37,14 @@ class _RequestSelection(StrictModel):
     description: str
     parent_index: int | None
     source_refs: list[_LineSelection]
+    concepto: str = Field(default_factory=str)
+    equivalentes: list[str] = Field(default_factory=list)
+
+
+class _SelectedRequest(Request):
+    # Viaja con la solicitud al suprimir incisos redundantes y renumerar sus hijos.
+    # Nunca forma parte del esquema público ni de la serialización del expediente.
+    _ra_title: str = PrivateAttr(default="")
 
 
 class _IdentificationSelection(StrictModel):
@@ -52,6 +61,12 @@ Lee TODAS las páginas. Conserva todas las solicitudes y subapartados, incluidos
 piden documentos. Distingue hechos y antecedentes de solicitudes reales. No inventes
 solicitudes ni metas de respuesta. No conviertas una firma, saludo o lista de anexos en solicitud.
 Para cada solicitud escribe un título breve y una descripción fiel, incluyendo condiciones.
+Prepara por separado términos de búsqueda documental sin alterar el título, la descripción
+ni las referencias. En concepto indica el tema en lenguaje institucional en hasta ocho palabras.
+En equivalentes incluye de cero a tres expresiones equivalentes habituales en normativa
+universitaria colombiana. Respeta sujeto, ámbito, tipo de vinculación, nivel, modalidad,
+negaciones, cifras y períodos. No agregues nombres, contactos, archivos, normas ni respuestas.
+No mezcles solicitudes distintas. Si no hay un concepto claro, deja ese campo vacío.
 label conserva la numeración original (p. ej. '2.b'); si no existe usa 'Solicitud 1', etc.
 Las solicitudes aparecen en orden documental; una solicitud padre debe preceder a sus hijos.
 parent_index es la posición 1-based del padre en requests, o null si es independiente.
@@ -217,18 +232,20 @@ class OpenAIIdentifier:
                 )
                 for ref in selected.source_refs
             ]
-            requests.append(
-                Request(
-                    id=f"P{index}",
-                    label=selected.label,
-                    title=selected.title,
-                    description=selected.description,
-                    parent_id=f"P{selected.parent_index}"
-                    if selected.parent_index is not None
-                    else None,
-                    source_refs=refs,
-                )
+            request = _SelectedRequest(
+                id=f"P{index}",
+                label=selected.label,
+                title=selected.title,
+                description=selected.description,
+                parent_id=(
+                    f"P{selected.parent_index}" if selected.parent_index is not None else None
+                ),
+                source_refs=refs,
             )
+            request._ra_title = _expanded_title(
+                request.model_dump(), selected.model_dump(include={"concepto", "equivalentes"})
+            )
+            requests.append(request)
         warnings = list(selection.warnings)
         for page in pages:
             if page.needs_review:
