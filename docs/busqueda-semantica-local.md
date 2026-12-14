@@ -1,10 +1,9 @@
 # Búsqueda por significado en el equipo local
 
-El canal semántico de `source_semantic.py` compara el significado de una pregunta
-con fragmentos originales de fuentes ya autorizadas para ese expediente. Lo
-complementan los canales de texto, identificadores y entidades del recuperador.
-Una puntuación semántica sirve para ordenar candidatos; no certifica que un hecho
-sea verdadero, que un documento sea auténtico ni que aplique al nuevo caso.
+El [buscador RA de FIAGA V2](busqueda-ra.md) combina BM25 y la localización de
+artículos y ventanas de texto con búsqueda semántica en las fuentes autorizadas.
+El canal de significado ayuda a localizar candidatos. El lector y el equipo deben
+comprobar la autenticidad de la fuente y su aplicabilidad al caso.
 
 Se utiliza `intfloat/multilingual-e5-small`, con 384 dimensiones, prefijos
 `query:` / `passage:`, media de tokens y normalización. La inferencia ONNX se hace
@@ -34,8 +33,8 @@ un corpus congelado sin alterar expedientes:
 ```
 
 `SemanticIndex.prepare(chunks)` completa la caché antes de recorrer los numerales.
-`rank(query, eligible, limit=60)` devuelve copias de los fragmentos elegibles con
-su puntuación. Una instancia reutiliza el modelo y los vectores entre consultas.
+RA solicita a `passage_vectors` las posiciones y los vectores de pasajes preparados.
+Obtiene cada consulta de `query_vector` y calcula las coincidencias con FAISS.
 La aplicación limita normalmente la inferencia a cuatro hilos de CPU y lotes de
 ocho textos. La preparación explícita permite ajustar `--threads 8` en equipos
 que dispongan de suficientes núcleos. Preparar decenas de miles de fragmentos por
@@ -90,33 +89,27 @@ semántica pendiente. El avance del trabajador se consulta en
 
 ## Reutilización de matrices y selección exacta
 
-Las matrices de puntuación se reutilizan entre preguntas de una misma ejecución.
-La clave conserva el orden de las huellas del título y texto de los fragmentos
-elegibles. Los identificadores, versiones, citas y metadatos se toman siempre de
-la consulta actual: compartir un vector no incorpora un documento fuera de ámbito.
+Dentro de una sesión, RA agrupa los vectores por canal y construye índices
+`IndexFlatIP` de FAISS. Busca por producto interno exacto con vectores normalizados.
+Amplía el corte si hay empates y aplica el orden físico de los pasajes autorizados.
+La fusión combina hasta 48 posiciones semánticas y 48 léxicas por canal. Las citas
+siempre proceden de las filas vigentes de la sesión.
 
-`PQRS_CLARO_SEMANTIC_MATRIX_CACHE_MB` configura el presupuesto estimado de esta
-caché en MiB. Acepta enteros de 0 a 1024, con 512 como valor predeterminado. Se puede
-definir en `.env.local` o en el entorno del proceso; el entorno tiene prioridad.
-La aplicación lee la opción al arrancar. En código, `SemanticIndex` admite el
-equivalente en bytes mediante `matrix_cache_bytes`.
+`PQRS_CLARO_SEMANTIC_MATRIX_CACHE_MB` permite retener los índices de FAISS para
+las demás consultas del mismo escrito. Acepta valores enteros de 0 a 1024 MiB y
+por defecto usa 512 MiB. Se configura al arrancar en `.env.local` o en el entorno
+del proceso, que tiene prioridad. El presupuesto cuenta los vectores y sus
+posiciones. Con cero o si se supera el presupuesto se reconstruyen en cada consulta.
+El modelo, los textos, las estructuras léxicas y los cálculos temporales necesitan
+memoria adicional.
 
-Se conservan como máximo cuatro matrices dentro del presupuesto, contando sus
-valores numéricos y una estimación del costo de sus claves. Se expulsan matrices
-antes de reservar su reemplazo. El valor 0 desactiva la reutilización; una matriz
-que excede el presupuesto se calcula temporalmente sin conservarse. Este límite
-no cubre toda la RAM: el modelo, vectores, textos, matrices temporales y demás
-componentes necesitan memoria adicional. El servicio procesa un expediente a la
-vez y comparte la instancia semántica entre sus solicitudes.
+Los índices vectoriales del escrito se liberan al terminar la ejecución. El servicio
+puede reutilizar los términos, el índice de texto y los vectores completos para un
+reintento tras verificar las fuentes originales, el ámbito, la huella de la entrada
+y las revisiones de los datos y del modelo. Una edición de otra solicitud también
+obliga a recalcular el apoyo documental del escrito.
 
-La selección obtiene el umbral de los mejores candidatos sin ordenar todo el
-corpus. Los empates en ese umbral se resuelven por `chunk_id`, conservando el orden
-de entrada si también coincide el identificador. Se usan las puntuaciones sin
-redondear y el mismo producto matricial; no es una búsqueda aproximada. El cambio
-no modifica el modelo, los embeddings ni la política de evidencia, ni fuerza a
-reprocesar los resultados guardados.
-
-El avance de implementación y sus mediciones se registran en
+Las mediciones anteriores a RA se conservan en
 [OPTIMIZACION_RAG.md](OPTIMIZACION_RAG.md).
 
 ## Comprobaciones

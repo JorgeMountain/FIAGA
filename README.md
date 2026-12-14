@@ -45,7 +45,7 @@ El escrito ficticio de **Aula Abierta** pide tres cosas sobre una inscripción. 
 
 ### Cómo se respalda una respuesta
 
-La búsqueda documental se ejecuta por petición y se limita a las fuentes habilitadas para ese expediente. Combina coincidencias de texto, identificadores y contexto. Si se instaló el modelo semántico, también puede recuperar pasajes que expresan una idea con palabras distintas.
+El [buscador RA de FIAGA V2](docs/busqueda-ra.md) localiza hasta 24 pasajes por petición entre las fuentes habilitadas para el expediente. Combina BM25, el contexto de las demás solicitudes y, cuando está disponible, búsqueda semántica local con E5 y FAISS. Las citas conservan el documento, la página y las líneas originales.
 
 ```mermaid
 sequenceDiagram
@@ -151,7 +151,8 @@ La interfaz usa HTML, CSS y JavaScript modular. Para seguir una operación desde
 | --- | --- |
 | [Interfaz de FIAGA](src/pqrs_claro/static/recorrido/) | Recepción, visor del original, editor de respuestas y turnos. |
 | [Aplicación unificada](src/pqrs_claro/unified_app.py) | Arranque del servidor y conexión entre las vistas y la API. |
-| [Grafo de fuentes](src/pqrs_claro/source_graph.py) | Pasos de recuperación de pasajes y evaluación de su respaldo. |
+| [Buscador RA](src/pqrs_claro/source_search.py) | Delimita las fuentes autorizadas y selecciona los pasajes de cada solicitud. |
+| [Grafo de fuentes](src/pqrs_claro/source_graph.py) | Coordina la búsqueda y la evaluación del respaldo de cada pasaje. |
 | [Grafo de revisión](src/pqrs_claro/review_graph.py) | Comprobación de la respuesta, pausa para la decisión humana y registro de la aprobación. |
 | [Pruebas](tests/) | Casos de Python y JavaScript, comprobaciones de integración y recorridos de navegador. |
 

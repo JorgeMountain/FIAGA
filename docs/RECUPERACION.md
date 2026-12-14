@@ -1,5 +1,7 @@
 # Recuperar contexto y contenido
 
+> Referencia histórica de la búsqueda anterior. El motor activo de expedientes y borradores se describe en [RA de FIAGA V2](busqueda-ra.md).
+
 Esta mejora conecta cada pregunta con su contexto y recupera contenido que antes
 quedaba fuera de la búsqueda. Mantiene LangGraph, los originales y la revisión humana.
 
