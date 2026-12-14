@@ -861,14 +861,19 @@ class SourceService:
         index_state = index_state or self.library.retrieval_generation(case_id, verify_model=True)
         check_catalog = self.watch_catalog(case_id, index_state)
 
-        def check_scope():
+        def check_access():
             if self._scope_revoked(case_id, run):
                 raise Conflict("Cambió el permiso de las fuentes. Actualiza la búsqueda.")
+
+        def check_scope():
+            check_access()
             check_catalog()
 
         def save_progress():
             with self.library.lock:
-                check_scope()
+                # Una edición marca el análisis como desactualizado. Conservar el
+                # estado de cada solicitud, sin entregar más pasajes al lector.
+                check_access()
                 self.library.save_run_progress(run)
 
         try:
