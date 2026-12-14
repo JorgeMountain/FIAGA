@@ -3,6 +3,7 @@
 from threading import RLock
 
 from .periods import extract_periods
+from .ra_completion import complete_requirements
 from .source_ra import RAIndex, query_text
 from .source_scope import _EVIDENCE_CATEGORIES, source_in_scope
 
@@ -206,5 +207,12 @@ def retrieve(request, chunks, limit=24, *, index, semantic=None, sector_labels=N
     if limit <= 0:
         return []
     selected = index.find(request)
+    selected = complete_requirements(
+        request, selected, index.compiled, expanded=bool(index.titles.get(request["id"])),
+    )
+    selected = index.compiled.references.supplement(request, selected)
+    selected = index.compiled.editions.supplement(request, selected, sector_labels)
+    if any(not source_in_scope(request, row) for row in selected):
+        raise ValueError("La búsqueda produjo una fuente fuera del ámbito permitido.")
     _period_ties(request, selected, sector_labels)
     return selected[:limit]

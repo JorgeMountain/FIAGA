@@ -169,6 +169,14 @@ class PassageIndex:
         # La frecuencia de documento inversa se calcula sobre unidades distintas.
         return positions[np.r_[True, positions[1:] != positions[:-1]]]
 
+    def phrase_rows(self, pair, *, limit=256):
+        """Posiciones físicas de una frase breve, sin recorrer las fuentes por consulta."""
+        units = self._matches(*pair)
+        if units is None or len(units) > limit:
+            return ()
+        indexes = np.searchsorted(self._starts, units, side="right") - 1
+        return self._rows[indexes[np.r_[True, indexes[1:] != indexes[:-1]]]].tolist()
+
     def _score(self, title, description):
         analyze = _analyzer()
         weights = {}

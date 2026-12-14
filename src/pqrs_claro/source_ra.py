@@ -10,6 +10,8 @@ from math import lcm
 import faiss
 import numpy as np
 
+from .ra_editions import EditionIndex
+from .ra_references import ReferenceIndex
 from .ra_titles import query_text as query_text
 from .source_ra_lexical import BM25, tokenize
 from .source_ra_passages import PassageIndex
@@ -149,6 +151,7 @@ class RAIndex:
     def __init__(self, rows, vectors=None, *, prepared_terms=None, positions=None, previous=None):
         self.rows = rows
         self._identity = object()
+        self.references = ReferenceIndex(rows)
         # Guardar referencias a las cadenas inmutables. Comparar con los diccionarios
         # vivos no detectaría una corrección realizada en la propia fila original.
         self._titles = tuple(row.get("title", "") for row in rows)
@@ -163,6 +166,7 @@ class RAIndex:
                 rows, prepared_terms, previous=previous.lexical, reuse=reuse
             )
             self.passages = PassageIndex(rows, channels, previous=previous.passages, reuse=reuse)
+        self.editions = EditionIndex(rows, lexical=self.lexical)
         labels = np.asarray(channels, dtype="U1")
         self.groups = {k: np.flatnonzero(labels == k) for k in "NEPDH"}
         self.dense = {}
