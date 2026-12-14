@@ -19,6 +19,7 @@ from .source_ra_passages import PassageIndex
 _TURNS = "NPENPNDHNPENPNDNNPENPNHP"
 _REFILL = "NPNEDH"
 _DEPTH = 48
+_WRITTEN_SCORE_BYTES = 24 * 1024**2
 _RRF_BASE = lcm(*range(61, 61 + _DEPTH))
 
 
@@ -143,6 +144,7 @@ class _Written:
     owner: object
     queries: dict
     support: np.ndarray
+    scores: dict[str, np.ndarray]
 
 
 class RAIndex:
@@ -232,9 +234,25 @@ class RAIndex:
                 raise ValueError("La consulta no conserva la descripción de la solicitud.")
             title = text[: -len(description)].strip()
             queries[text] = (Counter(tokenize(text)), title, description)
-        # No se almacena contexto de un escrito en el índice reutilizable.
-        support = self.passages.written_support(self.lexical.score(queries[t][0]) for t in texts)
-        return _Written(self._identity, queries, support)
+        # La selección necesita el mismo BM25 que el apoyo del escrito. Guardar
+        # solo en esta sesión, antes de repartir el trabajo entre los lectores.
+        scores = {}
+
+        def values():
+            remaining = _WRITTEN_SCORE_BYTES
+            for text in texts:
+                if text in scores:
+                    yield scores[text]
+                    continue
+                value = self.lexical.score(queries[text][0])
+                if value.nbytes <= remaining:
+                    value.flags.writeable = False
+                    scores[text] = value
+                    remaining -= value.nbytes
+                yield value
+
+        support = self.passages.written_support(values())
+        return _Written(self._identity, queries, support, scores)
 
     def search(self, text, prepared, vector=None):
         if prepared.owner is not self._identity or text not in prepared.queries:
@@ -249,12 +267,14 @@ class RAIndex:
         try:
             # FAISS usa OpenMP por hilo. Evitar multiplicar los trabajadores del servicio.
             faiss.omp_set_num_threads(1)
-            return self._select(words, title, description, prepared.support, query)
+            lexical = prepared.scores.get(text)
+            if lexical is None:
+                lexical = self.lexical.score(words)
+            return self._select(lexical, title, description, prepared.support, query)
         finally:
             faiss.omp_set_num_threads(previous_threads)
 
-    def _select(self, words, title, description, support, query):
-        lexical = self.lexical.score(words)
+    def _select(self, lexical, title, description, support, query):
         groups = {}
         for k, rows in self.groups.items():
             dense = self.dense[k].nearest(query) if k in self.dense and query is not None else []

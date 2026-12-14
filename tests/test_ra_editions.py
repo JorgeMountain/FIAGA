@@ -80,13 +80,14 @@ def test_date_near_the_event_is_reserved_without_displacing_requirements_or_refe
     index = session.compiled.editions
     assert all(row["source_id"] != "guia" for row in ranked)
     assert retrieve(q, session.rows, index=session)[-1]["chunk_id"] == expected["chunk_id"]
+    ranked[-3]["retrieval_channel"] += "_answer"
     ranked[-2]["retrieval_channel"] += "_requirement"
     ranked[-1]["retrieval_channel"] += "_reference"
     before = deepcopy(ranked)
     result = index.supplement(q, ranked, {})
     assert ranked == before
-    assert result == [*before[:21], {**expected, "retrieval_channel": "ra_N_calendar"},
-                      *before[22:]]
+    assert result == [*before[:20], {**expected, "retrieval_channel": "ra_N_calendar"},
+                      *before[21:]]
     assert index.supplement(q, result, {}) == result
 
 
@@ -132,3 +133,16 @@ def test_dense_calendar_limits_tokenized_windows_per_passage(monkeypatch):
     monkeypatch.setattr(ra_editions, "_tokenize", observe)
     assert index.supplement(q, [])[0]["source_id"] == "tabla"
     assert batches == [8]
+
+
+def test_calendar_keeps_the_first_rows_at_a_tied_cutoff(monkeypatch):
+    q = query("Fecha del taller de diseño")
+    text = "El taller de diseño será el 10 de junio de 2027."
+    rows = [piece(str(i), text) for i in range(260)]
+    index = EditionIndex(rows)
+    monkeypatch.setattr(ra_editions, "_BUDGET", 2)
+    assert index.supplement(q, [])[0]["source_id"] == "0"
+    # La etiqueta no puede introducir una fila del otro lado del corte.
+    query_period = query("Fecha del taller de diseño 2027-1")
+    labels = {"2": {"period": "2027-1"}, "0": {"period": "2026-1"}}
+    assert index.supplement(query_period, [], labels)[0]["source_id"] == "1"

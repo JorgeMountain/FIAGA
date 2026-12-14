@@ -107,14 +107,20 @@ class EditionIndex:
         event = {w for w in tokenize(text) if len(w) > 2 and w.isalpha()} - _generic()
         if not event:
             return None
-        terms = sorted(event)
-        ids = np.unique(np.concatenate([self._positions(t) for t in terms]))
-        ids = ids[self._dated[ids]]
+        # BM25 es positivo precisamente en las filas que contienen un término.
+        # Reutilizar esa máscara evita reunir y ordenar de nuevo los postings.
+        score = self.lexical.score(Counter(sorted(event)))
+        ids = np.flatnonzero(self._dated & (score > 0))
         if not len(ids):
             return None
-        score = self.lexical.score(Counter(terms))
         # Solo se inspeccionan citas con términos del evento y algún indicio de fecha.
-        ranked = ids[np.argsort(-score[ids], kind="stable")[:_BUDGET]]
+        if len(ids) > _BUDGET:
+            values = score[ids]
+            threshold = np.partition(values, -_BUDGET)[-_BUDGET]
+            better = ids[values > threshold]
+            tied = ids[values == threshold][:_BUDGET - len(better)]
+            ids = np.concatenate((better, tied))
+        ranked = ids[np.argsort(-score[ids], kind="stable")]
         windows, candidates = [], []
         for i in ranked:
             row = self.rows[i]
@@ -156,7 +162,8 @@ class EditionIndex:
             result.append(fresh)
         else:
             for i in range(23, 11, -1):
-                if not result[i]["retrieval_channel"].endswith(("_reference", "_requirement")):
+                route = result[i]["retrieval_channel"]
+                if not route.endswith(("_reference", "_requirement", "_answer")):
                     result[i] = fresh
                     break
         return result

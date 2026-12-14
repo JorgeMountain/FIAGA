@@ -51,6 +51,40 @@ def test_case_and_pool_use_the_same_ra_retriever():
     assert pool_drafts.ParallelSearch is source_service.ParallelSearch
 
 
+@pytest.mark.parametrize("capacity", [0, 1, 2])
+def test_reuse_scores_within_one_written_only_preserves_ranking(monkeypatch, capacity):
+    from pqrs_claro import source_ra
+
+    rows = [row(1), row(2, quote="Procedimiento de devolución.")]
+    index = RAIndex(rows)
+    queries = ["Matrícula", "Devolución", "Matrícula"]
+    initial = index.prepare(queries)
+    expected = [index.search(q, initial) for q in queries]
+    score = index.lexical.score
+    calls = []
+
+    def count(words):
+        calls.append(words)
+        return score(words)
+
+    monkeypatch.setattr(index.lexical, "score", count)
+    budget = capacity * len(rows) * np.dtype("float32").itemsize
+    monkeypatch.setattr(source_ra, "_WRITTEN_SCORE_BYTES", budget)
+    prepared = index.prepare(queries)
+    assert len(prepared.scores) == capacity
+    assert sum(s.nbytes for s in prepared.scores.values()) <= budget
+    assert all(not s.flags.writeable for s in prepared.scores.values())
+    np.testing.assert_array_equal(initial.support, prepared.support)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        assert list(pool.map(lambda q: index.search(q, prepared), queries)) == expected
+    assert len(calls) == (6, 3, 2)[capacity]
+    another = index.prepare(["Matrícula"])
+    assert another.scores is not prepared.scores
+    assert len(calls) == (7, 4, 3)[capacity]
+    with pytest.raises(ValueError, match="índice autorizado"):
+        RAIndex(rows).search("Matrícula", prepared)
+
+
 def test_scope_before_bm25_dense_and_support():
     rows = [
         row(1),
