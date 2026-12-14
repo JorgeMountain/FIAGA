@@ -1,6 +1,6 @@
 # RA de FIAGA V2
 
-FIAGA usa **RA** para buscar pasajes en expedientes y al preparar borradores en lote. Cada ejecución de fuentes guarda `retrieval_engine="RA"` y la versión de análisis 31. Se conservan los originales, las revisiones y las citas históricas. Los análisis de versiones anteriores requieren una búsqueda nueva para quedar al día.
+FIAGA usa **RA** para buscar pasajes en expedientes y al preparar borradores en lote. Cada ejecución de fuentes guarda `retrieval_engine="RA"`, la versión de análisis 32 y la política de lectura 16. Se conservan los originales, las revisiones y las citas históricas. Los análisis de versiones anteriores requieren una búsqueda nueva para quedar al día.
 
 ## Qué se consulta
 
@@ -15,6 +15,19 @@ Antes de indexar, el servicio restringe los documentos al expediente y a sus col
 3. El reordenamiento conserva los primeros ocho puestos de la fusión. Para N y P considera además artículos, ventanas de texto y el respaldo documental del conjunto de solicitudes. Un período explícito permite desempatar copias con igual título, texto, categoría y canal. Si una subpregunta queda sin candidatos, RA busca por el texto de su padre explícito dentro de la misma sesión. El sufijo `_parent` identifica esos pasajes y el lector sigue evaluando la subpregunta.
 4. El lector recibe las citas originales, con su identidad y ubicación. Una resolución histórica sigue siendo un antecedente. El grupo de búsqueda y la coincidencia de período no otorgan vigencia ni autoridad normativa.
 
+### Controles de cobertura y lectura
+
+Antes de enviar los 24 candidatos al lector, RA contrasta la selección con la pregunta original. Los controles trabajan sobre el índice autorizado y conservan las citas literales.
+
+- [Incisos](../src/pqrs_claro/ra_completion.py). Si faltan expresiones distintivas del original, se pueden incorporar hasta dos pasajes de la misma fuente N o P en la misma página o una contigua. Con la lista llena solo se sustituye otro pasaje de esa fuente. Se protegen los primeros ocho puestos, la primera página y los anclajes. Este paso reutiliza las posiciones del índice y evita generar otros vectores de consulta.
+- [Referencias expresas](../src/pqrs_claro/ra_references.py). El tipo, el número y los datos de cabecera permiten recuperar el original o el correo de remisión solicitado entre copias de una petición. Cuando hay un único documento identificado también se busca la página o el literal indicado.
+- [Contestaciones históricas](../src/pqrs_claro/ra_replies.py). Ante copias literales de la petición en documentos distintos, una contestación puede ocupar el lugar de una copia redundante. Se exige la pregunta literal, una separación explícita y una declaración con la misma referencia numerada. El cotejo admite hasta tres fragmentos contiguos del mismo documento y versión. El lector recibe un único fragmento original y conserva su categoría histórica.
+- [Edición y fecha](../src/pqrs_claro/ra_editions.py). Una copia con período explícito puede entrar desde fuera de los 24 si coincide en texto, título, categoría y canal. Para preguntas de fecha, el índice permite cotejar hasta 256 pasajes y ocho fechas por pasaje con términos del evento. El lector debe verificar la correspondencia y distinguir los hechos previstos de los ocurridos.
+
+El índice conserva en memoria los términos próximos a las fechas en un máximo de 4.096 textos y 65.536 términos. Cada solicitud vuelve a evaluar permisos, período y evento. Para ordenar las propuestas de N y P, RA calcula en bloque los pesos de las coincidencias. El diagnóstico detallado permite localizar también la ventana de cada propuesta.
+
+La [lectura independiente](../src/pqrs_claro/independent_support.py) también puede activarse cuando el único obstáculo es una duda de transcripción sobre un pasaje OCR citado. Una segunda lectura recibe la pregunta y las fuentes nativas revisadas, sin sugerirle la respuesta dudosa. Solo se admite si respalda por sí misma todos los incisos y supera el cotejo de las dos lecturas, sus citas, cifras, fechas, atribuciones y alcance. El control sobre el OCR permanece abierto y separado. Una discrepancia o una obligación pendiente impiden resolver el punto por esta vía. Este paso puede añadir una llamada de lectura.
+
 La edición de una solicitud obliga a volver a localizar pasajes para el escrito. El grafo puede reutilizar la lectura de otra solicitud si las entradas del lector y la lista ordenada de candidatos siguen siendo idénticas y la política del lector lo permite.
 
 ## Operación local en Windows
@@ -25,6 +38,7 @@ Desde la raíz del proyecto, estos comandos preparan las dependencias de `.runti
 .\scripts\setup.ps1
 .\scripts\dev-python.ps1 scripts\check-fiaga-startup.py
 .\scripts\dev-python.ps1 -m pytest -q tests/test_source_ra.py tests/test_source_ra_passages.py tests/test_ra_identification.py tests/test_source_index_reuse.py
+.\scripts\dev-python.ps1 -m pytest -q tests/test_ra_completion.py tests/test_ra_references.py tests/test_ra_replies.py tests/test_ra_editions.py tests/test_native_transcription_retry.py
 ```
 
 Al iniciar FIAGA con `.\scripts\start.ps1`, el servidor revisa en segundo plano el último expediente abierto que se consultó si su búsqueda cubría al menos 1.000 fuentes. Comprueba que sigue abierto y vuelve a determinar sus permisos. La precarga no llama al proveedor, no lanza una nueva petición y no modifica los resultados del expediente.
@@ -34,7 +48,7 @@ Al iniciar FIAGA con `.\scripts\start.ps1`, el servidor revisa en segundo plano 
 - El servicio mantiene un índice de texto en memoria. Puede compartirlo entre expedientes sin documentos privados cuando coinciden el ámbito, las revisiones documentales y las exclusiones efectivas. Aunque dos escritos sean distintos, sus huellas pueden excluir exactamente el mismo conjunto vacío.
 - Una copia local reemplazable en `data/ra-index/compiled.ra` permite recuperar el último índice compartido al reiniciar. Contiene vocabularios y estructuras numéricas derivadas de los documentos. Debe protegerse igual que la biblioteca. No almacena preguntas, citas completas ni respuestas. Los índices con soportes privados quedan fuera de este archivo. Si las firmas, los contenidos o el orden no coinciden, FIAGA rechaza la copia.
 - Cuando cambia la biblioteca, FIAGA vuelve a determinar las fuentes elegibles. Reutiliza los pasajes de fuentes con la misma generación y revisión. Reaprovecha los conteos y las ventanas de las filas idénticas y recalcula las estadísticas del conjunto vigente. Los originales se siguen comprobando por SHA-256, incluso si no ha cambiado la fecha del archivo.
-- Cada escrito conserva su propio contexto. Hasta seis consultas locales pueden ejecutarse a la vez en un grupo de trabajadores compartido por la aplicación. Los lectores usan su propia configuración. Se comprueba el acceso al buscar y de nuevo antes de entregar los resultados, incluso los ya calculados.
+- Cada escrito conserva su propio contexto. Los puntajes BM25 usados para estimar el apoyo del escrito se reutilizan en la selección de pasajes hasta un máximo de 24 MiB por sesión. Si se supera ese límite se recalculan los restantes. Hasta seis consultas locales pueden ejecutarse a la vez en un grupo de trabajadores compartido por la aplicación. Los lectores usan su propia configuración. Se comprueba el acceso al buscar y de nuevo antes de entregar los resultados, incluso los ya calculados.
 
 ### Preparación y diagnóstico
 
@@ -77,6 +91,25 @@ En el ensayo aislado `ra05` se repitieron las 53 consultas de tres escritos con 
 Al incluir el filtro y la validación del laboratorio, el ciclo paralelo dio una mediana de 5,354 s. La primera construcción del índice de texto duró 112,316 s. Guardarlo tomó 3,577 s y recuperarlo desde disco con las filas ya cargadas tomó 4,744 s. Al volver a consultar el primer escrito con FAISS vacío coincidieron los 528 puestos.
 
 Estos tiempos excluyen el arranque del servicio, la comprobación de los archivos originales de la biblioteca, la generación de vectores faltantes, la identificación, la lectura y la redacción. El tiempo hasta recibir un borrador también depende de esas etapas.
+
+## Comprobación de la versión 32 con un escrito anterior
+
+Se volvió a procesar en una copia aislada un PDF de diez preguntas que había dejado dos puntos pendientes. Se confirmó el mismo archivo y el mismo ámbito de seis colecciones. Se generaron diez borradores para revisión con una identificación nueva y lectura real. Las trece citas de respaldo se cotejaron con las páginas extraídas. La copia quedó sin aprobaciones ni envíos.
+
+Con el índice residente, la selección de pasajes para esas diez preguntas ocupó 3,509 s entre la primera entrada y la última salida. Desde el inicio del análisis hasta la disponibilidad de la revisión transcurrieron 149,36 s, incluida la lectura y la redacción con IA. Se excluyeron la precarga, la gestión inicial y las esperas de revisión humana. Había 24.687 vectores preparados de 103.452. Una sola ejecución con cobertura semántica parcial no permite predecir resultados para otros casos.
+
+Después de optimizar la selección se repitió la recuperación local con las mismas consultas y vectores. En las tres pasadas coincidieron los 240 puestos de la ejecución real en identidad, texto y canal. La mediana de sesión y selección fue 1,185 s. La identificación y la redacción de la copia se conservaron para estas repeticiones.
+
+### Comparación final por turnos
+
+En el ensayo local `ra10` se alternaron el control `fc6e752` y el motor `e17ecca` en un mismo proceso, con el mismo modelo, vectores completos, 416 etiquetas de período y seis trabajadores. Se invirtió el orden en la segunda ronda. La tabla muestra la mediana de la búsqueda con índice listo. Se excluyen la preparación de la biblioteca, los filtros del laboratorio, la validación posterior y las llamadas a IA.
+
+| Entrada | Control, 53 consultas | Versión 32, 53 consultas | Control, 79 consultas | Versión 32, 79 consultas | Citas entre 24 en ambos |
+|---|---:|---:|---:|---:|---:|
+| Títulos enriquecidos | 3,112 s | 3,002 s | 5,128 s | 5,064 s | 31/81 |
+| Títulos ordinarios | 3,020 s | 2,876 s | 5,046 s | 4,791 s | 23/81 |
+
+Se conservaron las citas de la pauta y sus posiciones frente al control. Las 58 sesiones reprodujeron las listas de la prueba anterior a la última optimización numérica. Se trata de los siete escritos de desarrollo. La reserva ciega permaneció cerrada. Dos rondas permiten identificar regresiones en este equipo, con variación esperable en los tiempos.
 
 ## Código y trazabilidad
 
