@@ -104,12 +104,39 @@ posiciones. Con cero o si se supera el presupuesto se reconstruyen en cada consu
 El modelo, los textos, las estructuras léxicas y los cálculos temporales necesitan
 memoria adicional.
 
-El servicio conserva en memoria como máximo un conjunto de índices FAISS entre
-búsquedas. La reutilización exige el mismo índice de pasajes, la clave de modelo
+Cada trabajador de búsqueda configura FAISS con un hilo interno al iniciar su
+primera búsqueda densa. El servicio reparte el presupuesto de matrices entre
+hasta dos ámbitos, priorizando el más reciente. Si solo cabe una matriz,
+el otro ámbito puede conservar los vectores y volver a montar FAISS.
+La reutilización exige el mismo índice de pasajes, la clave de modelo
 verificada y la revisión de la caché vectorial. Cada sesión valida de nuevo sus
 permisos y las exclusiones del PDF. Las matrices parciales se liberan al terminar
 la ejecución. Tras un reinicio se reconstruye FAISS con los vectores locales.
 Véase la [operación de RA](busqueda-ra.md) para conocer los límites de la precarga.
+
+### Completar la cola local
+
+Con la cola inicializada y el modelo instalado, se puede dejar que FIAGA procese
+el trabajo pendiente o añadir temporalmente trabajadores locales. Desde la raíz
+del proyecto, por ejemplo, para tres trabajadores adicionales en Windows
+
+```powershell
+.\scripts\dev-python.ps1 -B scripts\prepare-semantic-pending.py --data-dir .\data --workers 3 --stop-file .\data\pausar-semantic.flag
+```
+
+El catálogo se abre en modo lectura. Solo se escriben estados de la cola y vectores
+derivados. Cada trabajador reserva una fuente en SQLite y vuelve a comprobar su
+versión y elegibilidad. El programa se detiene cuando no encuentra más trabajos
+en cola. Otras instancias pueden seguir procesando fuentes reservadas.
+El resumen muestra documentos y fragmentos. Para verificar el cierre, consulta
+`GET /api/library/semantic-preparation` y revisa trabajos pendientes, errores y
+fuentes sin texto por separado. Los vectores antiguos sin huella del tokenizador
+se conservan bajo su propia clave.
+
+Para limitar la prueba, añade `--jobs 20`. Crear el archivo indicado en
+`--stop-file` solicita la parada entre lotes. Para reanudar, retira esa marca
+y vuelve a ejecutar el comando. Más trabajadores aumentan el consumo de CPU
+y memoria y pueden afectar a las consultas interactivas.
 
 Las mediciones anteriores a RA se conservan en
 [OPTIMIZACION_RAG.md](OPTIMIZACION_RAG.md).

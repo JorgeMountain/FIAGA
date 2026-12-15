@@ -45,10 +45,22 @@ Al iniciar FIAGA con `.\scripts\start.ps1`, el servidor revisa en segundo plano 
 
 ### Qué se conserva
 
-- El servicio mantiene un índice de texto en memoria. Puede compartirlo entre expedientes sin documentos privados cuando coinciden el ámbito, las revisiones documentales y las exclusiones efectivas. Aunque dos escritos sean distintos, sus huellas pueden excluir exactamente el mismo conjunto vacío.
-- Una copia local reemplazable en `data/ra-index/compiled.ra` permite recuperar el último índice compartido al reiniciar. Contiene vocabularios y estructuras numéricas derivadas de los documentos. Debe protegerse igual que la biblioteca. No almacena preguntas, citas completas ni respuestas. Los índices con soportes privados quedan fuera de este archivo. Si las firmas, los contenidos o el orden no coinciden, FIAGA rechaza la copia.
+- El servicio conserva hasta dos ámbitos recientes con un presupuesto estimado de 4 GiB. Compartir un índice entre expedientes exige que todas las fuentes sean comunes y coincidan los permisos, las revisiones y las exclusiones efectivas. El presupuesto excluye sesiones en curso y memoria temporal. Si escasea el espacio, FIAGA puede conservar solo el índice de texto.
+- Las copias reemplazables en `data/ra-index/compiled.ra` y `compiled-2.ra` guardan vocabularios y estructuras numéricas de ámbitos comunes. Deben protegerse igual que la biblioteca. No almacenan preguntas, citas completas, soportes privados ni respuestas. Si las firmas, el contenido o el orden cambian, FIAGA rechaza la copia.
 - Cuando cambia la biblioteca, FIAGA vuelve a determinar las fuentes elegibles. Reutiliza los pasajes de fuentes con la misma generación y revisión. Reaprovecha los conteos y las ventanas de las filas idénticas y recalcula las estadísticas del conjunto vigente. Los originales se siguen comprobando por SHA-256, incluso si no ha cambiado la fecha del archivo.
 - Cada escrito conserva su propio contexto. Los puntajes BM25 usados para estimar el apoyo del escrito se reutilizan en la selección de pasajes hasta un máximo de 24 MiB por sesión. Si se supera ese límite se recalculan los restantes. Hasta seis consultas locales pueden ejecutarse a la vez en un grupo de trabajadores compartido por la aplicación. Los lectores usan su propia configuración. Se comprueba el acceso al buscar y de nuevo antes de entregar los resultados, incluso los ya calculados.
+
+### Historial y traslado a otro equipo
+
+Las búsquedas nuevas comparten la instantánea del catálogo cuando sus bytes coinciden. La clave SHA-256 se comprueba al recuperar la lista. Cada ejecución conserva su expediente, sus permisos y su orden. Los historiales previos siguen siendo legibles.
+
+Para compactar una copia de la biblioteca, usa un destino nuevo y guarda el original. El comando copia SQLite, comprueba la integridad y compara los datos reconstruidos de cada ejecución. Requiere espacio adicional para la copia y la compactación.
+
+```powershell
+.\scripts\dev-python.ps1 -B -m pqrs_claro.source_snapshot_migration --source .\respaldo\biblioteca.sqlite --destination .\traslado-verificado
+```
+
+El resultado incluye únicamente la base del catálogo. Para un traslado completo se necesitan también los originales, los expedientes y el resto del respaldo compatible del mismo corte. Una versión anterior sin soporte de instantáneas compartidas debe usar el respaldo original. Evita mezclar versiones o copiar archivos SQLite en uso sin sus transacciones pendientes.
 
 ### Preparación y diagnóstico
 
