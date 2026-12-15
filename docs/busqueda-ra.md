@@ -1,5 +1,7 @@
 # RA de FIAGA V2
 
+La [validación local antes del traslado](validacion-ra-33.md) documenta el cierre de la cola semántica, la alternancia de ámbitos, la compactación en copia y la primera evaluación ciega.
+
 FIAGA usa **RA** para buscar pasajes en expedientes y al preparar borradores en lote. Cada ejecución de fuentes guarda `retrieval_engine="RA"`, la versión de análisis 32 y la política de lectura 16. Se conservan los originales, las revisiones y las citas históricas. Los análisis de versiones anteriores requieren una búsqueda nueva para quedar al día.
 
 ## Qué se consulta
