@@ -49,6 +49,7 @@ from pqrs_claro.source_assessment import OpenAISourceAssessor, _SourceSelection
 from pqrs_claro.source_library import SourceLibrary, digest
 from pqrs_claro.source_semantic import MODEL_FILE, MODEL_KEY, MODEL_REVISION
 from pqrs_claro.source_service import SourceService
+from pqrs_claro.source_snapshots import hydrate
 from pqrs_claro.source_verifications import SourceVerificationStore
 from pqrs_claro.storage import CaseStore, now
 
@@ -201,12 +202,12 @@ def prepare(output, live_data, case_id, baseline_path):
             "SELECT collection_id FROM case_source_collections WHERE case_id=?", (case_id,)
         ))
         latest = connection.execute(
-            "SELECT body FROM source_runs WHERE case_id=? ORDER BY rowid DESC LIMIT 1",
+            "SELECT body,id FROM source_runs WHERE case_id=? ORDER BY rowid DESC LIMIT 1",
             (case_id,),
         ).fetchone()
-    if not latest:
-        raise ValueError("No existe un mapa vivo previo para comparar.")
-    live_map = json.loads(latest[0])
+        if not latest:
+            raise ValueError("No existe un mapa vivo previo para comparar.")
+        live_map = hydrate(connection, json.loads(latest[0]), latest[1], case_id)
     expected_baseline = read_json(baseline_path) if baseline_path else live_map
     if expected_baseline.get("id") != live_map.get("id"):
         raise ValueError("El mapa vivo cambió respecto a la línea de base declarada.")

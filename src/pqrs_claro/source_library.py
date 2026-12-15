@@ -17,6 +17,7 @@ from uuid import uuid4
 
 import pymupdf
 
+from . import source_snapshots
 from .catalog_labels import ADMISSIONS_COLLECTION, admissions_labels, normalized_labels
 from .image_ocr import IMAGE_FORMATS, normalized_image_png
 from .models import DomainError
@@ -406,6 +407,7 @@ class SourceLibrary:
                     UPDATE source_catalog_revision SET revision=revision+1 WHERE id=1;
                 END;
             """)
+            source_snapshots.install(conn)
             from .source_preparation import install
             install(conn)
             from . import retrieval_generation
@@ -1345,6 +1347,7 @@ class SourceLibrary:
         if not run_id:
             return False  # Legacy drafts without a run reference check their own source IDs.
         with self.connect() as conn:
+            conn.execute("BEGIN")
             row = conn.execute(
                 "SELECT COALESCE(json_extract(p.body,'$.allowed_collection_ids'),"
                 "json_extract(r.body,'$.allowed_collection_ids')) FROM source_runs r "
@@ -1358,10 +1361,15 @@ class SourceLibrary:
             # Old runs stored document metadata in the immutable snapshot, which
             # is deliberately absent from compact progress. Check the saved and
             # current permissions of those versions, independently of validity.
-            snapshot = conn.execute(
-                "SELECT json_extract(body,'$.source_snapshot') FROM source_runs WHERE id=?",
-                (run_id,),
-            ).fetchone()[0]
+            raw, = conn.execute(
+                "SELECT body FROM source_runs WHERE id=? AND case_id=?", (run_id, case_id),
+            ).fetchone()
+            try:
+                sources = source_snapshots.hydrate(
+                    conn, json.loads(raw), run_id, case_id
+                ).get("source_snapshot")
+            except source_snapshots.SnapshotError:
+                return True
             # A catalog audit may mention unread documents outside the snapshot
             # of text-ready sources. Its recorded collections also protect those findings.
             collections = {item[0] for item in conn.execute(
@@ -1369,9 +1377,8 @@ class SourceLibrary:
                 "ON p.run_id=r.id, json_each(COALESCE(p.body,r.body),'$.results') f, "
                 "json_each(f.value,'$.search_audit.collection_ids') c WHERE r.id=?", (run_id,),
             )}
-        if snapshot is None:
+        if sources is None:
             return True
-        sources = json.loads(snapshot)
         collections.update(source["collection_id"] for source in sources
                            if source.get("collection_id"))
         ids = {source["id"] for source in sources}
@@ -1390,11 +1397,14 @@ class SourceLibrary:
         return self.scoped(case_id, evidence_only=True)
 
     def save_run(self, run):
+        encoded, payload = source_snapshots.encode(run)
         with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            source_snapshots.store(conn, encoded, payload)
             conn.execute(
                 "INSERT INTO source_runs VALUES (?,?,?) "
                 "ON CONFLICT(id) DO UPDATE SET body=excluded.body",
-                (run["id"], run["case_id"], json.dumps(run)),
+                (run["id"], run["case_id"], json.dumps(encoded)),
             )
             self._save_run_progress(conn, run)
 
@@ -1402,12 +1412,12 @@ class SourceLibrary:
     def _save_run_progress(conn, run):
         # El catálogo inmutable puede contener miles de fuentes. El progreso no
         # debe volver a serializarlo ni escribirlo por cada lote/petición.
-        compact = {key: value for key, value in run.items() if key != "source_snapshot"}
+        compact = source_snapshots.compact(run)
         conn.execute(
             "INSERT INTO source_run_progress(run_id,body) "
-            "SELECT id,? FROM source_runs WHERE id=? "
+            "SELECT id,? FROM source_runs WHERE id=? AND case_id=? "
             "ON CONFLICT(run_id) DO UPDATE SET body=excluded.body",
-            (json.dumps(compact), run["id"]),
+            (json.dumps(compact), run["id"], run["case_id"]),
         )
 
     def save_run_progress(self, run):
@@ -1416,35 +1426,45 @@ class SourceLibrary:
 
     def latest_run(self, case_id, *, compact=False):
         with self.connect() as conn:
+            conn.execute("BEGIN")
             # Las ejecuciones anteriores a esta tabla siguen siendo legibles.
-            fields = ("COALESCE(p.body,json_remove(r.body,'$.source_snapshot'))"
-                      if compact else "r.body,p.body")
+            fields = ("COALESCE(p.body,json_remove(r.body,'$.source_snapshot',"
+                      "'$._source_snapshot_sha256'))" if compact else "r.body,p.body,r.id")
             row = conn.execute(
                 f"SELECT {fields} FROM source_runs r "
                 "LEFT JOIN source_run_progress p ON p.run_id=r.id "
                 "WHERE r.case_id=? ORDER BY r.rowid DESC LIMIT 1",
                 (case_id,),
             ).fetchone()
-        if not row:
-            return None
-        run = json.loads(row[0])
-        if not compact and row[1]:
-            run.update(json.loads(row[1]))
-        return run
+            if not row:
+                return None
+            run = json.loads(row[0])
+            if compact:
+                return run
+            run = source_snapshots.hydrate(conn, run, row[2], case_id)
+            if row[1]:
+                run.update(source_snapshots.compact(json.loads(row[1])))
+            return run
 
     def recover(self):
         with self.connect() as conn:
-            rows = conn.execute(
-                "SELECT r.body,p.body FROM source_runs r "
-                "LEFT JOIN source_run_progress p ON p.run_id=r.id"
+            conn.execute("BEGIN IMMEDIATE")
+            # Do not deserialize completed catalogs or reserialize the snapshot on restart.
+            ids = conn.execute(
+                "SELECT r.id FROM source_runs r LEFT JOIN source_run_progress p ON p.run_id=r.id "
+                "WHERE json_extract(COALESCE(p.body,r.body),'$.status')='running'"
             ).fetchall()
-        for row in rows:
-            run = json.loads(row[0])
-            if row[1]:
-                run.update(json.loads(row[1]))
-            if run["status"] == "running":
+            for run_id, in ids:
+                raw, progress = conn.execute(
+                    "SELECT r.body,p.body FROM source_runs r "
+                    "LEFT JOIN source_run_progress p ON p.run_id=r.id WHERE r.id=?", (run_id,),
+                ).fetchone()
+                run = json.loads(raw)
+                if progress:
+                    run.update(source_snapshots.compact(json.loads(progress)))
                 run.update(
                     status="error",
                     error="La búsqueda se interrumpió. Reintenta para recuperar el avance.",
                 )
-                self.save_run(run)
+                conn.execute("UPDATE source_runs SET body=? WHERE id=?", (json.dumps(run), run_id))
+                self._save_run_progress(conn, run)

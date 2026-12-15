@@ -170,12 +170,15 @@ def load_full_library(
     lexical_path = output / "lexical.sqlite"
     lexical_new = not lexical_path.exists()
     with closing(_ro(data_dir / "biblioteca.sqlite")) as connection:
+        from pqrs_claro.source_snapshots import hydrate
+
         connection.execute("BEGIN")
         run = json.loads(
             connection.execute(
                 "SELECT body FROM source_runs WHERE id=? AND case_id=?", (run_id, case_id)
             ).fetchone()[0]
         )
+        run = hydrate(connection, run, run_id, case_id)
         scope = {"case_id": case_id, "allowed_collection_ids": run["allowed_collection_ids"]}
         current_allowed = [
             row[0]
