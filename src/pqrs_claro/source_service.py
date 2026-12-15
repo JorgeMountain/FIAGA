@@ -5,7 +5,6 @@ import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from copy import deepcopy
-from dataclasses import dataclass
 from uuid import uuid4
 
 from langgraph.checkpoint.sqlite import SqliteSaver
@@ -18,7 +17,7 @@ from .ra_titles import search_titles
 from .request_intent import classify_request_intent
 from .service import user_error
 from .source_assessment import OpenAISourceAssessor
-from .source_compiled_cache import load_compiled, save_compiled
+from .source_compiled_cache import load_compiled, save_compiled, touch_compiled
 from .source_context import CONTEXT_VERSION, build_source_requests
 from .source_graph import build_source_graph
 from .source_library import (
@@ -29,6 +28,12 @@ from .source_library import (
 )
 from .source_passages import PASSAGE_SELECTION_VERSION, diagnostic
 from .source_ra import RAIndex
+from .source_resident_cache import (
+    PreparedCorpus,
+    ResidentIndexes,
+    corpus_key,
+    estimate_text_bytes,
+)
 from .source_search import DenseCache, SearchSession, authorized_rows, retrieve
 from .source_search_audit import CatalogInventory
 from .source_semantic import (
@@ -151,41 +156,12 @@ def _fingerprint_with_labels(
     return digest(payload)
 
 
-def _corpus_key(state):
-    # Nunca sustituir la generación del expediente ni sus checkpoints por esta clave.
-    # Los tokens de propietarios privados y el ámbito completo siguen en la clave.
-    return digest({k: v for k, v in state.items() if k != "case_id"})
-
-
 def _eligible_catalog(catalog):
     """Mismos filtros que scoped(evidence_only=True), para un catálogo ya autorizado."""
     return [source for source in catalog
             if source.get("category") != "archive_only"
             and ("extraction_status" not in source
                  or source["extraction_status"] in {"ready", "partial"})]
-
-
-@dataclass(frozen=True)
-class PreparedCorpus:
-    """Material documental, sin preguntas, lecturas ni decisiones del expediente."""
-
-    generation: str
-    key: str
-    namespace: str
-    revision: tuple
-    sources: list
-    chunks: list
-    excluded: str | None
-    compiled: RAIndex
-    vectors: dict | None
-    dense: DenseCache
-    shared: bool
-    partial_keys: tuple | None = None
-
-    def compatible(self, state):
-        if self.generation == digest(state):
-            return True
-        return self.shared and self.key == _corpus_key(state)
 
 
 class SourceService:
@@ -204,7 +180,17 @@ class SourceService:
         self._build_lock = threading.Lock()
         self._closing = threading.Event()
         self._preload_state = {"status": "idle"}
-        self._index_entry: PreparedCorpus | None = None
+        self._indexes = ResidentIndexes()
+
+    @property
+    def _index_entry(self):
+        return self._indexes.latest
+
+    @_index_entry.setter
+    def _index_entry(self, value):
+        if value is not None:
+            raise ValueError("El material RA solo se publica tras validar el ámbito.")
+        self._indexes.clear()
 
     def _generation(self, case_id):
         return digest(self.library.retrieval_generation(case_id))
@@ -235,11 +221,10 @@ class SourceService:
         catalog = None
         with self.library.lock:
             index_state = self.library.retrieval_generation(case_id, verify_model=True)
-            entry = self._index_entry
-            previous = (entry.chunks if entry is not None
-                        and entry.namespace == index_state["namespace"] else None)
-            if entry is not None and not entry.compatible(index_state):
-                entry = None
+            current = self._indexes.latest
+            entry = self._indexes.match(index_state, snapshot=True)
+            previous = (current.chunks if current is not None
+                        and current.namespace == index_state["namespace"] else None)
             if entry is not None and entry.generation != digest(index_state):
                 # Una biblioteca migrada puede tener soportes privados anteriores a
                 # los tokens de revisión. Confirmar el catálogo al cambiar de caso.
@@ -254,8 +239,7 @@ class SourceService:
                     self.library.verify_originals(entry.sources)
             except Exception:
                 with self.library.lock:
-                    if self._index_entry is entry:
-                        self._index_entry = None
+                    self._indexes.discard(entry.generation)
                 raise
             sources, chunks = entry.sources, entry.chunks
         snapshot = index_state, sources, chunks, entry
@@ -280,10 +264,10 @@ class SourceService:
         check_scope()
         with self._build_lock:
             revision = self.library.retrieval_cache_revision()
-            current = self._index_entry
-            if (current is not None and current.compatible(state)
-                    and (current.sources is sources or current.sources == sources)):
-                entry = current
+            current = self._indexes.latest
+            cached = self._indexes.match(state, exclusion=excluded)
+            if cached is not None and (cached.sources is sources or cached.sources == sources):
+                entry = cached
             if entry is not None and (
                 not entry.compatible(state) or entry.excluded != excluded
                 or revision is None or entry.revision[0] != revision[0]
@@ -292,7 +276,7 @@ class SourceService:
             disk = self.settings.data_dir / "ra-index"
             shared = not any(s.get("case_id") for s in sources)
             persist = shared and revision is not None
-            key = _corpus_key(state)
+            key = corpus_key(state)
             disk_key = digest([key, excluded, revision[0]]) if persist else None
             restored = False
             with operation("library.ra_prepare"):
@@ -347,22 +331,31 @@ class SourceService:
                             and size <= semantic.diagnostics["matrix_cache_budget_bytes"]):
                         dense.engine = compiled.with_vectors(ids, matrix)
                         dense.compiled, dense.key, dense.size = compiled, semantic.vector_key, size
+            text_bytes = (entry.text_bytes if entry is not None
+                          else estimate_text_bytes(sources, chunks, compiled))
             published = False
             with self.library.lock:
                 check_scope()
                 if (revision is not None and generation == self._generation(case_id)
                         and revision == self.library.retrieval_cache_revision()
                         and not self._closing.is_set()):
-                    self._index_entry = PreparedCorpus(
+                    prepared = PreparedCorpus(
                         generation, key, state["namespace"], revision, sources, chunks,
                         excluded, compiled,
                         vectors, dense, shared, getattr(semantic, "partial_keys", None),
+                        tuple(state["scope"]), text_bytes,
+                    )
+                    self._indexes.publish(
+                        prepared, self.settings.semantic_matrix_cache_mb * 1024**2,
                     )
                     published = True
-            if published and persist and entry is None and not restored:
-                with operation("library.ra_save"):
-                    if not save_compiled(disk, disk_key, compiled):
-                        logger.warning("Se conserva el índice RA solo en memoria.")
+            if published and persist and not restored:
+                if entry is not None:
+                    touch_compiled(disk, disk_key)
+                else:
+                    with operation("library.ra_save"):
+                        if not save_compiled(disk, disk_key, compiled, multiple=True):
+                            logger.warning("No se guardó el índice RA en disco.")
         if preload:
             return {"status": "ready" if published else "skipped", "from_disk": restored}
         check_scope()
@@ -1073,9 +1066,7 @@ class SourceService:
                     if self._scope_revoked(case_id, run):
                         run.update(status="error", error="Cambió el permiso de las fuentes.",
                                    results=[], shared_checks=[], completed_count=0)
-                        if (self._index_entry is not None
-                                and self._index_entry.generation == run["index_generation"]):
-                            self._index_entry = None
+                        self._indexes.discard(run["index_generation"])
                     self.library.save_run(run)
             finally:
                 try:
@@ -1090,4 +1081,4 @@ class SourceService:
         self.pool.shutdown(wait=True, cancel_futures=True)
         self.search_workers.shutdown(wait=True, cancel_futures=True)
         self.semantic_model.clear()
-        self._index_entry = None
+        self._indexes.clear()

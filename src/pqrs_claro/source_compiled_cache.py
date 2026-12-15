@@ -1,4 +1,4 @@
-"""Caché local reemplazable de un ámbito compartido. Sin citas ni estado de consultas."""
+"""Dos índices locales de ámbitos compartidos. Sin citas ni estado de consultas."""
 
 import hashlib
 import os
@@ -15,6 +15,9 @@ from .source_ra_lexical import TERMS_VERSION
 from .source_scope import _EVIDENCE_CATEGORIES, HISTORICAL_CATEGORIES
 
 _FILE = "compiled.ra"
+# Nombres fijos, ajenos al expediente. La primera ranura conserva el formato anterior.
+_FILES = (_FILE, "compiled-2.ra")
+MAX_FILE_BYTES = 512 * 1024**2
 _MAGIC = b"FIAGA-RA-1\0" + TERMS_VERSION.encode("ascii")
 _LENGTH = struct.Struct("<Q")
 _TERM = re.compile(r"\w+")
@@ -89,8 +92,59 @@ def _blocks(compiled):
         yield values
 
 
-def save_compiled(directory: Path, key: str, compiled: RAIndex) -> bool:
-    """Reemplazar una única copia local después de escribirla y cerrarla por completo."""
+def _slots(directory, *, multiple):
+    for name in (_FILES if multiple else (_FILE,)):
+        path = directory / name
+        try:
+            if not path.is_symlink():
+                yield path
+        except OSError:
+            continue
+
+
+def _destination(directory, header, *, multiple):
+    # La consulta de cabecera solo sirve para elegir qué archivo reemplazar.
+    # El lector siempre comprueba el contenido completo y todas las filas.
+    options = []
+    for path in _slots(directory, multiple=multiple):
+        if not path.exists():
+            options.append((-1, path))
+        elif path.is_file():
+            with path.open("rb") as stream:
+                if stream.read(len(header)) == header:
+                    return path
+                info = os.fstat(stream.fileno())
+                age = info.st_mtime_ns if len(header) < info.st_size <= MAX_FILE_BYTES else -1
+                options.append((age, path))
+    return min(options, key=lambda item: item[0])[1]
+
+
+def _touch(path):
+    # No depender de atime, normalmente desactivado en Windows.
+    try:
+        if not path.is_symlink():
+            os.utime(path, None)
+    except OSError:
+        pass
+
+
+def touch_compiled(directory: Path, key: str):
+    """Un acierto en RAM cuenta también para la expulsión LRU en el próximo guardado."""
+    header = _header(key)
+    try:
+        for path in _slots(directory, multiple=True):
+            if path.is_file():
+                with path.open("rb") as stream:
+                    if stream.read(len(header)) != header:
+                        continue
+                _touch(path)
+                break
+    except OSError:
+        pass
+
+
+def save_compiled(directory: Path, key: str, compiled: RAIndex, *, multiple=False) -> bool:
+    """Publicar atómicamente. El modo de un archivo se conserva para exportaciones."""
     temporary = None
     try:
         header = _header(key)
@@ -106,6 +160,8 @@ def save_compiled(directory: Path, key: str, compiled: RAIndex) -> bool:
                     _require(block.dtype.str in ("<i4", "<f4", "|u1", "<u2", "<u4"))
                 data = memoryview(block).cast("B")
                 length = _LENGTH.pack(len(data))
+                _require(stream.tell() + len(length) + len(data) + digest.digest_size
+                         <= MAX_FILE_BYTES)
                 stream.write(length)
                 stream.write(data)
                 digest.update(length)
@@ -113,7 +169,7 @@ def save_compiled(directory: Path, key: str, compiled: RAIndex) -> bool:
             stream.write(digest.digest())
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, directory / _FILE)
+        os.replace(temporary, _destination(directory, header, multiple=multiple))
         temporary = None
         return True
     except (OSError, ValueError, TypeError, KeyError, IndexError, MemoryError, OverflowError):
@@ -200,11 +256,14 @@ def _read(stream, key, rows):
 
 def load_compiled(directory: Path, key: str, rows: list) -> RAIndex | None:
     """La ausencia, incompatibilidad o corrupción de la copia permite construir en frío."""
-    try:
-        path = directory / _FILE
-        if not path.is_file() or path.is_symlink():
-            return None
-        with path.open("rb") as stream:
-            return _read(stream, key, rows)
-    except (OSError, ValueError, TypeError, KeyError, IndexError, MemoryError, OverflowError):
-        return None
+    for path in _slots(directory, multiple=True):
+        try:
+            if not path.is_file() or path.stat().st_size > MAX_FILE_BYTES:
+                continue
+            with path.open("rb") as stream:
+                restored = _read(stream, key, rows)
+            _touch(path)
+            return restored
+        except (OSError, ValueError, TypeError, KeyError, IndexError, MemoryError, OverflowError):
+            continue
+    return None
