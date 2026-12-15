@@ -27,7 +27,7 @@ from .source_library import (
     sector_labels_retrieval_signature,
 )
 from .source_passages import PASSAGE_SELECTION_VERSION, diagnostic
-from .source_ra import RAIndex
+from .source_ra import RAIndex, dense_bytes
 from .source_resident_cache import (
     PreparedCorpus,
     ResidentIndexes,
@@ -326,7 +326,7 @@ class SourceService:
                 part = semantic.passage_vectors(rows)
                 if part is not None:
                     ids, matrix = part
-                    size = matrix.nbytes + ids.nbytes
+                    size = dense_bytes(len(rows), matrix.shape[1] * matrix.itemsize, len(ids))
                     if (len(ids) == len(rows)
                             and size <= semantic.diagnostics["matrix_cache_budget_bytes"]):
                         dense.engine = compiled.with_vectors(ids, matrix)

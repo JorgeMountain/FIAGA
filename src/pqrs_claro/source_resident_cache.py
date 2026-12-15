@@ -4,7 +4,7 @@ from dataclasses import dataclass, replace
 from sys import getsizeof
 
 from .source_library import digest
-from .source_ra import RAIndex
+from .source_ra import RAIndex, dense_bytes
 from .source_search import DenseCache
 
 MAX_ENTRIES = 2
@@ -64,7 +64,7 @@ class PreparedCorpus:
         # FAISS puede crearse después de publicar, en la primera consulta.
         width = next(iter(self.vectors.values())).nbytes
         vectors = getsizeof(self.vectors) + len(self.vectors) * (width + 256)
-        matrix = len(self.compiled.rows) * (width + 8) if self.matrix_reserved else 0
+        matrix = dense_bytes(len(self.compiled.rows), width) if self.matrix_reserved else 0
         return self.text_bytes + vectors, matrix
 
 

@@ -74,6 +74,25 @@ def test_six_eleven_six_reuses_verified_snapshot_and_dense_matrix(service, tmp_p
         assert result == original
 
 
+def test_compact_offsets_match_retained_bytes_and_fit_two_scopes(service):
+    from pqrs_claro.source_ra import dense_bytes
+
+    for n in (6, 11):
+        prepare(service, n)
+    for entry in service._indexes.entries:
+        retained = 0
+        for part in entry.dense.engine.dense.values():
+            assert part.rows.itemsize == 4
+            retained += part.rows.nbytes + part.index.ntotal * part.index.d * 4
+        assert entry.dense.size == entry.footprint()[1] == retained
+    budget = 512 * 1024**2
+    counts = (104947, 243128)
+    assert sum(dense_bytes(n, 384 * 4) for n in counts) <= budget
+    assert sum(counts) * (384 * 4 + 8) > budget
+    assert dense_bytes(2**31, 384 * 4, 1) == 1540
+    assert dense_bytes(2**31 + 1, 384 * 4, 1) == 1544
+
+
 def test_most_recent_hit_wins_on_both_tiers(service, tmp_path):
     root = tmp_path / "ra-index"
     six, _ = prepare(service, 6)

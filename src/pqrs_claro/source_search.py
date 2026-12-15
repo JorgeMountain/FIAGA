@@ -4,7 +4,7 @@ from threading import RLock
 
 from .periods import extract_periods
 from .ra_completion import complete_requirements
-from .source_ra import RAIndex, query_text
+from .source_ra import RAIndex, dense_bytes, query_text
 from .source_scope import _EVIDENCE_CATEGORIES, source_in_scope
 
 
@@ -133,7 +133,7 @@ class SearchSession:
         positions, matrix = part
         engine = self.compiled.with_vectors(positions, matrix)
         # Solo FAISS retiene las coordenadas. Un presupuesto cero impide su reutilización.
-        size = matrix.nbytes + positions.nbytes
+        size = dense_bytes(len(self.rows), matrix.shape[1] * matrix.itemsize, len(positions))
         if size <= budget:
             self._active = engine
             diagnostics["matrix_cache_bytes"] = size

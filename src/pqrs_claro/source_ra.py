@@ -64,6 +64,18 @@ def _prefix(scores, rows):
     return sorted((int(i) for i in rows if scores[i] > 0), key=lambda i: (-scores[i], i))
 
 
+def _row_dtype(row_count):
+    # Se almacena un desplazamiento de base cero. La API nativa de FAISS
+    # sigue recibiendo índices int64 al evaluar un subconjunto.
+    return np.int32 if row_count <= 2**31 else np.int64
+
+
+def dense_bytes(row_count, vector_bytes, prepared=None):
+    """Vectores y posiciones retenidos por los canales de la proyección."""
+    count = row_count if prepared is None else prepared
+    return count * (vector_bytes + np.dtype(_row_dtype(row_count)).itemsize)
+
+
 class _Dense:
     def __init__(self, rows, matrix, selected):
         self.rows = rows
@@ -229,7 +241,8 @@ class RAIndex:
             selected = np.flatnonzero(self.labels[ids] == k)
             if len(selected):
                 # Limitar la copia transitoria aun cuando predomine un solo canal.
-                self.dense[k] = _Dense(ids[selected], matrix, selected)
+                offsets = ids[selected].astype(_row_dtype(len(self.rows)), copy=False)
+                self.dense[k] = _Dense(offsets, matrix, selected)
 
     def prepare(self, texts, *, descriptions=None):
         texts = tuple(texts)
