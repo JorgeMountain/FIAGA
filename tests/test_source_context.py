@@ -18,6 +18,7 @@ from pqrs_claro.app import create_app
 from pqrs_claro.config import Settings
 from pqrs_claro.extraction import PDFExtractor
 from pqrs_claro.models import DomainError, Identification, Request, SourceRef, source_quote
+from pqrs_claro.request_intent import classify_request_intent
 from pqrs_claro.source_context import build_source_requests, request_for_assessment
 from pqrs_claro.source_library import digest
 
@@ -242,7 +243,18 @@ def test_http_search_passes_same_context_to_retrieval_and_assessment_and_invalid
         start_search(client, case)
         current = wait_search(app, client, case["id"])
         assert current["status"] == "ready", current
-        assert retrieved == assessor.requests
+        # La búsqueda anticipada y el lector tienen trabajadores independientes.
+        # Comprobar el contexto por solicitud y el orden de la entrega final.
+        ids = [r["id"] for r in original_identification["requests"]]
+        assert [r["request_id"] for r in current["results"]] == ids
+        assert sorted(r["id"] for r in retrieved) == sorted(ids)
+        assert sorted(r["id"] for r in assessor.requests) == sorted(ids)
+        by_id = {r["id"]: r for r in assessor.requests}
+        for request in retrieved:
+            assert "request_intent" not in request
+            assert by_id[request["id"]] == {
+                **request, "request_intent": classify_request_intent(request)
+            }
         child = next(r for r in retrieved if r["id"] == "P2")
         assert child["description"] == "Informar si usted era titular de la asignatura."
         assert child["context"]["ancestors"][0]["id"] == "P1"
