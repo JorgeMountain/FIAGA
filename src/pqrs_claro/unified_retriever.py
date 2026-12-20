@@ -1,0 +1,1548 @@
+"""Motor de recuperación general unificado en disco (2 etapas + 3 carriles + IA opcional).
+
+Reemplaza la indexación monolítica en RAM por recuperación *disk-first* sobre:
+1. Carril Documental y Dossiers (`corpus_master.sqlite` + `corpus_text.sqlite`)
+2. Carril Normativo estructurado (`normativa_estructurada.sqlite` / `norm_v2`)
+3. Carril Tabular (`tabular_store.sqlite` para Excel/CSV con filas exactas)
+
+Invariantes obligatorios:
+- 0 fugas PII (`sensitivity != 'restricted_pii'` verificado antes y después).
+- Permisos estrictos por `allowed_collection_ids`, `case_id`, `input_sha` y `catalog_validity`.
+- Citas 100 % literales compatibles con `source_passages.resolve_passages()`.
+- Planificación y reranking con IA (OpenAI) opcionales con respaldo determinístico inmediato.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sqlite3
+import time
+from collections import Counter, defaultdict
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Literal
+
+from openai import OpenAI, OpenAIError
+from pydantic import Field
+
+from .corpus_entities import extract_entities_and_dossiers, fold_ascii
+from .corpus_master import open_corpus_master
+from .corpus_tabular import open_tabular_store
+from .corpus_text import open_corpus_text
+from .models import StrictModel
+from .source_scope import _STOPWORDS as SCOPE_STOPWORDS
+
+UNIFIED_RETRIEVER_VERSION = "unified_v2.0"
+
+_EXTRA_STOPWORDS = frozenset(
+    {
+        "cual",
+        "cuales",
+        "cuando",
+        "donde",
+        "como",
+        "quien",
+        "quienes",
+        "porque",
+        "sobre",
+        "entre",
+        "hacia",
+        "desde",
+        "hasta",
+        "para",
+        "segun",
+        "mediante",
+        "respecto",
+        "derecho",
+        "peticion",
+        "solicita",
+        "requiere",
+        "adjunta",
+        "anexo",
+        "copia",
+        "copias",
+        "documento",
+        "documentos",
+        "archivo",
+        "archivos",
+        "facultad",
+        "ingenieria",
+        "universidad",
+        "antioquia",
+        "udea",
+    }
+)
+_ALL_STOPWORDS = SCOPE_STOPWORDS | _EXTRA_STOPWORDS
+
+_RE_TOKENS = re.compile(r"[a-z0-9]+")
+_RE_NORMATIVE_INTENT = re.compile(
+    r"\b(?:acuerdo|estatuto|reglamento|ley|decreto|articulo|norma|normativa|"
+    r"resolucion\s+rectoral|vigente|vigencia|derogad|competencia|manual\s+de|"
+    r"politica\s+institucional|circular|regimen|obligacion\s+legal|marco\s+juridico)\b",
+    re.I,
+)
+_RE_TABULAR_INTENT = re.compile(
+    r"\b(?:matriz|matrices|cuantos|cuantas|total|totales|valor|valores|monto|montos|"
+    r"presupuesto|listado|consolidado|relacion|indicador|indicadores|viatico|viaticos|"
+    r"tabla|excel|hoja|contratista|contratistas|pedido|pedidos|pagos|desembolsos|"
+    r"45\d{8}|80\d{8}|ascon|buppe)\b",
+    re.I,
+)
+_RE_YEAR_TOKEN = re.compile(r"\b((?:19[89]\d|20[0-3]\d))\b")
+
+_DOSSIER_ROLE_PRIORITY: dict[str, int] = {
+    "minuta": 100,
+    "acta_inicio": 92,
+    "prorroga": 90,
+    "adicion_otrosi": 88,
+    "liquidacion": 86,
+    "estudio_previo": 80,
+    "crp_cdp": 76,
+    "poliza": 72,
+    "resolucion": 70,
+    "norma": 70,
+    "matriz_control": 68,
+    "oficio_comunicacion": 65,
+    "peticion_pqrs": 64,
+    "informe": 60,
+    "acta": 58,
+    "factura_pago": 50,
+    "soporte": 30,
+}
+
+
+class _AIQueryPlanSchema(StrictModel):
+    lanes: list[Literal["documental", "tabular", "normative"]] = Field(min_length=1, max_length=3)
+    search_queries: list[str] = Field(min_length=1, max_length=4)
+    tabular_queries: list[str] = Field(default_factory=list, max_length=2)
+    normative_queries: list[str] = Field(default_factory=list, max_length=2)
+    extra_identifiers: list[str] = Field(default_factory=list, max_length=8)
+
+
+class _AIRerankPick(StrictModel):
+    chunk_id: str = Field(min_length=1)
+    reason: str = Field(min_length=1, max_length=300)
+
+
+class _AIRerankSchema(StrictModel):
+    selected: list[_AIRerankPick] = Field(min_length=1, max_length=24)
+
+
+@dataclass(frozen=True)
+class QueryPlan:
+    raw_query: str
+    exact_entities: tuple[tuple[str, str], ...]
+    lanes: tuple[str, ...]
+    lexical_queries: tuple[str, ...]
+    tabular_queries: tuple[str, ...]
+    normative_queries: tuple[str, ...]
+    year_hints: tuple[int, ...]
+    planner_used: str = "deterministic"
+
+
+@dataclass
+class RetrievalResult:
+    candidates: list[dict[str, Any]]
+    plan: QueryPlan
+    diagnostics: dict[str, Any] = field(default_factory=dict)
+
+
+def extract_query_tokens(text: str) -> list[str]:
+    folded = fold_ascii(text or "").lower()
+    out: list[str] = []
+    seen: set[str] = set()
+    for tok in _RE_TOKENS.findall(folded):
+        if tok in _ALL_STOPWORDS:
+            continue
+        if len(tok) <= 1 and not tok.isdigit():
+            continue
+        if tok not in seen:
+            seen.add(tok)
+            out.append(tok)
+    return out
+
+
+def sanitize_fts_query(raw_text: str, *, operator: str = "OR", max_terms: int = 10) -> str:
+    """Construye una expresión FTS5 segura, inmune a signos de puntuación o sintaxis rota."""
+    tokens = extract_query_tokens(raw_text)[:max_terms]
+    if not tokens:
+        fallback = [t for t in _RE_TOKENS.findall(fold_ascii(raw_text or "").lower()) if len(t) > 1]
+        tokens = fallback[:max_terms]
+    if not tokens:
+        return ""
+    safe_terms = [f'"{tok}"' for tok in tokens]
+    return f" {operator} ".join(safe_terms)
+
+
+def build_deterministic_plan(
+    query_text: str,
+    *,
+    forced_lanes: tuple[str, ...] | None = None,
+) -> QueryPlan:
+    """Planificador determinístico rápido basado en entidades exactas y señales de dominio."""
+    folded = fold_ascii(query_text or "")
+    entities, _dossiers = extract_entities_and_dossiers(
+        logical_path="",
+        filename="",
+        title=query_text,
+        evidence_source="query",
+    )
+    exact_entities = tuple((e.entity_type, e.value_norm) for e in entities)
+    years = tuple(sorted({int(m.group(1)) for m in _RE_YEAR_TOKEN.finditer(folded)}))
+
+    if forced_lanes:
+        lanes = tuple(forced_lanes)
+    else:
+        lane_list = ["documental"]
+        if _RE_TABULAR_INTENT.search(folded) or any(
+            et in {"order_no", "project_code", "contract_no"} for et, _ in exact_entities
+        ):
+            lane_list.append("tabular")
+        if _RE_NORMATIVE_INTENT.search(folded) or any(
+            et in {"agreement_no", "law_no", "resolution_no"} for et, _ in exact_entities
+        ):
+            lane_list.append("normative")
+        lanes = tuple(lane_list)
+
+    tokens = extract_query_tokens(query_text)
+    lex_queries: list[str] = []
+    # Alta precisión (AND con los tokens más discriminativos) + alta cobertura (OR).
+    rare_tokens = sorted(tokens, key=lambda t: (-int(any(c.isdigit() for c in t)), -len(t)))
+    if len(rare_tokens) >= 2:
+        lex_queries.append(" ".join(rare_tokens[:4]))
+    if tokens:
+        lex_queries.append(" ".join(tokens[:10]))
+    if exact_entities:
+        lex_queries.append(" ".join(val for _et, val in exact_entities[:6]))
+    lex_unique = tuple(dict.fromkeys(q.strip() for q in lex_queries if q.strip()))
+
+    tab_queries: list[str] = []
+    if "tabular" in lanes:
+        if exact_entities:
+            tab_queries.append(" ".join(val for _et, val in exact_entities[:6]))
+        if rare_tokens:
+            tab_queries.append(" ".join(rare_tokens[:6]))
+
+    norm_queries: list[str] = []
+    if "normative" in lanes:
+        if rare_tokens:
+            norm_queries.append(" ".join(rare_tokens[:6]))
+        if tokens:
+            norm_queries.append(" ".join(tokens[:10]))
+
+    return QueryPlan(
+        raw_query=query_text,
+        exact_entities=exact_entities,
+        lanes=lanes,
+        lexical_queries=lex_unique,
+        tabular_queries=tuple(dict.fromkeys(q for q in tab_queries if q)),
+        normative_queries=tuple(dict.fromkeys(q for q in norm_queries if q)),
+        year_hints=years,
+        planner_used="deterministic",
+    )
+
+
+class OpenAIQueryPlanner:
+    """Expande consultas PQRS con sinónimos institucionales/jurídicos usando OpenAI."""
+
+    def __init__(self, api_key: str, model: str, *, timeout: float = 20.0) -> None:
+        self.model = model
+        self.client = OpenAI(api_key=api_key, timeout=timeout, max_retries=1)
+
+    def close(self) -> None:
+        close_fn = getattr(self.client, "close", None)
+        if callable(close_fn):
+            close_fn()
+
+    def plan(self, query_text: str, base_plan: QueryPlan) -> QueryPlan:
+        instructions = (
+            "Eres un planificador de búsqueda documental para la Facultad de Ingeniería (UdeA). "
+            "A partir de una solicitud PQRS en español, elige qué carriles consultar "
+            "(`documental`, `tabular`, `normative`) y genera consultas cortas de palabras clave "
+            "(2 a 6 términos cada una, sin operadores booleanos ni puntuación) que capturen "
+            "sinónimos jurídicos y administrativos reales (ej. prórroga / ampliación / otrosí, "
+            "valor / monto / presupuesto, liquidación / acta de cierre). "
+            "No inventes números de contrato ni normas que no aparezcan en la pregunta."
+        )
+        try:
+            response = self.client.responses.parse(
+                model=self.model,
+                store=False,
+                instructions=instructions,
+                input=query_text[:3000],
+                text_format=_AIQueryPlanSchema,
+            )
+            parsed: _AIQueryPlanSchema | None = response.output_parsed
+            if parsed is None:
+                return base_plan
+        except (OpenAIError, Exception):
+            return base_plan
+
+        merged_lanes = tuple(dict.fromkeys(list(parsed.lanes) + list(base_plan.lanes)))
+        merged_lex = tuple(
+            dict.fromkeys(list(base_plan.lexical_queries) + list(parsed.search_queries))
+        )[:6]
+        merged_tab = tuple(
+            dict.fromkeys(list(base_plan.tabular_queries) + list(parsed.tabular_queries))
+        )[:4]
+        merged_norm = tuple(
+            dict.fromkeys(list(base_plan.normative_queries) + list(parsed.normative_queries))
+        )[:4]
+
+        extra_ents = list(base_plan.exact_entities)
+        if parsed.extra_identifiers:
+            det_ents, _ = extract_entities_and_dossiers(
+                logical_path="",
+                filename="",
+                title=" ".join(parsed.extra_identifiers),
+                evidence_source="ai_plan",
+            )
+            for ent in det_ents:
+                pair = (ent.entity_type, ent.value_norm)
+                if pair not in extra_ents:
+                    extra_ents.append(pair)
+
+        return QueryPlan(
+            raw_query=query_text,
+            exact_entities=tuple(extra_ents),
+            lanes=merged_lanes,
+            lexical_queries=merged_lex,
+            tabular_queries=merged_tab,
+            normative_queries=merged_norm,
+            year_hints=base_plan.year_hints,
+            planner_used="openai",
+        )
+
+
+class OpenAIReranker:
+    """Reordena candidatos ya autorizados garantizando cobertura y cero invención de IDs."""
+
+    def __init__(self, api_key: str, model: str, *, timeout: float = 25.0) -> None:
+        self.model = model
+        self.client = OpenAI(api_key=api_key, timeout=timeout, max_retries=1)
+
+    def close(self) -> None:
+        close_fn = getattr(self.client, "close", None)
+        if callable(close_fn):
+            close_fn()
+
+    def rerank(
+        self,
+        query_text: str,
+        candidates: list[dict[str, Any]],
+        *,
+        limit: int,
+    ) -> tuple[list[dict[str, Any]], bool]:
+        if len(candidates) <= 1:
+            return candidates[:limit], False
+        pool = candidates[:30]
+        by_id = {c["chunk_id"]: c for c in pool}
+        compact_items = []
+        for c in pool:
+            meta = c.get("retrieval_metadata") or {}
+            compact_items.append(
+                {
+                    "chunk_id": c["chunk_id"],
+                    "lane": meta.get("lane", ""),
+                    "title": c.get("title", "")[:140],
+                    "dossiers": meta.get("dossiers", [])[:3],
+                    "breadcrumb": meta.get("breadcrumb", "")[:140],
+                    "article_status": meta.get("article_status", ""),
+                    "sheet_name": meta.get("sheet_name", ""),
+                    "page": c.get("page"),
+                    "excerpt": (c.get("quote") or "")[:450],
+                }
+            )
+        instructions = (
+            "Eres un selector de evidencia documental para responder PQRS institucionales. "
+            "Recibirás la solicitud y hasta 30 candidatos ya autorizados de los carriles "
+            "documental, tabular y normativo. Selecciona y ordena los mejores `chunk_id` "
+            f"(máximo {limit}) para cubrir todos los aspectos de la solicitud, evitando "
+            "repeticiones innecesarias y priorizando normas vigentes, minutas/prórrogas/actas "
+            "del expediente exacto y filas de matrices que respondan cifras o fechas. "
+            "Devuelve SOLO `chunk_id` presentes en la lista recibida."
+        )
+        payload = json.dumps(
+            {"solicitud": query_text[:2500], "candidatos": compact_items},
+            ensure_ascii=False,
+        )
+        try:
+            response = self.client.responses.parse(
+                model=self.model,
+                store=False,
+                instructions=instructions,
+                input=payload,
+                text_format=_AIRerankSchema,
+            )
+            parsed: _AIRerankSchema | None = response.output_parsed
+            if parsed is None:
+                return candidates[:limit], False
+        except (OpenAIError, Exception):
+            return candidates[:limit], False
+
+        ordered: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for pick in parsed.selected:
+            cid = pick.chunk_id
+            if cid in by_id and cid not in seen:
+                item = dict(by_id[cid])
+                meta = dict(item.get("retrieval_metadata") or {})
+                meta["ai_rerank_reason"] = pick.reason
+                item["retrieval_metadata"] = meta
+                ordered.append(item)
+                seen.add(cid)
+                if len(ordered) >= limit:
+                    break
+
+        # Rellena hasta `limit` con el orden RRF original si la IA devolvió menos.
+        for c in candidates:
+            if len(ordered) >= limit:
+                break
+            if c["chunk_id"] not in seen:
+                ordered.append(c)
+                seen.add(c["chunk_id"])
+        return ordered[:limit], True
+
+
+def _map_doc_to_fiaga_category(lane: str, doc_family: str, title: str, logical_path: str) -> str:
+    if lane == "normative" or doc_family == "norm":
+        probe = f"{title} {logical_path}"
+        if re.search(r"\b(?:ley|decreto|constituci[oó]n)\b", probe, re.I):
+            return "national_norm"
+        return "institutional_norm"
+    if doc_family in {"letter_pqrs", "ticket_article"}:
+        return "historical_response"
+    return "historical_attachment"
+
+
+def _channel_code(lane: str, doc_family: str, has_case_id: bool) -> str:
+    if has_case_id:
+        return "E_v2"
+    if lane == "normative":
+        return "N_v2"
+    if lane == "tabular":
+        return "T_v2"
+    if doc_family == "act":
+        return "D_v2"
+    if doc_family == "resolution":
+        return "P_v2"
+    return "H_v2"
+
+
+class UnifiedRetriever:
+    """Recuperador unificado en disco sobre corpus_master, corpus_text, tabular y norm_v2."""
+
+    def __init__(
+        self,
+        corpus_dir: Path,
+        *,
+        master_db: Path | None = None,
+        text_db: Path | None = None,
+        tabular_db: Path | None = None,
+        norm_db: Path | None = None,
+        planner: OpenAIQueryPlanner | None = None,
+        reranker: OpenAIReranker | None = None,
+    ) -> None:
+        self.corpus_dir = Path(corpus_dir)
+        self.master_db = Path(master_db) if master_db else self.corpus_dir / "corpus_master.sqlite"
+        self.text_db = Path(text_db) if text_db else self.corpus_dir / "corpus_text.sqlite"
+        self.tabular_db = (
+            Path(tabular_db) if tabular_db else self.corpus_dir / "tabular_store.sqlite"
+        )
+        self.norm_db = (
+            Path(norm_db) if norm_db else self.corpus_dir / "normativa_estructurada.sqlite"
+        )
+        self.planner = planner
+        self.reranker = reranker
+
+        if not self.master_db.is_file():
+            raise FileNotFoundError(f"No se encontró corpus_master.sqlite en {self.master_db}")
+
+    def close(self) -> None:
+        if self.planner is not None:
+            self.planner.close()
+        if self.reranker is not None:
+            self.reranker.close()
+
+    def __enter__(self) -> UnifiedRetriever:
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
+
+    def _resolve_allowed_collections(
+        self,
+        master_conn: sqlite3.Connection,
+        requested: Iterable[str] | None,
+    ) -> frozenset[str]:
+        if requested is not None:
+            # Bloqueo fail-closed: nunca admite `restringido-pii` en el motor abierto.
+            return frozenset(
+                c.strip() for c in requested if c and c.strip() and c.strip() != "restringido-pii"
+            )
+        rows = master_conn.execute(
+            """
+            SELECT collection_id
+            FROM collections
+            WHERE enabled_by_default = 1 AND default_sensitivity != 'restricted_pii'
+            """
+        ).fetchall()
+        return frozenset(r[0] for r in rows)
+
+    def _authorize_doc_ids(
+        self,
+        master_conn: sqlite3.Connection,
+        doc_ids: set[str],
+        *,
+        allowed_collections: frozenset[str],
+        case_id: str | None,
+        input_sha: str | None,
+    ) -> dict[str, dict[str, Any]]:
+        """Verifica permisos y bloqueo PII en lote para un conjunto candidato de `doc_id`s."""
+        if not doc_ids or not allowed_collections:
+            return {}
+        id_list = sorted(doc_ids)
+        col_list = sorted(allowed_collections)
+        authorized: dict[str, dict[str, Any]] = {}
+
+        # Divide en lotes seguros para el límite de variables SQLite (<999).
+        chunk_size = 400
+        col_ph = ",".join("?" for _ in col_list)
+        for start in range(0, len(id_list), chunk_size):
+            batch_ids = id_list[start : start + chunk_size]
+            id_ph = ",".join("?" for _ in batch_ids)
+            params: list[Any] = [*batch_ids, *col_list]
+            case_clause = "AND d.case_id IS NULL"
+            if case_id is not None:
+                case_clause = "AND (d.case_id IS NULL OR d.case_id = ?)"
+                params.append(case_id)
+            sha_clause = ""
+            if input_sha:
+                sha_clause = "AND d.sha256 != ?"
+                params.append(input_sha)
+
+            sql = f"""
+                SELECT d.doc_id, d.sha256, d.title, d.ext, d.doc_family, d.lane,
+                       d.unit_or_issuer, d.year, d.sensitivity, d.catalog_validity,
+                       d.is_latest, d.case_id, d.extract_status, d.extractor_version,
+                       d.needs_review,
+                       l.collection_id, l.logical_path, l.original_filename
+                FROM documents d
+                JOIN document_locations l
+                  ON l.doc_id = d.doc_id AND l.is_active = 1
+                WHERE d.doc_id IN ({id_ph})
+                  AND l.collection_id IN ({col_ph})
+                  AND d.sensitivity != 'restricted_pii'
+                  AND l.sensitivity_override != 'restricted_pii'
+                  AND d.is_latest = 1
+                  AND d.catalog_validity != 'superseded'
+                  {case_clause}
+                  {sha_clause}
+                ORDER BY d.doc_id, l.loc_id
+            """
+            for row in master_conn.execute(sql, params):
+                did = row["doc_id"]
+                if did not in authorized:
+                    authorized[did] = dict(row)
+
+        if authorized:
+            # Adjunta dossiers a cada documento autorizado para contexto del reranker/lector.
+            auth_ids = sorted(authorized.keys())
+            for start in range(0, len(auth_ids), 400):
+                batch_ids = auth_ids[start : start + 400]
+                ph = ",".join("?" for _ in batch_ids)
+                for r in master_conn.execute(
+                    f"""
+                    SELECT dd.doc_id, d.dossier_key, d.title, dd.role_in_dossier
+                    FROM document_dossiers dd
+                    JOIN dossiers d ON d.dossier_id = dd.dossier_id
+                    WHERE dd.doc_id IN ({ph})
+                    """,
+                    batch_ids,
+                ):
+                    authorized[r["doc_id"]].setdefault("dossiers", []).append(
+                        f"{r['dossier_key']} ({r['role_in_dossier']})"
+                    )
+        return authorized
+
+    def retrieve(
+        self,
+        query: str,
+        *,
+        limit: int = 20,
+        case_id: str | None = None,
+        allowed_collection_ids: Iterable[str] | None = None,
+        input_sha: str | None = None,
+        lanes: tuple[str, ...] | None = None,
+        use_ai_planner: bool = True,
+        use_ai_reranker: bool = True,
+        max_per_doc: int = 3,
+    ) -> RetrievalResult:
+        """Ejecuta recuperación unificada en 2 etapas y devuelve candidatos verificados."""
+        t0 = time.perf_counter()
+        base_plan = build_deterministic_plan(query, forced_lanes=lanes)
+        plan = (
+            self.planner.plan(query, base_plan)
+            if (use_ai_planner and self.planner is not None)
+            else base_plan
+        )
+        t_plan = time.perf_counter()
+
+        master_conn = open_corpus_master(self.master_db, readonly=True)
+        try:
+            allowed_cols = self._resolve_allowed_collections(master_conn, allowed_collection_ids)
+            if not allowed_cols or limit <= 0:
+                return RetrievalResult(
+                    candidates=[],
+                    plan=plan,
+                    diagnostics={"reason": "no_allowed_collections_or_zero_limit"},
+                )
+
+            lane_candidates: dict[str, list[dict[str, Any]]] = {}
+            lane_timings: dict[str, float] = {}
+
+            if "documental" in plan.lanes and self.text_db.is_file():
+                tl0 = time.perf_counter()
+                lane_candidates["documental"] = self._search_documental(
+                    master_conn,
+                    plan,
+                    allowed_collections=allowed_cols,
+                    case_id=case_id,
+                    input_sha=input_sha,
+                )
+                lane_timings["documental_ms"] = round((time.perf_counter() - tl0) * 1000, 2)
+
+            if "normative" in plan.lanes and self.norm_db.is_file():
+                tl0 = time.perf_counter()
+                lane_candidates["normative"] = self._search_normative(
+                    master_conn,
+                    plan,
+                    allowed_collections=allowed_cols,
+                    case_id=case_id,
+                    input_sha=input_sha,
+                )
+                lane_timings["normative_ms"] = round((time.perf_counter() - tl0) * 1000, 2)
+
+            if "tabular" in plan.lanes and self.tabular_db.is_file():
+                tl0 = time.perf_counter()
+                lane_candidates["tabular"] = self._search_tabular(
+                    master_conn,
+                    plan,
+                    allowed_collections=allowed_cols,
+                    case_id=case_id,
+                    input_sha=input_sha,
+                )
+                lane_timings["tabular_ms"] = round((time.perf_counter() - tl0) * 1000, 2)
+
+            fused = self._fuse_and_cap_lanes(
+                lane_candidates,
+                plan=plan,
+                pool_limit=max(limit, 30),
+                max_per_doc=max_per_doc,
+            )
+
+            t_rerank0 = time.perf_counter()
+            ai_reranked = False
+            if use_ai_reranker and self.reranker is not None and len(fused) > 1:
+                final_candidates, ai_reranked = self.reranker.rerank(query, fused, limit=limit)
+            else:
+                final_candidates = fused[:limit]
+            t_rerank1 = time.perf_counter()
+
+            # Compuerta final fail-closed antes de entregar candidatos al lector.
+            verified_candidates = self._final_safety_check(
+                final_candidates,
+                allowed_collections=allowed_cols,
+                case_id=case_id,
+                input_sha=input_sha,
+            )
+
+            diagnostics = {
+                "engine": UNIFIED_RETRIEVER_VERSION,
+                "planner_used": plan.planner_used,
+                "ai_reranked": ai_reranked,
+                "lanes_requested": list(plan.lanes),
+                "exact_entities": [f"{k}:{v}" for k, v in plan.exact_entities],
+                "lane_hit_counts": {k: len(v) for k, v in lane_candidates.items()},
+                "fused_pool_count": len(fused),
+                "returned_count": len(verified_candidates),
+                "plan_ms": round((t_plan - t0) * 1000, 2),
+                **lane_timings,
+                "rerank_ms": round((t_rerank1 - t_rerank0) * 1000, 2),
+                "total_ms": round((time.perf_counter() - t0) * 1000, 2),
+            }
+            return RetrievalResult(
+                candidates=verified_candidates,
+                plan=plan,
+                diagnostics=diagnostics,
+            )
+        finally:
+            master_conn.close()
+
+    def _search_documental(
+        self,
+        master_conn: sqlite3.Connection,
+        plan: QueryPlan,
+        *,
+        allowed_collections: frozenset[str],
+        case_id: str | None,
+        input_sha: str | None,
+    ) -> list[dict[str, Any]]:
+        """Búsqueda en 2 etapas: Entidades/Dossiers + docs_fts -> blocks_fts + páginas literales."""
+        text_conn = open_corpus_text(self.text_db, readonly=True)
+        try:
+            doc_scores: Counter[str] = Counter()
+            matched_dossier_ids: set[str] = set()
+
+            # Etapa 1A: Lookup determinístico por entidades exactas y dossiers (< 5 ms).
+            for etype, norm_val in plan.exact_entities:
+                for r in master_conn.execute(
+                    """
+                    SELECT doc_id FROM document_entities
+                    WHERE entity_type = ? AND entity_value_norm = ?
+                    LIMIT 80
+                    """,
+                    (etype, norm_val),
+                ):
+                    doc_scores[r["doc_id"]] += 12.0
+
+                for dr in master_conn.execute(
+                    """
+                    SELECT d.dossier_id, dd.doc_id, dd.role_in_dossier
+                    FROM dossiers d
+                    JOIN document_dossiers dd ON dd.dossier_id = d.dossier_id
+                    WHERE d.dossier_key = ?
+                    LIMIT 120
+                    """,
+                    (norm_val,),
+                ):
+                    matched_dossier_ids.add(dr["dossier_id"])
+                    role_w = _DOSSIER_ROLE_PRIORITY.get(dr["role_in_dossier"], 30) / 10.0
+                    doc_scores[dr["doc_id"]] += 10.0 + role_w
+
+            # Etapa 1B: Búsqueda FTS5 a nivel documento (`docs_fts`).
+            for q_idx, raw_q in enumerate(plan.lexical_queries):
+                for op, boost in (("AND", 2.0), ("OR", 1.0)):
+                    fts_expr = sanitize_fts_query(raw_q, operator=op)
+                    if not fts_expr:
+                        continue
+                    try:
+                        rows = text_conn.execute(
+                            """
+                            SELECT doc_id,
+                                   bm25(docs_fts, 0.0, 4.0, 2.0, 3.5, 3.5, 1.5, 2.5) AS score
+                            FROM docs_fts
+                            WHERE docs_fts MATCH ?
+                            ORDER BY score
+                            LIMIT 30
+                            """,
+                            (fts_expr,),
+                        ).fetchall()
+                    except sqlite3.OperationalError:
+                        continue
+                    for rank, row in enumerate(rows, 1):
+                        doc_scores[row["doc_id"]] += (boost * (1.0 / (15.0 + rank))) * (
+                            1.15 if q_idx == 0 else 1.0
+                        )
+
+            # Expande hermanos clave de los dossiers de los mejores documentos encontrados.
+            top_stage1 = [did for did, _ in doc_scores.most_common(20)]
+            if top_stage1:
+                ph = ",".join("?" for _ in top_stage1)
+                for r in master_conn.execute(
+                    f"SELECT DISTINCT dossier_id FROM document_dossiers WHERE doc_id IN ({ph})",
+                    top_stage1,
+                ):
+                    matched_dossier_ids.add(r["dossier_id"])
+
+            sibling_docs: set[str] = set()
+            if matched_dossier_ids:
+                d_list = sorted(matched_dossier_ids)[:12]
+                ph = ",".join("?" for _ in d_list)
+                per_dos: dict[str, list[tuple[int, str]]] = defaultdict(list)
+                for r in master_conn.execute(
+                    f"""
+                    SELECT dd.dossier_id, dd.doc_id, dd.role_in_dossier
+                    FROM document_dossiers dd
+                    JOIN documents doc ON doc.doc_id = dd.doc_id
+                    WHERE dd.dossier_id IN ({ph})
+                      AND doc.lane IN ('documental', 'normative')
+                      AND doc.extract_status IN ('ready', 'partial')
+                      AND doc.sensitivity != 'restricted_pii'
+                    """,
+                    d_list,
+                ):
+                    prio = _DOSSIER_ROLE_PRIORITY.get(r["role_in_dossier"], 30)
+                    per_dos[r["dossier_id"]].append((prio, r["doc_id"]))
+                for _dos_id, members in per_dos.items():
+                    members.sort(key=lambda x: (-x[0], x[1]))
+                    for prio, did in members[:4]:
+                        sibling_docs.add(did)
+                        doc_scores[did] += 1.5 + (prio / 50.0)
+
+            # Etapa 2: Búsqueda FTS5 a nivel bloque (`blocks_fts`), scoped + global.
+            block_scores: Counter[str] = Counter()
+            block_to_doc: dict[str, str] = {}
+            stage1_winners = [did for did, _ in doc_scores.most_common(40)]
+
+            for raw_q in plan.lexical_queries[:4]:
+                for op, boost in (("AND", 2.2), ("OR", 1.0)):
+                    fts_expr = sanitize_fts_query(raw_q, operator=op)
+                    if not fts_expr:
+                        continue
+                    # 2A: Scoped a documentos ganadores de Etapa 1 (alta precisión en dossiers).
+                    if stage1_winners:
+                        ph = ",".join("?" for _ in stage1_winners)
+                        try:
+                            scoped_rows = text_conn.execute(
+                                f"""
+                                SELECT block_id, doc_id,
+                                       bm25(blocks_fts, 0.0, 0.0, 0.0, 2.5, 1.0) AS score
+                                FROM blocks_fts
+                                WHERE blocks_fts MATCH ? AND doc_id IN ({ph})
+                                ORDER BY score
+                                LIMIT 45
+                                """,
+                                [fts_expr, *stage1_winners],
+                            ).fetchall()
+                        except sqlite3.OperationalError:
+                            scoped_rows = []
+                        for rank, row in enumerate(scoped_rows, 1):
+                            bid = row["block_id"]
+                            block_to_doc[bid] = row["doc_id"]
+                            block_scores[bid] += (boost * 2.0) / (15.0 + rank)
+
+                    # 2B: Búsqueda global en `blocks_fts` para no perder citas enterradas.
+                    try:
+                        global_rows = text_conn.execute(
+                            """
+                            SELECT block_id, doc_id,
+                                   bm25(blocks_fts, 0.0, 0.0, 0.0, 2.5, 1.0) AS score
+                            FROM blocks_fts
+                            WHERE blocks_fts MATCH ?
+                            ORDER BY score
+                            LIMIT 35
+                            """,
+                            (fts_expr,),
+                        ).fetchall()
+                    except sqlite3.OperationalError:
+                        global_rows = []
+                    for rank, row in enumerate(global_rows, 1):
+                        bid = row["block_id"]
+                        block_to_doc[bid] = row["doc_id"]
+                        block_scores[bid] += boost / (20.0 + rank)
+
+            # Si documentos de un dossier exacto no tuvieron hit de bloque, agrega su primer bloque.
+            docs_with_blocks = set(block_to_doc.values())
+            missing_key_docs = [
+                did
+                for did in (stage1_winners[:15] + sorted(sibling_docs))
+                if did not in docs_with_blocks
+            ]
+            if missing_key_docs:
+                ph = ",".join("?" for _ in missing_key_docs[:25])
+                for row in text_conn.execute(
+                    f"""
+                    SELECT block_id, doc_id
+                    FROM document_blocks
+                    WHERE doc_id IN ({ph}) AND seq = 1
+                    """,
+                    missing_key_docs[:25],
+                ):
+                    bid, did = row["block_id"], row["doc_id"]
+                    block_to_doc[bid] = did
+                    block_scores[bid] += 0.04
+
+            if not block_scores:
+                return []
+
+            # Combina puntuación de bloque + puntuación de documento/dossier Etapa 1.
+            candidate_doc_ids = set(block_to_doc.values())
+            auth_docs = self._authorize_doc_ids(
+                master_conn,
+                candidate_doc_ids,
+                allowed_collections=allowed_collections,
+                case_id=case_id,
+                input_sha=input_sha,
+            )
+            if not auth_docs:
+                return []
+
+            ranked_blocks: list[tuple[float, str]] = []
+            for bid, bscore in block_scores.items():
+                did = block_to_doc[bid]
+                meta = auth_docs.get(did)
+                if meta is None:
+                    continue
+                # Si `normative` tiene su propio carril activo, prioriza aquí `documental`
+                # sin descartar normas que no hayan sido compiladas en norm_v2.
+                year_bonus = 0.08 if (meta.get("year") in plan.year_hints) else 0.0
+                d_bonus = min(1.5, doc_scores.get(did, 0.0) * 0.06)
+                ranked_blocks.append((bscore + d_bonus + year_bonus, bid))
+
+            ranked_blocks.sort(key=lambda x: (-x[0], x[1]))
+            top_bids = [bid for _, bid in ranked_blocks[:45]]
+            score_map = dict((bid, sc) for sc, bid in ranked_blocks[:45])
+            if not top_bids:
+                return []
+
+            ph = ",".join("?" for _ in top_bids)
+            rows = text_conn.execute(
+                f"""
+                SELECT b.block_id, b.doc_id, b.page_no, b.line_start, b.line_end,
+                       b.heading, p.literal_text, p.method, p.needs_review
+                FROM document_blocks b
+                JOIN document_pages p
+                  ON p.doc_id = b.doc_id AND p.page_no = b.page_no
+                WHERE b.block_id IN ({ph})
+                """,
+                top_bids,
+            ).fetchall()
+
+            candidates: list[dict[str, Any]] = []
+            for row in rows:
+                did = row["doc_id"]
+                meta = auth_docs.get(did)
+                if meta is None:
+                    continue
+                lines = row["literal_text"].splitlines()
+                l_start, l_end = int(row["line_start"]), int(row["line_end"])
+                if not (1 <= l_start <= l_end <= len(lines)):
+                    continue
+                literal_quote = "\n".join(lines[l_start - 1 : l_end])
+                if not literal_quote.strip():
+                    continue
+                category = _map_doc_to_fiaga_category(
+                    meta["lane"], meta["doc_family"], meta["title"], meta["logical_path"]
+                )
+                candidates.append(
+                    {
+                        "id": did,
+                        "source_id": did,
+                        "document_id": did,
+                        "version": 1,
+                        "sha256": meta["sha256"],
+                        "chunk_id": f"{did}:{row['page_no']}:{l_start}:{l_end}",
+                        "title": meta["title"],
+                        "filename": meta["original_filename"],
+                        "category": category,
+                        "collection_id": meta["collection_id"],
+                        "case_id": meta["case_id"],
+                        "validity": meta["catalog_validity"],
+                        "is_latest": bool(meta["is_latest"]),
+                        "extraction_status": meta["extract_status"],
+                        "extraction_revision": meta["extractor_version"] or "corpus_text_v1.0",
+                        "page": int(row["page_no"]),
+                        "line_start": l_start,
+                        "line_end": l_end,
+                        "quote": literal_quote,
+                        "method": row["method"],
+                        "needs_review": bool(row["needs_review"] or meta["needs_review"]),
+                        "retrieval_channel": _channel_code(
+                            meta["lane"], meta["doc_family"], bool(meta["case_id"])
+                        ),
+                        "retrieval_score": round(score_map[row["block_id"]], 5),
+                        "retrieval_metadata": {
+                            "lane": meta["lane"],
+                            "doc_family": meta["doc_family"],
+                            "logical_path": meta["logical_path"],
+                            "heading": row["heading"],
+                            "dossiers": meta.get("dossiers", []),
+                            "year": meta.get("year"),
+                        },
+                    }
+                )
+            candidates.sort(key=lambda c: (-c["retrieval_score"], c["chunk_id"]))
+            return candidates
+        finally:
+            text_conn.close()
+
+    def _search_normative(
+        self,
+        master_conn: sqlite3.Connection,
+        plan: QueryPlan,
+        *,
+        allowed_collections: frozenset[str],
+        case_id: str | None,
+        input_sha: str | None,
+    ) -> list[dict[str, Any]]:
+        """Recupera artículos estructurados desde `normativa_estructurada.sqlite` (norm_v2)."""
+        uri = f"file:{self.norm_db.resolve().as_posix()}?mode=ro"
+        norm_conn = sqlite3.connect(uri, uri=True)
+        norm_conn.row_factory = sqlite3.Row
+        try:
+            unit_scores: Counter[str] = Counter()
+            queries = plan.normative_queries or plan.lexical_queries
+            for q_idx, raw_q in enumerate(queries[:4]):
+                for op, boost in (("AND", 2.0), ("OR", 1.0)):
+                    fts_expr = sanitize_fts_query(raw_q, operator=op)
+                    if not fts_expr:
+                        continue
+                    try:
+                        rows = norm_conn.execute(
+                            """
+                            SELECT unit_id,
+                                   bm25(norm_units_fts, 0.0, 0.0, 3.0, 2.5, 1.0, 0.8) AS score
+                            FROM norm_units_fts
+                            WHERE norm_units_fts MATCH ?
+                            ORDER BY score
+                            LIMIT 40
+                            """,
+                            (fts_expr,),
+                        ).fetchall()
+                    except sqlite3.OperationalError:
+                        continue
+                    for rank, row in enumerate(rows, 1):
+                        unit_scores[row["unit_id"]] += (boost / (15.0 + rank)) * (
+                            1.15 if q_idx == 0 else 1.0
+                        )
+
+            if not unit_scores:
+                return []
+
+            top_uids = [uid for uid, _ in unit_scores.most_common(40)]
+            ph = ",".join("?" for _ in top_uids)
+            col_list = sorted(allowed_collections)
+            col_ph = ",".join("?" for _ in col_list)
+
+            # Comprobación estricta de permisos por edición (`norm_document_editions`).
+            sql = f"""
+                SELECT u.unit_id, u.doc_id, u.article_number, u.article_status,
+                       u.article_status_evidence, u.citation_label, u.breadcrumb,
+                       u.any_segment_needs_review,
+                       d.document_id, d.version, d.sha256,
+                       CASE
+                           WHEN d.titulo_completo IS NOT NULL
+                            AND d.titulo_completo != ''
+                            AND d.titulo_completo NOT LIKE '%None%'
+                           THEN d.titulo_completo
+                           ELSE d.titulo_original_bd
+                       END AS title,
+                       d.categoria AS category,
+                       d.catalog_validity, d.is_latest, d.extraction_status,
+                       d.extraction_revision, d.inferred_doc_status, d.norm_role,
+                       d.effective_period_start, d.effective_period_end,
+                       e.collection_id AS auth_collection_id
+                FROM norm_units u
+                JOIN norm_documents d ON d.doc_id = u.doc_id
+                JOIN norm_document_editions e ON e.canonical_doc_id = d.doc_id
+                WHERE u.unit_id IN ({ph})
+                  AND e.collection_id IN ({col_ph})
+                  AND d.is_latest = 1
+                  AND d.catalog_validity != 'superseded'
+            """
+            params: list[Any] = [*top_uids, *col_list]
+            if input_sha:
+                sql += " AND d.sha256 != ?"
+                params.append(input_sha)
+
+            unit_rows: dict[str, dict[str, Any]] = {}
+            for r in norm_conn.execute(sql, params):
+                uid = r["unit_id"]
+                if uid not in unit_rows:
+                    unit_rows[uid] = dict(r)
+            if not unit_rows:
+                return []
+
+            # Verifica además contra corpus_master que ningún sha256 sea PII.
+            pii_shas = {
+                r[0]
+                for r in master_conn.execute(
+                    "SELECT sha256 FROM documents WHERE sensitivity = 'restricted_pii'"
+                )
+            }
+
+            candidates: list[dict[str, Any]] = []
+            for uid, uinfo in unit_rows.items():
+                if uinfo["sha256"] in pii_shas:
+                    continue
+                segs = norm_conn.execute(
+                    """
+                    SELECT seq, source_id, page, line_start, line_end, method,
+                           needs_review, literal_text
+                    FROM norm_unit_segments
+                    WHERE unit_id = ?
+                    ORDER BY seq
+                    """,
+                    (uid,),
+                ).fetchall()
+                if not segs:
+                    continue
+                # Conserva el segmento literal exacto (o varios contiguos si caben en 1 página).
+                first = segs[0]
+                same_page = [s for s in segs if s["page"] == first["page"]]
+                literal_quote = "\n".join(s["literal_text"] for s in same_page)
+                if not literal_quote.strip():
+                    continue
+                l_start = int(same_page[0]["line_start"])
+                l_end = int(same_page[-1]["line_end"])
+                score = float(unit_scores[uid])
+                if uinfo["inferred_doc_status"] == "vigente_inferida":
+                    score *= 1.15
+                elif uinfo["inferred_doc_status"] == "derogada_o_sustituida":
+                    score *= 0.72
+                if uinfo["article_status"] == "derogado":
+                    score *= 0.70
+
+                src_id = str(uinfo["document_id"] or uinfo["doc_id"])
+                candidates.append(
+                    {
+                        "id": src_id,
+                        "source_id": src_id,
+                        "document_id": src_id,
+                        "version": int(uinfo["version"] or 1),
+                        "sha256": uinfo["sha256"],
+                        "chunk_id": f"{src_id}:{first['page']}:{l_start}:{l_end}",
+                        "title": uinfo["title"],
+                        "filename": f"{uinfo['title']}.pdf",
+                        "category": uinfo["category"] or "institutional_norm",
+                        "collection_id": uinfo["auth_collection_id"],
+                        "case_id": None,
+                        "validity": uinfo["catalog_validity"] or "unknown",
+                        "is_latest": bool(uinfo["is_latest"]),
+                        "extraction_status": uinfo["extraction_status"] or "ready",
+                        "extraction_revision": uinfo["extraction_revision"] or "norm_v2",
+                        "page": int(first["page"]),
+                        "line_start": l_start,
+                        "line_end": l_end,
+                        "quote": literal_quote,
+                        "method": first["method"] or "native",
+                        "needs_review": bool(
+                            uinfo["any_segment_needs_review"] or first["needs_review"]
+                        ),
+                        "retrieval_channel": "N_v2",
+                        "retrieval_score": round(score, 5),
+                        "retrieval_metadata": {
+                            "lane": "normative",
+                            "unit_id": uid,
+                            "citation_label": uinfo["citation_label"],
+                            "breadcrumb": uinfo["breadcrumb"],
+                            "article_number": uinfo["article_number"],
+                            "article_status": uinfo["article_status"],
+                            "article_status_evidence": uinfo["article_status_evidence"],
+                            "inferred_doc_status": uinfo["inferred_doc_status"],
+                            "norm_role": uinfo["norm_role"],
+                            "effective_period_start": uinfo["effective_period_start"],
+                            "effective_period_end": uinfo["effective_period_end"],
+                        },
+                    }
+                )
+            candidates.sort(key=lambda c: (-c["retrieval_score"], c["chunk_id"]))
+            return candidates
+        finally:
+            norm_conn.close()
+
+    def _search_tabular(
+        self,
+        master_conn: sqlite3.Connection,
+        plan: QueryPlan,
+        *,
+        allowed_collections: frozenset[str],
+        case_id: str | None,
+        input_sha: str | None,
+    ) -> list[dict[str, Any]]:
+        """Recupera filas exactas de Excel/CSV desde `tabular_store.sqlite`."""
+        tab_conn = open_tabular_store(self.tabular_db, readonly=True)
+        try:
+            sheet_boost: Counter[str] = Counter()
+            row_scores: Counter[tuple[str, int]] = Counter()
+            row_to_doc: dict[tuple[str, int], str] = {}
+
+            queries = plan.tabular_queries or plan.lexical_queries
+            # Paso 1: Identifica hojas relevantes por nombre/columnas (`sheets_fts`).
+            for raw_q in queries[:3]:
+                fts_expr = sanitize_fts_query(raw_q, operator="OR")
+                if not fts_expr:
+                    continue
+                try:
+                    for rank, srow in enumerate(
+                        tab_conn.execute(
+                            """
+                            SELECT sheet_id,
+                                   bm25(sheets_fts, 0.0, 0.0, 3.0, 2.5, 2.5, 1.0) AS score
+                            FROM sheets_fts
+                            WHERE sheets_fts MATCH ?
+                            ORDER BY score
+                            LIMIT 25
+                            """,
+                            (fts_expr,),
+                        ),
+                        1,
+                    ):
+                        sheet_boost[srow["sheet_id"]] += 1.0 / (15.0 + rank)
+                except sqlite3.OperationalError:
+                    continue
+
+            # Paso 2: Busca filas exactas (`rows_fts`) por entidades exactas + consultas tabulares.
+            row_search_inputs = [val for _et, val in plan.exact_entities[:6]] + list(queries[:3])
+            for idx, raw_q in enumerate(row_search_inputs):
+                op = "AND" if idx < len(plan.exact_entities) else "AND"
+                for try_op, boost in ((op, 2.2), ("OR", 1.0)):
+                    fts_expr = sanitize_fts_query(raw_q, operator=try_op)
+                    if not fts_expr:
+                        continue
+                    try:
+                        matches = tab_conn.execute(
+                            """
+                            SELECT sheet_id, doc_id, excel_row_num, bm25(rows_fts) AS score
+                            FROM rows_fts
+                            WHERE rows_fts MATCH ?
+                            ORDER BY score
+                            LIMIT 30
+                            """,
+                            (fts_expr,),
+                        ).fetchall()
+                    except sqlite3.OperationalError:
+                        continue
+                    for rank, mrow in enumerate(matches, 1):
+                        key = (mrow["sheet_id"], int(mrow["excel_row_num"]))
+                        row_to_doc[key] = mrow["doc_id"]
+                        row_scores[key] += (boost / (15.0 + rank)) * (
+                            1.5 if idx < len(plan.exact_entities) else 1.0
+                        )
+                    if matches and try_op == "AND":
+                        break
+
+            if not row_scores:
+                return []
+
+            auth_docs = self._authorize_doc_ids(
+                master_conn,
+                set(row_to_doc.values()),
+                allowed_collections=allowed_collections,
+                case_id=case_id,
+                input_sha=input_sha,
+            )
+            if not auth_docs:
+                return []
+
+            ranked: list[tuple[float, tuple[str, int]]] = []
+            for key, rscore in row_scores.items():
+                did = row_to_doc[key]
+                meta = auth_docs.get(did)
+                if meta is None:
+                    continue
+                matrix_bonus = 0.25 if meta["sensitivity"] == "control_matrix" else 0.0
+                s_bonus = sheet_boost.get(key[0], 0.0) * 0.5
+                ranked.append((rscore + matrix_bonus + s_bonus, key))
+
+            ranked.sort(key=lambda x: (-x[0], x[1]))
+            top_items = ranked[:35]
+
+            sheet_ids = sorted({k[0] for _, k in top_items})
+            sh_ph = ",".join("?" for _ in sheet_ids)
+            sheet_info = {
+                r["sheet_id"]: dict(r)
+                for r in tab_conn.execute(
+                    f"""
+                    SELECT sheet_id, doc_id, sheet_index, sheet_name, header_row_num,
+                           row_count, columns_json
+                    FROM workbook_sheets
+                    WHERE sheet_id IN ({sh_ph})
+                    """,
+                    sheet_ids,
+                )
+            }
+
+            candidates: list[dict[str, Any]] = []
+            for sc, (sid, rnum) in top_items:
+                sinfo = sheet_info.get(sid)
+                if not sinfo:
+                    continue
+                did = sinfo["doc_id"]
+                meta = auth_docs.get(did)
+                if not meta:
+                    continue
+                row_rec = tab_conn.execute(
+                    "SELECT row_json, row_text FROM sheet_rows "
+                    "WHERE sheet_id = ? AND excel_row_num = ?",
+                    (sid, rnum),
+                ).fetchone()
+                if not row_rec:
+                    continue
+                quote = f"Hoja: {sinfo['sheet_name']} (fila Excel {rnum})\n{row_rec['row_text']}"
+                candidates.append(
+                    {
+                        "id": did,
+                        "source_id": did,
+                        "document_id": did,
+                        "version": 1,
+                        "sha256": meta["sha256"],
+                        "chunk_id": f"{did}:s{sinfo['sheet_index']}:r{rnum}",
+                        "title": meta["title"],
+                        "filename": meta["original_filename"],
+                        "category": "historical_attachment",
+                        "collection_id": meta["collection_id"],
+                        "case_id": meta["case_id"],
+                        "validity": meta["catalog_validity"],
+                        "is_latest": bool(meta["is_latest"]),
+                        "extraction_status": meta["extract_status"],
+                        "extraction_revision": meta["extractor_version"] or "corpus_tabular_v1.0",
+                        "page": int(sinfo["sheet_index"]),
+                        "line_start": rnum,
+                        "line_end": rnum,
+                        "quote": quote,
+                        "method": "tabular",
+                        "needs_review": False,
+                        "retrieval_channel": "T_v2",
+                        "retrieval_score": round(sc, 5),
+                        "retrieval_metadata": {
+                            "lane": "tabular",
+                            "sheet_id": sid,
+                            "sheet_name": sinfo["sheet_name"],
+                            "excel_row_num": rnum,
+                            "header_row_num": sinfo["header_row_num"],
+                            "sheet_total_rows": sinfo["row_count"],
+                            "logical_path": meta["logical_path"],
+                            "dossiers": meta.get("dossiers", []),
+                            "row_data": json.loads(row_rec["row_json"]),
+                        },
+                    }
+                )
+            return candidates
+        finally:
+            tab_conn.close()
+
+    def _fuse_and_cap_lanes(
+        self,
+        lane_candidates: dict[str, list[dict[str, Any]]],
+        *,
+        plan: QueryPlan,
+        pool_limit: int,
+        max_per_doc: int,
+    ) -> list[dict[str, Any]]:
+        """Fusiona carriles con cuotas equilibradas y tope por documento (diversidad)."""
+        active_lanes = [ln for ln in plan.lanes if lane_candidates.get(ln)]
+        if not active_lanes:
+            return []
+
+        # Deduplica chunk_id globalmente y limita repeticiones por doc_id.
+        selected: list[dict[str, Any]] = []
+        seen_chunks: set[str] = set()
+        per_doc_counts: Counter[str] = Counter()
+        cursors = {ln: 0 for ln in active_lanes}
+
+        # Patrón de turnos ponderado: prioriza el primer carril y asegura presencia de los demás.
+        turn_cycle: list[str] = []
+        for ln in active_lanes:
+            weight = 3 if ln == "documental" else 2
+            turn_cycle.extend([ln] * weight)
+
+        stalled = 0
+        idx = 0
+        while len(selected) < pool_limit and stalled < len(turn_cycle):
+            ln = turn_cycle[idx % len(turn_cycle)]
+            idx += 1
+            items = lane_candidates[ln]
+            picked = False
+            while cursors[ln] < len(items):
+                cand = items[cursors[ln]]
+                cursors[ln] += 1
+                cid = cand["chunk_id"]
+                did = cand["source_id"]
+                if cid in seen_chunks or per_doc_counts[did] >= max_per_doc:
+                    continue
+                selected.append(cand)
+                seen_chunks.add(cid)
+                per_doc_counts[did] += 1
+                picked = True
+                break
+            stalled = 0 if picked else stalled + 1
+        return selected
+
+    def _final_safety_check(
+        self,
+        candidates: list[dict[str, Any]],
+        *,
+        allowed_collections: frozenset[str],
+        case_id: str | None,
+        input_sha: str | None,
+    ) -> list[dict[str, Any]]:
+        safe: list[dict[str, Any]] = []
+        for c in candidates:
+            if c.get("collection_id") not in allowed_collections:
+                raise ValueError("Fuga de alcance detectada en UnifiedRetriever.")
+            if c.get("case_id") not in (None, case_id):
+                raise ValueError("Fuga de expediente privado detectada en UnifiedRetriever.")
+            if input_sha and c.get("sha256") == input_sha:
+                continue
+            if not (c.get("quote") or "").strip():
+                continue
+            safe.append(c)
+        return safe
+
+    def query_tabular_sheet(
+        self,
+        sheet_id: str,
+        *,
+        allowed_collection_ids: Iterable[str] | None = None,
+        case_id: str | None = None,
+        equals_filters: dict[str, str] | None = None,
+        contains_filters: dict[str, str] | None = None,
+        sum_column: str | None = None,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        """Consulta analítica segura (solo lectura) sobre una hoja exacta de `tabular_store`."""
+        master_conn = open_corpus_master(self.master_db, readonly=True)
+        tab_conn = open_tabular_store(self.tabular_db, readonly=True)
+        try:
+            sinfo = tab_conn.execute(
+                """
+                SELECT s.sheet_id, s.doc_id, s.sheet_name, s.header_row_num,
+                       s.row_count, s.columns_json, w.filename
+                FROM workbook_sheets s
+                JOIN workbooks w ON w.doc_id = s.doc_id
+                WHERE s.sheet_id = ?
+                """,
+                (sheet_id,),
+            ).fetchone()
+            if not sinfo:
+                raise ValueError(f"Hoja no encontrada: {sheet_id}")
+
+            allowed_cols = self._resolve_allowed_collections(master_conn, allowed_collection_ids)
+            auth = self._authorize_doc_ids(
+                master_conn,
+                {sinfo["doc_id"]},
+                allowed_collections=allowed_cols,
+                case_id=case_id,
+                input_sha=None,
+            )
+            if sinfo["doc_id"] not in auth:
+                raise PermissionError(f"Hoja fuera del alcance autorizado o PII: {sheet_id}")
+
+            eq_f = {k: fold_ascii(v).lower().strip() for k, v in (equals_filters or {}).items()}
+            ct_f = {k: fold_ascii(v).lower().strip() for k, v in (contains_filters or {}).items()}
+
+            matched_rows: list[dict[str, Any]] = []
+            total_matches = 0
+            sum_total = 0.0
+            sum_numeric_count = 0
+
+            for r in tab_conn.execute(
+                "SELECT excel_row_num, row_json FROM sheet_rows "
+                "WHERE sheet_id = ? ORDER BY excel_row_num",
+                (sheet_id,),
+            ):
+                data = json.loads(r["row_json"])
+                ok = True
+                for col, expected in eq_f.items():
+                    if fold_ascii(str(data.get(col, ""))).lower().strip() != expected:
+                        ok = False
+                        break
+                if not ok:
+                    continue
+                for col, needle in ct_f.items():
+                    if needle not in fold_ascii(str(data.get(col, ""))).lower():
+                        ok = False
+                        break
+                if not ok:
+                    continue
+
+                total_matches += 1
+                if sum_column and sum_column in data:
+                    num = _parse_number(str(data[sum_column]))
+                    if num is not None:
+                        sum_total += num
+                        sum_numeric_count += 1
+                if len(matched_rows) < limit:
+                    matched_rows.append({"excel_row_num": r["excel_row_num"], "data": data})
+
+            return {
+                "sheet_id": sheet_id,
+                "doc_id": sinfo["doc_id"],
+                "filename": sinfo["filename"],
+                "sheet_name": sinfo["sheet_name"],
+                "columns": json.loads(sinfo["columns_json"]),
+                "sheet_total_rows": sinfo["row_count"],
+                "matched_count": total_matches,
+                "sum_column": sum_column,
+                "sum_total": round(sum_total, 2) if sum_column else None,
+                "sum_numeric_count": sum_numeric_count if sum_column else None,
+                "rows": matched_rows,
+            }
+        finally:
+            tab_conn.close()
+            master_conn.close()
+
+
+def _parse_number(raw: str) -> float | None:
+    cleaned = re.sub(r"[^\d,.\-]", "", raw or "")
+    if not cleaned or cleaned in {"-", ".", ","}:
+        return None
+    if "," in cleaned and "." in cleaned:
+        if cleaned.rfind(",") > cleaned.rfind("."):
+            cleaned = cleaned.replace(".", "").replace(",", ".")
+        else:
+            cleaned = cleaned.replace(",", "")
+    elif "," in cleaned and len(cleaned.rsplit(",", 1)[1]) in {1, 2}:
+        cleaned = cleaned.replace(",", ".")
+    else:
+        cleaned = cleaned.replace(",", "")
+    try:
+        return float(cleaned)
+    except ValueError:
+        return None
+
+
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Prueba de consulta sobre UnifiedRetriever.")
+    parser.add_argument("query", help="Consulta PQRS o pregunta a recuperar.")
+    parser.add_argument("--corpus-dir", type=Path, default=Path(r"D:\fiaga_corpus"))
+    parser.add_argument("--limit", type=int, default=12)
+    parser.add_argument("--lanes", default=None, help="Opcional: documental,tabular,normative")
+    parser.add_argument("--ai", action="store_true", help="Activa planificador y reranker OpenAI.")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parse_args(argv)
+    planner = reranker = None
+    if args.ai:
+        from .config import Settings
+
+        settings = Settings.load()
+        if settings.api_key:
+            planner = OpenAIQueryPlanner(settings.api_key, settings.model)
+            reranker = OpenAIReranker(settings.api_key, settings.model)
+    lanes = tuple(x.strip() for x in args.lanes.split(",") if x.strip()) if args.lanes else None
+    with UnifiedRetriever(args.corpus_dir, planner=planner, reranker=reranker) as retriever:
+        res = retriever.retrieve(
+            args.query,
+            limit=args.limit,
+            lanes=lanes,
+            use_ai_planner=bool(planner),
+            use_ai_reranker=bool(reranker),
+        )
+    summary = {
+        "diagnostics": res.diagnostics,
+        "plan": {
+            "lanes": list(res.plan.lanes),
+            "exact_entities": [list(p) for p in res.plan.exact_entities],
+            "lexical_queries": list(res.plan.lexical_queries),
+            "tabular_queries": list(res.plan.tabular_queries),
+            "normative_queries": list(res.plan.normative_queries),
+        },
+        "top_candidates": [
+            {
+                "channel": c["retrieval_channel"],
+                "score": c["retrieval_score"],
+                "title": c["title"],
+                "collection": c["collection_id"],
+                "page": c["page"],
+                "lines": f"{c['line_start']}-{c['line_end']}",
+                "chunk_id": c["chunk_id"],
+                "dossiers": (c.get("retrieval_metadata") or {}).get("dossiers", []),
+                "snippet": c["quote"][:220].replace("\n", " "),
+            }
+            for c in res.candidates
+        ],
+    }
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
