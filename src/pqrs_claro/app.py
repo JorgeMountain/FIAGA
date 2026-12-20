@@ -14,6 +14,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .case_lifecycle import case_busy, lifecycle_router
 from .config import ROOT, Settings
+from .corpus_bridge import UnifiedCorpusBridge
 from .document_view import document_view_router
 from .draft_api import draft_router
 from .draft_service import DraftService
@@ -116,7 +117,15 @@ def create_app(
     if source_extractor is None:
         source_ocr = create_local_ocr("indra")
         source_extractor = PDFExtractor(source_ocr)
-    library = SourceLibrary(settings.data_dir, source_extractor)
+    corpus = None
+    if settings.effective_retrieval_mode == "unified_v2":
+        corpus = UnifiedCorpusBridge(settings.resolved_corpus_dir)
+        if settings.retrieval_mode == "unified_v2" and not corpus.is_ready():
+            raise DomainError(
+                "El modo unified_v2 requiere corpus_master.sqlite y corpus_text.sqlite "
+                "en PQRS_CLARO_CORPUS_DIR."
+            )
+    library = SourceLibrary(settings.data_dir, source_extractor, corpus=corpus)
     library_preparation = SourcePreparation(library)
     semantic_preparation = SemanticPreparation(library)
     verifications = SourceVerificationStore(settings.data_dir, library, store)
@@ -390,6 +399,8 @@ def create_app(
                 if settings.initial_classification_provider == "jev" else settings.model),
             initial_classification_ready=(bool(get_jev_classification_key())
                 if settings.initial_classification_provider == "jev" else bool(settings.api_key)),
+            retrieval_mode=settings.effective_retrieval_mode,
+            unified_corpus_ready=bool(corpus and corpus.is_ready()),
             environment_label=settings.environment_label,
         )
 

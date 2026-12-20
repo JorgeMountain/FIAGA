@@ -1,6 +1,7 @@
 """Sesión de recuperación de un escrito. Única vía de búsqueda de la aplicación."""
 
 from threading import RLock
+from types import SimpleNamespace
 
 from .periods import extract_periods
 from .ra_completion import complete_requirements
@@ -200,12 +201,168 @@ def _period_ties(request, selected, labels):
                 selected[i] = row
 
 
+class UnifiedSearchSession:
+    """Sesión de búsqueda unificada en disco (UnifiedRetriever + evidencia local del caso)."""
+
+    def __init__(
+        self,
+        rows,
+        requests,
+        retriever,
+        *,
+        corpus_eligible_count: int = 0,
+        input_sha: str | None = None,
+        titles=None,
+        local_session=None,
+        use_ai_planner: bool = False,
+        use_ai_reranker: bool = False,
+    ):
+        self.rows = rows
+        self.retriever = retriever
+        self.corpus_eligible_count = int(corpus_eligible_count)
+        self.input_sha = input_sha
+        self.titles = titles or {}
+        self._local_session = local_session
+        self.use_ai_planner = bool(use_ai_planner)
+        self.use_ai_reranker = bool(use_ai_reranker)
+        if not requests:
+            raise ValueError("El escrito no tiene solicitudes para buscar.")
+        self.scope = _scope(requests[0])
+        case_id, allowed = self.scope
+        scope = {"case_id": case_id, "allowed_collection_ids": allowed}
+        if any(not source_in_scope(scope, row) for row in rows):
+            raise ValueError("El índice contiene una fuente fuera del ámbito permitido.")
+        self.texts = {q["id"]: query_text(q, self.titles.get(q["id"])) for q in requests}
+        self.parents = {q["id"]: q.get("parent_id") for q in requests}
+        if len(self.texts) != len(requests) or any(_scope(q) != self.scope for q in requests):
+            raise ValueError("Solicitudes repetidas o con permisos diferentes.")
+        self.has_searchable_sources = bool(rows or self.corpus_eligible_count > 0)
+        self.diagnostics = {
+            "engine": "unified_v2",
+            "corpus_eligible_docs": self.corpus_eligible_count,
+            "local_rows": len(rows),
+            "ai_planner": self.use_ai_planner,
+            "ai_reranker": self.use_ai_reranker,
+        }
+        self.semantic = SimpleNamespace(
+            warning=None,
+            vector_key=None,
+            diagnostics={
+                "engine": "unified_v2",
+                "prepared": True,
+                "complete": True,
+                "budget_exhausted": False,
+                "matrix_cache_bytes": 0,
+                "corpus_eligible_docs": self.corpus_eligible_count,
+                "local_rows": len(rows),
+            },
+        )
+
+    def _validate_request(self, request):
+        text = query_text(request, self.titles.get(request["id"]))
+        parent = self.parents.get(request["id"])
+        if (
+            _scope(request) != self.scope
+            or self.texts.get(request["id"]) != text
+            or request.get("parent_id") != parent
+        ):
+            raise ValueError("La solicitud o el ámbito de búsqueda cambió durante el análisis.")
+        return text, parent
+
+    def retrieve(self, request, limit=24, *, sector_labels=None):
+        text, parent = self._validate_request(request)
+        case_id, allowed = self.scope
+        unified_candidates = []
+        if self.corpus_eligible_count > 0 and allowed:
+            result = self.retriever.retrieve(
+                text,
+                limit=limit,
+                case_id=case_id,
+                allowed_collection_ids=allowed,
+                input_sha=self.input_sha,
+                use_ai_planner=self.use_ai_planner,
+                use_ai_reranker=self.use_ai_reranker,
+            )
+            unified_candidates = list(result.candidates)
+            if not unified_candidates and parent and parent in self.texts:
+                parent_res = self.retriever.retrieve(
+                    self.texts[parent],
+                    limit=limit,
+                    case_id=case_id,
+                    allowed_collection_ids=allowed,
+                    input_sha=self.input_sha,
+                    use_ai_planner=False,
+                    use_ai_reranker=False,
+                )
+                for row in parent_res.candidates:
+                    row["retrieval_channel"] = f"{row['retrieval_channel']}_parent"
+                unified_candidates = list(parent_res.candidates)
+
+        local_candidates = []
+        if self._local_session is not None:
+            local_candidates = retrieve(
+                request,
+                self._local_session.rows,
+                limit=limit,
+                index=self._local_session,
+                semantic=self._local_session.semantic,
+                sector_labels=sector_labels,
+            )
+
+        # Fusiona evidencia privada del caso + corpus unificado + biblioteca local sin duplicados.
+        merged = []
+        seen_chunk_ids = set()
+        seen_spans = set()
+
+        def _append(item):
+            cid = item["chunk_id"]
+            span = (
+                item.get("sha256"),
+                item.get("page"),
+                item.get("line_start"),
+                item.get("line_end"),
+            )
+            if cid in seen_chunk_ids or (span[0] and span in seen_spans):
+                return
+            seen_chunk_ids.add(cid)
+            if span[0]:
+                seen_spans.add(span)
+            merged.append(item)
+
+        case_private = [
+            c for c in local_candidates
+            if c.get("case_id") is not None or c.get("category") == "case_evidence"
+        ]
+        other_local = [
+            c for c in local_candidates
+            if c.get("case_id") is None and c.get("category") != "case_evidence"
+        ]
+        for c in case_private:
+            _append(c)
+        for c in unified_candidates:
+            _append(c)
+        for c in other_local:
+            _append(c)
+
+        if any(not source_in_scope(request, row) for row in merged):
+            raise ValueError("La búsqueda produjo una fuente fuera del ámbito permitido.")
+        _period_ties(request, merged, sector_labels)
+        return merged[:limit]
+
+    def close(self):
+        close_fn = getattr(self.retriever, "close", None)
+        if callable(close_fn):
+            close_fn()
+
+
 def retrieve(request, chunks, limit=24, *, index, semantic=None, sector_labels=None):
     """Los permisos se comprueban otra vez al entregar las citas al lector."""
     if chunks is not index.rows or semantic is not index.semantic:
         raise ValueError("Los pasajes o el modelo no corresponden a la sesión de búsqueda.")
     if limit <= 0:
         return []
+    if hasattr(index, "retrieve"):
+        return index.retrieve(request, limit=limit, sector_labels=sector_labels)
     selected = index.find(request)
     selected = complete_requirements(
         request, selected, index.compiled, expanded=bool(index.titles.get(request["id"])),

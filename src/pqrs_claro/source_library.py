@@ -291,11 +291,12 @@ class _SearchRows(list):
 
 
 class SourceLibrary:
-    def __init__(self, data_dir, pdf_extractor):
+    def __init__(self, data_dir, pdf_extractor, *, corpus=None):
         self.root = Path(data_dir) / "library"
         self.root.mkdir(parents=True, exist_ok=True)
         self.db = Path(data_dir) / "biblioteca.sqlite"
         self.pdf_extractor = pdf_extractor
+        self.corpus = corpus
         self.lock = threading.RLock()
         self._labels_cache_lock = threading.RLock()
         self._labels_cache_rev = None
@@ -788,6 +789,9 @@ class SourceLibrary:
                 f"AND {_VISIBLE_SOURCE}", {"source_id": source_id, "case_id": case_id},
             ).fetchone()
         if not row:
+            if self.corpus is not None and self.corpus.has_source(source_id):
+                allowed = self.linked_collections(case_id) if case_id is not None else None
+                return self.corpus.get(source_id, case_id=case_id, allowed_collections=allowed)
             raise KeyError("Fuente no encontrada en este expediente.")
         source, pages = json.loads(row[0]), json.loads(row[1])
         source["is_latest"] = source["version"] == row[2]
@@ -798,10 +802,15 @@ class SourceLibrary:
         if not source_ids:
             return set()
         with self.connect() as conn:
-            return {row[0] for row in conn.execute(
+            found = {row[0] for row in conn.execute(
                 "SELECT s.id FROM sources s WHERE s.id IN (SELECT value FROM json_each(:ids)) "
                 f"AND {_VISIBLE_SOURCE}", {"case_id": case_id, "ids": json.dumps(list(source_ids))},
             )}
+        missing = set(source_ids) - found
+        if missing and self.corpus is not None:
+            allowed = self.linked_collections(case_id) if case_id is not None else None
+            found.update(self.corpus.visible_source_ids(missing, case_id, allowed))
+        return found
 
     def scoped(self, case_id, *, evidence_only=False):
         """Filter in SQLite before decoding metadata; preserve catalog order and scope."""
@@ -850,13 +859,29 @@ class SourceLibrary:
 
         def current():
             selected = self._scoped_sources(case_id, evidence_only=True, source_ids=wanted)
-            if {s["id"] for s in selected} != wanted:
+            local_ids = {s["id"] for s in selected}
+            missing = wanted - local_ids
+            corpus_sources = []
+            if missing and self.corpus is not None:
+                try:
+                    corpus_sources, _ = self.corpus.resolve_selected(
+                        missing,
+                        case_id,
+                        self.linked_collections(case_id),
+                        chunk_ids=(),
+                        verify_sha=True,
+                    )
+                except (PermissionError, KeyError) as exc:
+                    raise SourceScopeError(
+                        "Una fuente seleccionada ya no pertenece al expediente."
+                    ) from exc
+            if (local_ids | {s["id"] for s in corpus_sources}) != wanted:
                 raise SourceScopeError("Una fuente seleccionada ya no pertenece al expediente.")
-            return selected
+            return selected, corpus_sources
 
-        sources = current()
+        sources, corpus_sources = current()
         self.verify_originals(sources)
-        if current() != sources:
+        if current() != (sources, corpus_sources):
             raise SourceScopeError("Las fuentes cambiaron durante la comprobación.")
 
     def original(self, source_id, case_id=None):
@@ -869,6 +894,9 @@ class SourceLibrary:
                 {"source_id": source_id, "case_id": case_id},
             ).fetchone()
         if not row:
+            if self.corpus is not None and self.corpus.has_source(source_id):
+                allowed = self.linked_collections(case_id) if case_id is not None else None
+                return self.corpus.original(source_id, case_id=case_id, allowed_collections=allowed)
             raise KeyError("Fuente no encontrada en este expediente.")
         filename, expected_hash = row
         path = self.root / source_id / ("original" + Path(filename).suffix.lower())
@@ -913,8 +941,15 @@ class SourceLibrary:
         sha = hashlib.sha256(data).hexdigest()
 
         def _validate_target():
-            if collection_id and collection_id not in {c["id"] for c in self.collections()}:
-                raise KeyError("Colección no encontrada.")
+            if collection_id:
+                with self.connect() as conn:
+                    local_cols = {r[0] for r in conn.execute("SELECT id FROM source_collections")}
+                if collection_id not in local_cols:
+                    if self.corpus is not None and collection_id in self.corpus.collection_ids():
+                        raise DomainError(
+                            "Las colecciones del corpus unificado son de solo lectura."
+                        )
+                    raise KeyError("Colección no encontrada.")
             previous = (
                 [s for s in self.list(case_id) if s["document_id"] == document_id]
                 if document_id
@@ -1156,23 +1191,41 @@ class SourceLibrary:
             for offset in range(0, len(sources), 256):
                 list(workers.map(verify, sources[offset:offset + 256]))
 
-    def snapshot(self, case_id, *, source_ids=None, for_search=False, previous=None):
+    def snapshot(
+        self, case_id, *, source_ids=None, chunk_ids=None, for_search=False, previous=None
+    ):
         if for_search and source_ids is None:
             return self._search_snapshot(case_id, previous)
         with self.lock:
+            corpus_sources, corpus_chunks = [], []
             if source_ids is None:
                 sources = self.eligible(case_id)
             else:
                 wanted = set(source_ids)
                 sources = self._scoped_sources(case_id, evidence_only=True, source_ids=wanted)
-                if wanted.difference(source["id"] for source in sources):
+                missing = wanted.difference(source["id"] for source in sources)
+                if missing and self.corpus is not None:
+                    try:
+                        corpus_sources, corpus_chunks = self.corpus.resolve_selected(
+                            missing,
+                            case_id,
+                            self.linked_collections(case_id),
+                            chunk_ids=chunk_ids,
+                            verify_sha=True,
+                        )
+                    except (PermissionError, KeyError) as exc:
+                        raise SourceScopeError(
+                            "Una fuente seleccionada ya no pertenece al expediente."
+                        ) from exc
+                    missing = missing.difference(source["id"] for source in corpus_sources)
+                if missing:
                     raise SourceScopeError("Una fuente seleccionada ya no pertenece al expediente.")
-            source_ids = [s["id"] for s in sources]
+            local_source_ids = [s["id"] for s in sources]
             pages = {}
             with self.connect() as conn:
                 # Bound the parameters and memory even when a case links a large collection.
-                for offset in range(0, len(source_ids), 400):
-                    batch = source_ids[offset:offset + 400]
+                for offset in range(0, len(local_source_ids), 400):
+                    batch = local_source_ids[offset:offset + 400]
                     rows = conn.execute(
                         "SELECT id,pages FROM sources WHERE id IN ("
                         + ",".join("?" for _ in batch) + ")", batch,
@@ -1182,7 +1235,7 @@ class SourceLibrary:
             chunks = []
             for source in sources:
                 chunks.extend(make_chunks(source, pages[source["id"]]))
-            return sources, chunks
+            return sources + corpus_sources, chunks + corpus_chunks
 
     def _search_snapshot(self, case_id, previous):
         """El servicio comprueba la generación de nuevo antes de consumir el resultado."""
@@ -1247,6 +1300,11 @@ class SourceLibrary:
         collections = [json.loads(row[0]) for row in rows]
         for collection in collections:
             collection["extraction_counts"] = dict(counts.get(collection["id"], {}))
+        if self.corpus is not None:
+            existing_ids = {collection["id"] for collection in collections}
+            for col in self.corpus.collections():
+                if col["id"] not in existing_ids:
+                    collections.append(col)
         return collections
 
     def save_collection(self, collection):
@@ -1293,9 +1351,14 @@ class SourceLibrary:
                 "SELECT 1 FROM case_source_collections WHERE case_id=? LIMIT 1", (case_id,),
             ).fetchone():
                 return
+            default_ids = list(intake_default_collection_ids(conn))
+            if self.corpus is not None:
+                for cid in self.corpus.default_intake_collection_ids():
+                    if cid not in default_ids:
+                        default_ids.append(cid)
             conn.executemany(
-                "INSERT INTO case_source_collections VALUES (?,?)",
-                [(case_id, cid) for cid in intake_default_collection_ids(conn)],
+                "INSERT OR IGNORE INTO case_source_collections VALUES (?,?)",
+                [(case_id, cid) for cid in default_ids],
             )
 
     def legacy_collection_groups(self, case_id):
@@ -1309,6 +1372,8 @@ class SourceLibrary:
         with self.lock, self.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             available = {row[0] for row in conn.execute("SELECT id FROM source_collections")}
+            if self.corpus is not None:
+                available.update(self.corpus.collection_ids())
             if not selected <= available:
                 raise DomainError("No se encontró una de las colecciones seleccionadas.")
             current = {row[0] for row in conn.execute(

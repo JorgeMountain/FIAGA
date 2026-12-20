@@ -21,7 +21,6 @@ from .source_library import SourceScopeError, digest
 from .source_service import (
     _library_legacy_labels_digest,
     _library_retrieval_labels_digest,
-    retrieval_signature,
 )
 from .source_validity import case_reference_date, effective_case_reference_date
 from .storage import Conflict, now
@@ -143,7 +142,7 @@ class DraftService:
             "initial_review": intake.saved(case_id) if intake and intake.required(case) else None,
             "management": self.cases.management.get(case_id) if self.cases.management else None,
             "model": self.settings.model,
-            "retrieval": retrieval_signature(self.settings.data_dir),
+            "retrieval": self.sources_service.retrieval_signature(),
             "reader_policy": self.sources_service.reader_policy(),
         })
 
@@ -251,8 +250,28 @@ class DraftService:
             selected = {source["source_id"] for finding in findings
                         for source in [*finding.get("supports", []),
                                        *finding.get("candidate_documents", [])]}
+            selected_chunks = {
+                s["chunk_id"]
+                for finding in findings
+                for s in finding.get("supports", [])
+                if s.get("chunk_id")
+            } | {
+                frag["chunk_id"]
+                for finding in findings
+                for doc in finding.get("candidate_documents", [])
+                for frag in doc.get("chunks", [])
+                if frag.get("chunk_id")
+            }
             try:
-                _, chunks = self.library.snapshot(case_id, source_ids=selected)
+                has_corpus_ids = getattr(self.library, "corpus", None) is not None and any(
+                    isinstance(sid, str) and sid.startswith("doc_") for sid in selected
+                )
+                if has_corpus_ids:
+                    _, chunks = self.library.snapshot(
+                        case_id, source_ids=selected, chunk_ids=selected_chunks
+                    )
+                else:
+                    _, chunks = self.library.snapshot(case_id, source_ids=selected)
             except SourceScopeError as exc:
                 raise Conflict(str(exc)) from exc
             by_chunk = {chunk["chunk_id"]: chunk for chunk in chunks}

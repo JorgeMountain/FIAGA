@@ -34,7 +34,13 @@ from .source_resident_cache import (
     corpus_key,
     estimate_text_bytes,
 )
-from .source_search import DenseCache, SearchSession, authorized_rows, retrieve
+from .source_search import (
+    DenseCache,
+    SearchSession,
+    UnifiedSearchSession,
+    authorized_rows,
+    retrieve,
+)
 from .source_search_audit import CatalogInventory
 from .source_semantic import (
     MODEL_FILE,
@@ -250,17 +256,108 @@ class SourceService:
         terms, _ = self.library.prepared_terms_for_sources({row["source_id"] for row in batch})
         return terms
 
+    @property
+    def uses_unified_retrieval(self) -> bool:
+        mode = getattr(self.settings, "effective_retrieval_mode", "legacy_ra")
+        corpus = getattr(self.library, "corpus", None)
+        return mode == "unified_v2" and corpus is not None and corpus.is_ready()
+
+    def _require_unified_if_forced(self) -> None:
+        if getattr(self.settings, "retrieval_mode", "auto") == "unified_v2":
+            corpus = getattr(self.library, "corpus", None)
+            if corpus is None or not corpus.is_ready():
+                raise ValueError(
+                    "El modo unified_v2 requiere corpus_master.sqlite y corpus_text.sqlite "
+                    "en el directorio del corpus configurado."
+                )
+
+    def retrieval_signature(self):
+        base = retrieval_signature(self.settings.data_dir)
+        if not self.uses_unified_retrieval:
+            return base
+        return {
+            **base,
+            "mode": "unified_v2",
+            "corpus": self.library.corpus.fingerprint(),
+            "ai_planner": bool(
+                getattr(self.settings, "unified_ai_planner", True) and self.settings.api_key
+            ),
+            "ai_reranker": bool(
+                getattr(self.settings, "unified_ai_reranker", True) and self.settings.api_key
+            ),
+        }
+
+    def _corpus_eligible_count(self, case_id, collections) -> int:
+        if not self.uses_unified_retrieval:
+            return 0
+        return self.library.corpus.eligible_doc_count(case_id, collections)
+
     def prepare_search(
         self, case, requests, titles, state, sources, chunks, entry, check_scope, *, progress=None,
         preload=False,
     ):
         """Reutilizar únicamente el corpus. Cada consulta se liga al escrito actual."""
+        self._require_unified_if_forced()
         case_id = case["id"]
         state = state or self.library.retrieval_generation(case_id, verify_model=True)
-        generation = digest(state)
         excluded = case["sha256"] if any(
             s.get("sha256") == case["sha256"] for s in sources
         ) else None
+        if self.uses_unified_retrieval:
+            if preload:
+                return {"status": "ready", "mode": "unified_v2", "from_disk": True}
+            check_scope()
+            rows = authorized_rows(chunks, case_id, state["scope"], excluded)
+            local_session = None
+            if rows:
+                local_compiled = RAIndex(rows, prepared_terms=self._read_terms)
+                local_semantic = SemanticIndex(
+                    self.settings.data_dir / "semantic",
+                    model_factory=self.semantic_model,
+                    vector_key=state.get("vector_cache_key"),
+                    matrix_cache_bytes=0,
+                    preparation_budget_seconds=0,
+                )
+                local_session = SearchSession(
+                    rows, requests, local_semantic, titles=titles, compiled=local_compiled,
+                )
+            from .unified_retriever import OpenAIQueryPlanner, OpenAIReranker, UnifiedRetriever
+
+            use_planner = bool(
+                getattr(self.settings, "unified_ai_planner", True) and self.settings.api_key
+            )
+            use_reranker = bool(
+                getattr(self.settings, "unified_ai_reranker", True) and self.settings.api_key
+            )
+            planner = (
+                OpenAIQueryPlanner(self.settings.api_key, self.settings.model)
+                if use_planner
+                else None
+            )
+            reranker = (
+                OpenAIReranker(self.settings.api_key, self.settings.model)
+                if use_reranker
+                else None
+            )
+            retriever = UnifiedRetriever(
+                self.library.corpus.corpus_dir,
+                planner=planner,
+                reranker=reranker,
+            )
+            corpus_count = self._corpus_eligible_count(case_id, state["scope"])
+            check_scope()
+            return UnifiedSearchSession(
+                rows,
+                requests,
+                retriever,
+                corpus_eligible_count=corpus_count,
+                input_sha=case.get("sha256"),
+                titles=titles,
+                local_session=local_session,
+                use_ai_planner=use_planner,
+                use_ai_reranker=use_reranker,
+            )
+        generation = digest(state)
         check_scope()
         with self._build_lock:
             revision = self.library.retrieval_cache_revision()
@@ -373,12 +470,16 @@ class SourceService:
 
     def preload(self):
         """Anticipar el último ámbito grande en segundo plano al arrancar."""
+        if self.uses_unified_retrieval:
+            self._preload_state = {"status": "ready", "mode": "unified_v2", "seconds": 0.0}
+            return None
         self._preload_state = {"status": "pending"}
         return self.pool.submit(self._preload)
 
     def cache_status(self):
         # Nunca exponer a la bandeja el alcance, preguntas ni documentos de otro caso.
         return {
+            "mode": "unified_v2" if self.uses_unified_retrieval else "legacy_ra",
             "workers": MAX_PARALLEL_SEARCHES,
             "resident": self._index_entry is not None,
             "preload": dict(self._preload_state),
@@ -455,7 +556,7 @@ class SourceService:
             "sources": sources,
             "model": self.settings.model,
             "analysis_version": SOURCE_ANALYSIS_VERSION,
-            "retrieval": retrieval_signature(self.settings.data_dir),
+            "retrieval": self.retrieval_signature(),
             "collections": collections,
         }
         titles = self._search_titles(case)
@@ -580,6 +681,8 @@ class SourceService:
         catalog = self.catalog(case_id) if _catalog is None else _catalog
         sources = _eligible_catalog(catalog)
         collections = self.library.linked_collections(case_id)
+        corpus_eligible = self._corpus_eligible_count(case_id, collections)
+        total_sources = len(sources) + corpus_eligible
         if run and self._scope_revoked(case_id, run, current=collections):
             # Free-text findings, pending actions and catalog audits may all quote
             # the withdrawn source. Only publish process state from this old run.
@@ -587,7 +690,7 @@ class SourceService:
                 id=run["id"], case_id=case_id,
                 status="running" if run["status"] == "running" else "stale",
                 stale=True, scope_revoked=True, results=[], shared_checks=[],
-                source_count=len(sources), searched_at=run.get("searched_at"),
+                source_count=total_sources, searched_at=run.get("searched_at"),
                 error=None, completed_count=0, total_count=case["request_count"],
             )
         labels_digest, has_retrieval_labels = _library_retrieval_labels_digest(
@@ -602,7 +705,7 @@ class SourceService:
             return dict(
                 status="idle",
                 results=[],
-                source_count=len(sources),
+                source_count=total_sources,
                 searched_at=None,
                 error=None,
                 completed_count=0,
@@ -645,7 +748,7 @@ class SourceService:
             **run,
             "status": "stale" if stale and run["status"] != "running" else run["status"],
             "stale": stale,
-            "source_count": len(sources),
+            "source_count": total_sources,
         }
 
     def validate_failed_retry(self, case_id, version):
@@ -704,11 +807,13 @@ class SourceService:
                 raise Conflict("El expediente cambió. Recarga antes de buscar fuentes.")
             if case_id in self.active:
                 raise Conflict("La búsqueda de este expediente ya está en curso.")
+            self._require_unified_if_forced()
             if not self.settings.api_key and self.assessor is None:
                 raise ValueError(
                     "Falta configurar OpenAI para evaluar la pertinencia de las fuentes."
                 )
-            if not sources:
+            corpus_eligible = self._corpus_eligible_count(case_id, case["allowed_collection_ids"])
+            if not sources and corpus_eligible == 0:
                 raise ValueError(
                     "Carga al menos una norma o un soporte de este caso antes de buscar."
                 )
@@ -760,7 +865,7 @@ class SourceService:
                 "metadata": {k: v for k, v in case["identification"].items()
                              if k != "requests"}, "sources": sources,
                 "catalog": catalog, "model": self.settings.model,
-                "retrieval": retrieval_signature(self.settings.data_dir),
+                "retrieval": self.retrieval_signature(),
                 "collections": case["allowed_collection_ids"],
             }
             temporal_inputs = {
@@ -824,13 +929,13 @@ class SourceService:
                 reader_inputs_digest=reader_inputs_digest,
                 sector_labels_digest=labels_digest,
                 analysis_version=SOURCE_ANALYSIS_VERSION,
-                retrieval_engine="RA",
+                retrieval_engine="unified_v2" if self.uses_unified_retrieval else "RA",
                 reader_policy=reader_policy,
                 case_id=case_id,
                 status="running",
                 fingerprint=fingerprint,
                 results=retained,
-                source_count=len(sources),
+                source_count=len(sources) + corpus_eligible,
                 source_snapshot=sources,
                 allowed_collection_ids=case["allowed_collection_ids"],
                 searched_at=now(),
@@ -871,6 +976,7 @@ class SourceService:
         entry=None, index_state=None, titles=None,
     ):
         owned_assessor = None
+        search = None
         case_id = case["id"]
         index_state = index_state or self.library.retrieval_generation(case_id, verify_model=True)
         check_catalog = self.watch_catalog(case_id, index_state)
@@ -1070,6 +1176,8 @@ class SourceService:
                     self.library.save_run(run)
             finally:
                 try:
+                    if search is not None and hasattr(search, "close"):
+                        search.close()
                     if owned_assessor is not None:
                         owned_assessor.close()
                 finally:

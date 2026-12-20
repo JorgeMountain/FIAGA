@@ -30,10 +30,29 @@ class Settings:
     procedure_scope_pilot: bool = False
     independent_ocr_read: bool = True
     corpus_dir: Path | None = None
+    retrieval_mode: str = "auto"
+    unified_ai_planner: bool = True
+    unified_ai_reranker: bool = True
 
     @property
     def resolved_corpus_dir(self) -> Path:
         return self.corpus_dir if self.corpus_dir is not None else self.data_dir / "corpus"
+
+    @property
+    def unified_corpus_available(self) -> bool:
+        cdir = self.resolved_corpus_dir
+        return (cdir / "corpus_master.sqlite").is_file() and (
+            cdir / "corpus_text.sqlite"
+        ).is_file()
+
+    @property
+    def effective_retrieval_mode(self) -> str:
+        mode = (self.retrieval_mode or "auto").strip().lower()
+        if mode == "legacy_ra":
+            return "legacy_ra"
+        if mode == "unified_v2":
+            return "unified_v2"
+        return "unified_v2" if self.unified_corpus_available else "legacy_ra"
 
     @classmethod
     def load(cls):
@@ -129,6 +148,29 @@ class Settings:
             or ""
         ).strip()
         corpus_dir = Path(raw_corpus) if raw_corpus else None
+        retrieval_mode = (
+            os.environ.get("PQRS_CLARO_RETRIEVAL_MODE")
+            or local.get("PQRS_CLARO_RETRIEVAL_MODE")
+            or "auto"
+        ).strip().lower()
+        if retrieval_mode not in {"auto", "unified_v2", "legacy_ra"}:
+            raise ValueError(
+                "PQRS_CLARO_RETRIEVAL_MODE debe ser auto, unified_v2 o legacy_ra."
+            )
+        raw_planner = (
+            os.environ.get("PQRS_CLARO_UNIFIED_AI_PLANNER")
+            or local.get("PQRS_CLARO_UNIFIED_AI_PLANNER")
+            or "1"
+        ).strip().lower()
+        if raw_planner not in {"0", "1", "false", "true"}:
+            raise ValueError("PQRS_CLARO_UNIFIED_AI_PLANNER debe indicar 1 o 0.")
+        raw_reranker = (
+            os.environ.get("PQRS_CLARO_UNIFIED_AI_RERANKER")
+            or local.get("PQRS_CLARO_UNIFIED_AI_RERANKER")
+            or "1"
+        ).strip().lower()
+        if raw_reranker not in {"0", "1", "false", "true"}:
+            raise ValueError("PQRS_CLARO_UNIFIED_AI_RERANKER debe indicar 1 o 0.")
         return cls(data_dir=data, api_key=key, model=model, port=port,
                    source_concurrency=source_concurrency, draft_concurrency=draft_concurrency,
                    initial_classification_provider=classifier,
@@ -136,4 +178,7 @@ class Settings:
                    source_service_tier=source_service_tier,
                    procedure_scope_pilot=procedure_scope_pilot,
                    independent_ocr_read=independent in {"true", "1"},
-                   corpus_dir=corpus_dir)
+                   corpus_dir=corpus_dir,
+                   retrieval_mode=retrieval_mode,
+                   unified_ai_planner=raw_planner in {"true", "1"},
+                   unified_ai_reranker=raw_reranker in {"true", "1"})

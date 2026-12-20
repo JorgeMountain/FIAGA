@@ -42,6 +42,16 @@ class SectorLabels(BaseModel):
     expected_revision: int = Field(ge=0)
 
 
+class TabularSheetQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    sheet_id: str = Field(min_length=1, max_length=120)
+    case_id: str | None = Field(default=None, max_length=120)
+    equals_filters: dict[str, str] = Field(default_factory=dict)
+    contains_filters: dict[str, str] = Field(default_factory=dict)
+    sum_column: str | None = Field(default=None, max_length=160)
+    limit: int = Field(default=50, ge=1, le=500)
+
+
 def source_router(library, service, cases):
     router = APIRouter()
 
@@ -266,5 +276,38 @@ def source_router(library, service, cases):
             "sources": added,
             "message": "Fuentes ficticias preparadas únicamente para este ejemplo.",
         }
+
+    @router.get("/api/corpus/status")
+    def corpus_status():
+        corpus = getattr(library, "corpus", None)
+        if corpus is None:
+            return {"ready": False, "mode": "legacy_ra", "collections": []}
+        mode = "unified_v2" if service.uses_unified_retrieval else "legacy_ra"
+        return {**corpus.status(), "mode": mode}
+
+    @router.post("/api/corpus/tabular-query")
+    def corpus_tabular_query(body: TabularSheetQuery):
+        corpus = getattr(library, "corpus", None)
+        if corpus is None or not corpus.is_ready():
+            raise HTTPException(404, "El corpus unificado no está habilitado en esta instancia.")
+        allowed = None
+        if body.case_id:
+            cases.get(body.case_id)
+            allowed = library.linked_collections(body.case_id)
+        from .unified_retriever import UnifiedRetriever
+
+        with UnifiedRetriever(corpus.corpus_dir) as retriever:
+            try:
+                return retriever.query_tabular_sheet(
+                    body.sheet_id,
+                    allowed_collection_ids=allowed,
+                    case_id=body.case_id,
+                    equals_filters=body.equals_filters or None,
+                    contains_filters=body.contains_filters or None,
+                    sum_column=body.sum_column,
+                    limit=body.limit,
+                )
+            except PermissionError as exc:
+                raise HTTPException(403, str(exc)) from None
 
     return router

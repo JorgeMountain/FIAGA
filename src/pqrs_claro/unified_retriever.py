@@ -918,6 +918,7 @@ class UnifiedRetriever:
                 category = _map_doc_to_fiaga_category(
                     meta["lane"], meta["doc_family"], meta["title"], meta["logical_path"]
                 )
+                ext = str(meta.get("ext") or "").lower()
                 candidates.append(
                     {
                         "id": did,
@@ -932,14 +933,16 @@ class UnifiedRetriever:
                         "collection_id": meta["collection_id"],
                         "case_id": meta["case_id"],
                         "validity": meta["catalog_validity"],
+                        "review_status": "pending",
                         "is_latest": bool(meta["is_latest"]),
                         "extraction_status": meta["extract_status"],
                         "extraction_revision": meta["extractor_version"] or "corpus_text_v1.0",
+                        "location_kind": "page" if ext == ".pdf" else "section",
                         "page": int(row["page_no"]),
                         "line_start": l_start,
                         "line_end": l_end,
                         "quote": literal_quote,
-                        "method": row["method"],
+                        "method": row["method"] if row["method"] in {"native", "ocr"} else "native",
                         "needs_review": bool(row["needs_review"] or meta["needs_review"]),
                         "retrieval_channel": _channel_code(
                             meta["lane"], meta["doc_family"], bool(meta["case_id"])
@@ -1047,13 +1050,36 @@ class UnifiedRetriever:
             if not unit_rows:
                 return []
 
-            # Verifica además contra corpus_master que ningún sha256 sea PII.
+            # Verifica además contra corpus_master que ningún sha256 sea PII y resuelve
+            # el nombre de archivo real y extensión para compatibilidad con FIAGA.
             pii_shas = {
                 r[0]
                 for r in master_conn.execute(
                     "SELECT sha256 FROM documents WHERE sensitivity = 'restricted_pii'"
                 )
             }
+            norm_src_ids = sorted(
+                {str(uinfo["document_id"] or uinfo["doc_id"]) for uinfo in unit_rows.values()}
+            )
+            master_files: dict[str, tuple[str, str]] = {}
+            if norm_src_ids:
+                m_ph = ",".join("?" for _ in norm_src_ids)
+                for mr in master_conn.execute(
+                    f"""
+                    SELECT d.doc_id, d.ext, l.original_filename
+                    FROM documents d
+                    JOIN document_locations l ON l.doc_id = d.doc_id AND l.is_active = 1
+                    WHERE d.doc_id IN ({m_ph})
+                      AND d.sensitivity != 'restricted_pii'
+                    ORDER BY d.doc_id, l.loc_id
+                    """,
+                    norm_src_ids,
+                ):
+                    if mr["doc_id"] not in master_files:
+                        master_files[mr["doc_id"]] = (
+                            mr["original_filename"],
+                            str(mr["ext"] or ".pdf").lower(),
+                        )
 
             candidates: list[dict[str, Any]] = []
             for uid, uinfo in unit_rows.items():
@@ -1088,6 +1114,7 @@ class UnifiedRetriever:
                     score *= 0.70
 
                 src_id = str(uinfo["document_id"] or uinfo["doc_id"])
+                real_fname, real_ext = master_files.get(src_id, (f"{uinfo['title']}.pdf", ".pdf"))
                 candidates.append(
                     {
                         "id": src_id,
@@ -1097,19 +1124,23 @@ class UnifiedRetriever:
                         "sha256": uinfo["sha256"],
                         "chunk_id": f"{src_id}:{first['page']}:{l_start}:{l_end}",
                         "title": uinfo["title"],
-                        "filename": f"{uinfo['title']}.pdf",
+                        "filename": real_fname,
                         "category": uinfo["category"] or "institutional_norm",
                         "collection_id": uinfo["auth_collection_id"],
                         "case_id": None,
                         "validity": uinfo["catalog_validity"] or "unknown",
+                        "review_status": "pending",
                         "is_latest": bool(uinfo["is_latest"]),
                         "extraction_status": uinfo["extraction_status"] or "ready",
                         "extraction_revision": uinfo["extraction_revision"] or "norm_v2",
+                        "location_kind": "page" if real_ext == ".pdf" else "section",
                         "page": int(first["page"]),
                         "line_start": l_start,
                         "line_end": l_end,
                         "quote": literal_quote,
-                        "method": first["method"] or "native",
+                        "method": (
+                            first["method"] if first["method"] in {"native", "ocr"} else "native"
+                        ),
                         "needs_review": bool(
                             uinfo["any_segment_needs_review"] or first["needs_review"]
                         ),
@@ -1278,14 +1309,16 @@ class UnifiedRetriever:
                         "collection_id": meta["collection_id"],
                         "case_id": meta["case_id"],
                         "validity": meta["catalog_validity"],
+                        "review_status": "pending",
                         "is_latest": bool(meta["is_latest"]),
                         "extraction_status": meta["extract_status"],
                         "extraction_revision": meta["extractor_version"] or "corpus_tabular_v1.0",
+                        "location_kind": "section",
                         "page": int(sinfo["sheet_index"]),
                         "line_start": rnum,
                         "line_end": rnum,
                         "quote": quote,
-                        "method": "tabular",
+                        "method": "native",
                         "needs_review": False,
                         "retrieval_channel": "T_v2",
                         "retrieval_score": round(sc, 5),

@@ -30,7 +30,7 @@ from .source_graph import build_source_graph
 from .source_library import digest
 from .source_search import retrieve
 from .source_search_audit import CatalogInventory
-from .source_service import _library_sector_labels_snapshot, retrieval_signature
+from .source_service import _library_sector_labels_snapshot
 from .source_validity import effective_case_reference_date
 from .workflow import build_graph
 
@@ -226,6 +226,8 @@ class PoolDrafts:
                 search = self.sources.prepare_search(
                     case, requests, titles, state, sources, chunks, entry, check_scope,
                 )
+                if hasattr(search, "close"):
+                    stack.callback(search.close)
                 chunks, semantic = search.rows, search.semantic
                 audit_view = (
                     CatalogInventory(requests[0], audit_catalog, chunks) if requests else None
@@ -250,7 +252,7 @@ class PoolDrafts:
                 batch.get, assessor, read_saver, check_scope=check_scope,
                 independent_ocr_read=self.settings.independent_ocr_read)
             draft_graph = build_draft_graph(writer, draft_saver)
-            retrieval = retrieval_signature(self.settings.data_dir)
+            retrieval = self.sources.retrieval_signature()
             catalog_parts = [
                 digest([case["identification"]["requests"], titles]),
                 self.sources.reader_policy(),
@@ -271,7 +273,7 @@ class PoolDrafts:
                     check_scope()
                     request["request_intent"] = classify_request_intent(request)
                     key = f"{case_id}:pool:{request['id']}:{digest([request, catalog_key])}"
-                    if chunks:
+                    if chunks or getattr(search, "has_searchable_sources", False):
                         result = _checkpoint(source_graph, key, {"request": request, "chunks": []},
                                              "finding")
                         finding = result["finding"]
@@ -304,8 +306,17 @@ class PoolDrafts:
             # The search and drafting can take minutes. Verify that the exact
             # cited originals still belong to the current authorized snapshot.
             cited = {s["source_id"] for row in rows for s in row["sources"]}
+            cited_chunks = {
+                s["chunk_id"] for row in rows for s in row["sources"] if s.get("chunk_id")
+            }
             if cited:
-                self.library.snapshot(case_id, source_ids=cited)
+                has_corpus_ids = getattr(self.library, "corpus", None) is not None and any(
+                    isinstance(sid, str) and sid.startswith("doc_") for sid in cited
+                )
+                if has_corpus_ids:
+                    self.library.snapshot(case_id, source_ids=cited, chunk_ids=cited_chunks)
+                else:
+                    self.library.snapshot(case_id, source_ids=cited)
             receipt, origin = case.get("receipt") or {}, case.get("origin") or {}
             letter = {
                 "subject": receipt.get("subject") or case["identification"]["subject"],
