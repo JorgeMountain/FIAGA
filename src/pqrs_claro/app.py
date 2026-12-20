@@ -1,6 +1,5 @@
 """Entrada web local: carga, consulta, corrección y confirmación de solicitudes."""
 
-import os
 from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
@@ -19,12 +18,13 @@ from .document_view import document_view_router
 from .draft_api import draft_router
 from .draft_service import DraftService
 from .evidence_api import evidence_router
-from .extraction import OpenAIOCR, PDFExtractor
+from .extraction import PDFExtractor
 from .gmail_api import gmail_router
 from .gmail_service import GmailService
 from .intake_service import IntakeService, intake_router
 from .jev_classification import MODEL as JEV_CLASSIFICATION_MODEL
 from .jev_classification import get_key as get_jev_classification_key
+from .local_ocr import create_local_ocr
 from .management import ManagementStore, management_router
 from .management_times import management_times_router
 from .models import DomainError, Identification
@@ -53,7 +53,6 @@ from .source_service import SourceService
 from .source_verification_api import source_verification_router
 from .source_verifications import SourceVerificationStore
 from .storage import CaseStore, Conflict
-from .windows_ocr import WindowsOCR
 from .work_sessions import WorkSessions, work_sessions_router
 
 
@@ -115,9 +114,7 @@ def create_app(
     service.preanalysis = preanalysis
     source_ocr = None
     if source_extractor is None:
-        source_ocr = WindowsOCR() if os.name == "nt" else (
-            OpenAIOCR(settings.api_key, settings.model) if settings.api_key else None
-        )
+        source_ocr = create_local_ocr("indra")
         source_extractor = PDFExtractor(source_ocr)
     library = SourceLibrary(settings.data_dir, source_extractor)
     library_preparation = SourcePreparation(library)

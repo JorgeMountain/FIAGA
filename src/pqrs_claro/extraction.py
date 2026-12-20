@@ -13,6 +13,7 @@ from openai import OpenAI, OpenAIError
 from PIL import Image, ImageDraw, ImageFilter, ImageStat
 
 from .models import MAX_PAGES, MAX_PDF_BYTES, MAX_TEXT_CHARS, DomainError, Page, validate_pages
+from .ocr_text import has_ocr_text
 from .performance_metrics import metrics_http_client, provider_call
 
 
@@ -63,7 +64,7 @@ class OpenAIOCR:
                 "El OCR no terminó completamente; no se guardó una transcripción parcial."
             )
         text = response.output_text.strip()
-        if not text or text.upper() == "[ILEGIBLE]":
+        if not has_ocr_text(text):
             raise DomainError("La página no pudo leerse. Adjunta una copia más clara.")
         return text
 
@@ -261,18 +262,14 @@ class PDFExtractor:
             if self.ocr_provider is None:
                 raise DomainError(
                     f"La página {page.number + 1} necesita OCR. "
-                    "Configura OpenAI o adjunta un PDF con texto."
+                    "Configura un motor local o adjunta un PDF con texto."
                 )
             png = raster.tobytes("png")
             try:
                 text = self.ocr_provider(png)
             except DomainError as exc:
                 raise DomainError(f"Página {page.number + 1}: {exc}") from None
-            if (
-                not isinstance(text, str)
-                or not text.strip()
-                or text.strip().upper() == "[ILEGIBLE]"
-            ):
+            if not has_ocr_text(text):
                 raise DomainError(
                     f"La página {page.number + 1} no pudo leerse; adjunta una copia más clara."
                 )

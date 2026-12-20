@@ -99,6 +99,58 @@ def pdf_bytes():
         return document.tobytes()
 
 
+@pytest.mark.parametrize("injected", [False, True])
+def test_source_ocr_is_local_for_scans_and_respects_an_injected_extractor(
+    tmp_path, monkeypatch, pdf_bytes, injected
+):
+    text = "Constancia ficticia de inscripción 2026-1."
+    engine = {"engine": "indra-tiny", "language": "es-ES", "version": "1.3.1"}
+    provider = Mock(return_value=text)
+    provider.probe.return_value = engine
+    factory = Mock(return_value=provider)
+    monkeypatch.setattr("pqrs_claro.app.create_local_ocr", factory)
+    source_extractor = PDFExtractor(lambda png: text) if injected else None
+    app = create_app(
+        Settings(data_dir=tmp_path / "data"),
+        extractor=PDFExtractor(),
+        identifier=TwoRequestsIdentifier(),
+        source_extractor=source_extractor,
+    )
+    with pymupdf.open(stream=pdf_bytes, filetype="pdf") as document:
+        scan = document[0].get_pixmap().tobytes("png")
+        page = document.new_page()
+        page.insert_image(page.rect, stream=scan)
+        mixed_pdf = document.tobytes()
+    with TestClient(app) as client:
+        def upload(content):
+            response = client.post(
+                "/api/sources",
+                data={"title": "Constancia", "category": "institutional_norm", "origin": "Prueba"},
+                files={"file": ("constancia.pdf", content, "application/pdf")},
+            )
+            assert response.status_code == 201, response.text
+            return response.json()
+
+        native = upload(pdf_bytes)
+        assert "extraction_engine" not in native
+        provider.assert_not_called()
+        provider.probe.assert_not_called()
+        mixed = upload(mixed_pdf)
+        assert mixed["extraction_status"] == "ready"
+        assert mixed["extraction_engine"] == ({} if injected else engine)
+        detail = client.get(f"/api/sources/{mixed['id']}").json()
+        assert detail["pages"][0]["method"] == "native"
+        assert detail["pages"][1] == dict(number=2, text=text, method="ocr", needs_review=True)
+        assert app.state.library.original(mixed["id"]).read_bytes() == mixed_pdf
+    if injected:
+        factory.assert_not_called()
+        provider.close.assert_not_called()
+    else:
+        factory.assert_called_once_with("indra")
+        provider.assert_called_once()
+        provider.close.assert_called_once()
+
+
 @pytest.fixture(params=["workspace", "recorrido"])
 def source_app(tmp_path, request):
     assessor = FakeSourceAssessor()

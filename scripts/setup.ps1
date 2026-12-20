@@ -21,4 +21,12 @@ from pathlib import Path
 import site
 site.addsitedir(str(Path(__file__).resolve().parent))
 '@ | Set-Content -LiteralPath $BootstrapPath -Encoding ascii
+& "$PSScriptRoot\dev-python.ps1" -m pqrs_claro.ocr_models --download
+if ($LASTEXITCODE -eq 3) {
+    Write-Host 'Reparando los archivos de PP-OCRv6 Small incluidos en RapidOCR...'
+    uv pip install --python $BasePython --target $SitePackages --reinstall-package rapidocr --requirements (Join-Path $ProjectRoot '.runtime\requirements.txt')
+    if ($LASTEXITCODE -ne 0) { throw 'No fue posible reparar RapidOCR.' }
+    & "$PSScriptRoot\dev-python.ps1" -m pqrs_claro.ocr_models --download
+}
+if ($LASTEXITCODE -ne 0) { throw 'No fue posible preparar los modelos de OCR local.' }
 Write-Host 'Dependencias listas. Inicie con .\scripts\start.ps1'

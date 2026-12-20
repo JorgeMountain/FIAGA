@@ -6,6 +6,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from .ocr_text import has_ocr_text
+
 MAX_PDF_BYTES = 20 * 1024 * 1024
 MAX_PAGES = 40
 MAX_TEXT_CHARS = 120_000
@@ -60,6 +62,9 @@ def validate_pages(pages: list[Page]) -> None:
         raise DomainError("El documento supera el límite de 120.000 caracteres de texto.")
     if not any(page.text.strip() for page in pages):
         raise DomainError("El documento no contiene texto legible para identificar solicitudes.")
+    for page in pages:
+        if page.method == "ocr" and not has_ocr_text(page.text):
+            raise DomainError(f"La página {page.number} requiere una nueva lectura OCR.")
 
 
 def source_quote(pages: list[Page], page: int, line_start: int, line_end: int) -> str:

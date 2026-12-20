@@ -40,6 +40,10 @@ def _make_text_pdf(path: Path, pages_text: list[str]) -> None:
 
 def _make_scanned_pdf(path: Path) -> None:
     img = Image.new("RGB", (300, 120), color=(255, 255, 255))
+    # Simula tinta escaneada real (no una hoja completamente blanca).
+    for x in range(20, 260):
+        for y in range(40, 56):
+            img.putpixel((x, y), (35, 35, 35))
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     doc = pymupdf.open()

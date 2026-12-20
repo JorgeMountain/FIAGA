@@ -133,10 +133,11 @@ def test_images_selection_excludes_pdf_and_default_does_not_include_images(archi
         read_rows(data_dir, ["test-history"], [sid])
 
 
-def test_empty_ocr_image_is_pending_and_still_has_traceable_section(archive_image, tmp_path):
+@pytest.mark.parametrize("text", ["", "[ILEGIBLE]", "[PÁGINA EN BLANCO]", "------..."])
+def test_empty_ocr_image_is_pending_and_still_has_traceable_section(archive_image, tmp_path, text):
     archived = archive_image()
     data_dir, library, sid, _ = archived
-    plan, _, _ = prepare(archived, "")
+    plan, _, _ = prepare(archived, text)
     assert plan["sources"][0]["updates"]["extraction_report"]["pending_pages"] == [1]
     apply_plan(data_dir, plan, tmp_path / "backup.sqlite")
     result = library.get(sid)
@@ -278,7 +279,9 @@ def test_new_image_upload_uses_same_ocr_normalization_and_keeps_original(tmp_pat
     assert library.original(source["id"]).read_bytes() == binary
 
 
-@pytest.mark.parametrize("provider", [None, FakeOCR(""), FakeOCR("?")])
+@pytest.mark.parametrize(
+    "provider", [None, FakeOCR(""), FakeOCR("?"), FakeOCR("[ILEGIBLE]"), FakeOCR("[SIN TEXTO]")]
+)
 def test_failed_image_upload_reports_problem_without_saving_false_text(tmp_path, provider):
     stream = BytesIO()
     with Image.new("RGB", (120, 80), "white") as image:

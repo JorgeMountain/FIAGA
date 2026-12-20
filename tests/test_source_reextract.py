@@ -3,7 +3,11 @@
 import copy
 import hashlib
 import json
+import runpy
 import sqlite3
+import sys
+from contextlib import nullcontext
+from pathlib import Path
 
 import pymupdf
 import pytest
@@ -97,6 +101,8 @@ def test_prepare_is_read_only_preserves_native_and_marks_ocr_for_review(archived
     assert entry["pages"][1]["method"] == "ocr"
     assert entry["pages"][1]["needs_review"] is True
     assert entry["updates"]["extraction_status"] == "ready"
+    assert entry["updates"]["extraction_engine"] == ocr.probe()
+    assert ocr.probe()["engine"] in entry["updates"]["extraction_note"]
     assert entry["updates"]["extraction_report"]["pending_pages"] == []
     assert library.get(sid) == before
     assert library.original(sid).read_bytes() == binary
@@ -109,6 +115,53 @@ def test_failed_page_remains_partial_without_losing_native(archived):
     assert entry["updates"]["extraction_status"] == "partial"
     assert entry["updates"]["extraction_report"]["pending_pages"] == [2]
     assert "Fallo local" in entry["page_events"][0]["error"]
+
+
+@pytest.mark.parametrize("text", ["[ILEGIBLE]", "[PÁGINA EN BLANCO]", "[sin texto]", "-------..."])
+def test_markers_without_content_do_not_complete_a_scanned_page(archived, text):
+    plan, _, pages = prepare(archived, FakeOCR(text))
+    entry = plan["sources"][0]
+    assert entry["updates"]["extraction_status"] == "partial"
+    assert entry["updates"]["extraction_report"]["pending_pages"] == [2]
+    assert entry["pages"] == pages
+
+
+def test_plan_cannot_replace_a_scan_with_an_empty_marker(archived, tmp_path):
+    data_dir, library, sid, _ = archived
+    plan, _, before = prepare(archived)
+    plan["sources"][0]["pages"][1]["text"] = "[PÁGINA EN BLANCO]"
+    with pytest.raises(DomainError, match="OCR"):
+        apply_plan(data_dir, plan, tmp_path / "invalid.sqlite")
+    assert library.get(sid)["pages"] == before
+
+
+@pytest.mark.parametrize("engine", [None, "paddle", "windows"])
+def test_cli_uses_local_engine_and_refuses_to_resume_with_another(
+    archived, tmp_path, monkeypatch, engine
+):
+    def factory(selected, *, language):
+        ocr = FakeOCR()
+        ocr.probe = lambda: {"engine": selected, "version": "v1", "language": language}
+        return nullcontext(ocr)
+
+    monkeypatch.setattr("pqrs_claro.local_ocr.create_local_ocr", factory)
+    path = tmp_path / "propuesta.json"
+    script = Path(__file__).parents[1] / "scripts/reextract_sources.py"
+    base = [
+        str(script), "prepare", "--data-dir", str(archived[0]), "--collection", "test-history",
+        "--plan", str(path),
+    ]
+    monkeypatch.setattr(sys, "argv", base + (["--engine", engine] if engine else []))
+    runpy.run_path(str(script), run_name="__main__")
+    saved = path.read_bytes()
+    plan = json.loads(saved)
+    assert plan["engine"] == {"engine": engine or "indra", "version": "v1", "language": "es-ES"}
+    assert plan["sources"][0]["updates"]["extraction_engine"] == plan["engine"]
+    alternate = "paddle" if engine != "paddle" else "indra"
+    monkeypatch.setattr(sys, "argv", [*base, "--resume", "--engine", alternate])
+    with pytest.raises(DomainError, match="motor"):
+        runpy.run_path(str(script), run_name="__main__")
+    assert path.read_bytes() == saved
 
 
 def test_ocr_additions_preserve_existing_native_prefix_and_avoid_exact_duplicate_lines():

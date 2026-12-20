@@ -19,7 +19,7 @@ import pymupdf
 
 from . import source_snapshots
 from .catalog_labels import ADMISSIONS_COLLECTION, admissions_labels, normalized_labels
-from .image_ocr import IMAGE_FORMATS, normalized_image_png
+from .image_ocr import IMAGE_FORMATS, has_sufficient_ocr_text, normalized_image_png
 from .models import DomainError
 from .periods import normalize_period_token
 from .source_validity import parse_iso_date
@@ -139,7 +139,7 @@ def read_source(path, pdf_extractor):
             max_dimension=min(3200, capabilities.get("max_dimension", 3200)),
         )
         text = provider(png)
-        if not isinstance(text, str) or len("".join(text.split())) < 8:
+        if not has_sufficient_ocr_text(text):
             raise DomainError("La imagen no pudo transcribirse; adjunta una copia más clara.")
         text = text.replace("\r\n", "\n").replace("\r", "\n").strip("\n")
         if len(text) > MAX_SOURCE_TEXT:
@@ -945,11 +945,15 @@ class SourceLibrary:
         # Run potentially slow PDF/image OCR outside self.lock so reads and
         # unrelated library mutations are never blocked during extraction.
         extraction_error = None
+        extraction_engine = None
         with TemporaryDirectory() as staging:
             staged = Path(staging) / ("original" + extension)
             write_original(staged, data)
             try:
                 pages, kind = read_source(staged, self.pdf_extractor)
+                if any(page["method"] == "ocr" for page in pages):
+                    provider = getattr(self.pdf_extractor, "ocr_provider", None)
+                    extraction_engine = provider.probe() if hasattr(provider, "probe") else {}
             except DomainError as exc:
                 if not retain_unreadable:
                     raise
@@ -997,15 +1001,19 @@ class SourceLibrary:
                         extraction_error=extraction_error,
                         extraction_note=extraction_error,
                     )
-                if extension in IMAGE_FORMATS and not extraction_error:
-                    provider = self.pdf_extractor.ocr_provider
+                if extraction_engine is not None:
+                    note = (
+                        "Imagen leída con OCR en la sección 1."
+                        if extension in IMAGE_FORMATS
+                        else "PDF con páginas leídas por OCR."
+                    )
                     source.update(
                         extraction_status="ready",
                         extraction_revision=1,
                         extracted_at=now(),
-                        extraction_engine=provider.probe() if hasattr(provider, "probe") else {},
+                        extraction_engine=extraction_engine,
                         extraction_note=(
-                            "Imagen leída con OCR en la sección 1; la transcripción requiere "
+                            f"{note} La transcripción requiere "
                             "cotejo con el original, especialmente nombres, cifras y tablas."
                         ),
                     )

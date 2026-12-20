@@ -33,6 +33,8 @@ jobs:
         run: uv run --no-sync ruff check src tests scripts/check-fiaga-startup.py
       - name: Descargar el modelo público de la prueba semántica
         run: uv run --no-sync python -m pqrs_claro.source_semantic --download
+      - name: Preparar Indra Tiny para las pruebas locales de OCR
+        run: uv run --no-sync python -m pqrs_claro.ocr_models --download
       - name: Ejecutar toda la suite de Python
         env:
           HF_HUB_OFFLINE: '1'

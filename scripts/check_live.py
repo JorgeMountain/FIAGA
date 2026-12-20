@@ -7,8 +7,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from pqrs_claro.config import Settings
-from pqrs_claro.extraction import OpenAIOCR, PDFExtractor
+from pqrs_claro.extraction import PDFExtractor
 from pqrs_claro.identification import OpenAIIdentifier
+from pqrs_claro.local_ocr import create_local_ocr
 from pqrs_claro.models import DomainError, validate_identification
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,11 +25,12 @@ selected = [
 ]
 if not selected:
     raise SystemExit("No existe ese caso de evaluación.")
-extractor = PDFExtractor(OpenAIOCR(settings.api_key, settings.model))
+ocr = create_local_ocr("paddle")
+extractor = PDFExtractor(ocr)
 identifier = OpenAIIdentifier(settings.api_key, settings.model)
 report = dict(
     date=datetime.now(timezone.utc).isoformat(),
-    mode="OpenAI real; documentos ficticios",
+    mode="OCR local con PaddleOCR Small e identificación con OpenAI sobre documentos ficticios",
     model=settings.model,
     results=[],
 )
@@ -91,4 +93,6 @@ for case in selected:
         ),
         flush=True,
     )
+ocr.close()
+identifier.close()
 raise SystemExit(0 if all(r["passed"] for r in report["results"]) else 1)

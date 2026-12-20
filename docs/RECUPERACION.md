@@ -12,8 +12,8 @@ quedaba fuera de la búsqueda. Mantiene LangGraph, los originales y la revisión
    que remite expresamente. «CUARTO» se resuelve por su etiqueta, no suponiendo que
    su identificador interno es P4. Una sección anterior puede aportar contexto
    orientativo para «las preguntas formuladas», sin inventar una relación de padre.
-2. **Leer las fuentes.** El texto nativo conserva sus páginas o secciones. En Windows,
-   las nuevas fuentes PDF pueden usar OCR local. La reextracción de históricos se
+2. **Leer las fuentes.** El texto nativo conserva sus páginas o secciones. La biblioteca
+   usa Indra Tiny para escaneos e imágenes. La reextracción de históricos se
    prepara en un plan y se aplica con respaldo, comprobación de huellas y control
    de concurrencia. OCR sigue marcado para cotejo; no convierte el documento en aprobado.
 3. **Consultar solo el ámbito del expediente.** Antes de puntuar se excluyen otras

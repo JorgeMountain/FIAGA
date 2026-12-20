@@ -7,8 +7,9 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
 from .config import Settings
-from .extraction import OpenAIOCR, PDFExtractor
+from .extraction import PDFExtractor
 from .identification import OpenAIIdentifier
+from .local_ocr import create_local_ocr
 from .models import Identification, Page, validate_identification
 from .performance_metrics import track_case
 from .storage import CaseStore, Conflict, now
@@ -35,7 +36,9 @@ class CaseService:
     def __init__(self, settings: Settings, store: CaseStore, *, extractor=None, identifier=None):
         self.settings = settings
         self.store = store
-        self.extractor = extractor
+        # Preanálisis, identificación y pool comparten un único proceso bajo demanda.
+        self._ocr = create_local_ocr("paddle") if extractor is None else None
+        self.extractor = PDFExtractor(self._ocr) if extractor is None else extractor
         self.identifier = identifier
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pqrs")
         self.lock = threading.RLock()
@@ -46,16 +49,11 @@ class CaseService:
 
     def _open_graph(self, saver):
         owned = []
-        extractor = self.extractor
-        if extractor is None:
-            ocr = OpenAIOCR(self.settings.api_key, self.settings.model)
-            owned.append(ocr)
-            extractor = PDFExtractor(ocr_provider=ocr)
         identifier = self.identifier
         if identifier is None:
             identifier = OpenAIIdentifier(self.settings.api_key, self.settings.model)
             owned.append(identifier)
-        return build_graph(extractor, identifier, saver), owned
+        return build_graph(self.extractor, identifier, saver), owned
 
     def graph(self, saver):
         graph, _ = self._open_graph(saver)
@@ -253,3 +251,5 @@ class CaseService:
 
     def close(self):
         self.pool.shutdown(wait=True, cancel_futures=True)
+        if self._ocr is not None:
+            self._ocr.close()

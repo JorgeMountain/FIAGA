@@ -31,12 +31,15 @@ from pathlib import Path
 import pymupdf
 from lxml import etree
 
+from .corpus_connectors import sha256_file
 from .corpus_master import open_corpus_master, utc_now_iso
 from .norm_index_builder import (
     RE_FORBIDDEN_AUDIT,
     classify_ocr_quality,
     inspect_noise,
 )
+from .ocr_text import has_ocr_text
+from .source_reextract import add_ocr_text
 
 TEXT_SCHEMA_VERSION = "1.0.0"
 TEXT_EXTRACTOR_VERSION = "corpus_text_v1.0"
@@ -298,8 +301,10 @@ def extract_pdf_file(path: Path, doc_id: str, sha256: str) -> ExtractionOutcome:
                 )
             )
 
-        if total_alnum < 40 or (
-            image_only_pages > 0 and (total_alnum / max(1, limit_pages)) < 25
+        # Conservar las páginas digitales de un PDF mixto aunque sean muy breves.
+        if (not image_only_pages and total_alnum < 40) or (
+            image_only_pages
+            and not any(not p.needs_review and has_ocr_text(p.literal_text) for p in pages)
         ):
             return ExtractionOutcome(
                 doc_id=doc_id,
@@ -906,6 +911,15 @@ def _save_extraction_outcome(
     """Guarda páginas, bloques e índices FTS5 y actualiza el estado en corpus_master."""
     now = utc_now_iso()
     doc_id = outcome.doc_id
+    if outcome.status == "needs_ocr" and outcome.error_code in {"ocr_no_text", "ocr_source_error"}:
+        # Un lote antiguo pudo haber indexado solo marcadores como si fueran contenido.
+        # La cola solo emite este resultado si no queda ninguna página aprovechable.
+        if text_conn.execute(
+            "DELETE FROM document_text_meta WHERE doc_id = ?", (doc_id,)
+        ).rowcount:
+            # Las páginas y bloques se eliminan en cascada. FTS5 no tiene claves foráneas.
+            text_conn.execute("DELETE FROM docs_fts WHERE doc_id = ?", (doc_id,))
+            text_conn.execute("DELETE FROM blocks_fts WHERE doc_id = ?", (doc_id,))
     if outcome.status in {"ready", "partial"} and outcome.pages:
         full_text = "\n".join(p.literal_text for p in outcome.pages)
         clean_header = "\n".join(
@@ -1027,7 +1041,7 @@ def _save_extraction_outcome(
                 needs_review = ?,
                 extractor_version = ?,
                 extracted_at = ?,
-                error_code = NULL,
+                error_code = ?,
                 updated_at = ?
             WHERE doc_id = ?
             """,
@@ -1039,6 +1053,7 @@ def _save_extraction_outcome(
                 1 if outcome.any_page_needs_review else 0,
                 TEXT_EXTRACTOR_VERSION,
                 now,
+                outcome.error_code,
                 now,
                 doc_id,
             ),
@@ -1185,6 +1200,144 @@ def extract_corpus_text(
         master_conn.close()
 
 
+def _empty_ocr_documents(text_conn: sqlite3.Connection) -> list[str]:
+    """Barrido de auditoría reservado a verify y a la reparación explícita de históricos."""
+    rows = text_conn.execute("SELECT doc_id, literal_text FROM document_pages WHERE method = 'ocr'")
+    return sorted({r["doc_id"] for r in rows if not has_ocr_text(r["literal_text"])})
+
+
+def _stored_pages(text_conn: sqlite3.Connection, doc_id: str) -> dict[int, ExtractedPage]:
+    """Las lecturas inválidas conservan su posición, sin publicar marcadores en el índice."""
+    rows = text_conn.execute(
+        "SELECT page_no, method, needs_review, literal_text FROM document_pages "
+        "WHERE doc_id = ? ORDER BY page_no",
+        (doc_id,),
+    )
+    pages = {}
+    for p in rows:
+        n = p["page_no"]
+        if p["method"] == "ocr" and not has_ocr_text(p["literal_text"]):
+            pages[n] = ExtractedPage(n, "native", True, "")
+        else:
+            pages[n] = ExtractedPage(n, p["method"], bool(p["needs_review"]), p["literal_text"])
+    return pages
+
+
+def _ocr_pdf_batch(
+    doc: pymupdf.Document,
+    row: sqlite3.Row,
+    text_conn: sqlite3.Connection,
+    ocr_fn,
+    max_pages: int,
+    dpi: int,
+    stats: dict,
+) -> ExtractionOutcome:
+    """Reanuda el PDF sin sustituir páginas nativas ni repetir lecturas útiles."""
+    doc_id = row["doc_id"]
+    count = min(doc.page_count, MAX_INGEST_PDF_PAGES)
+    pages = _stored_pages(text_conn, doc_id)
+    # El cursor sobrevive incluso cuando ninguna página del lote produjo texto indexable.
+    cursor_key = f"ocr_next_page:{doc_id}"
+    cursor = text_conn.execute(
+        "SELECT value FROM text_meta WHERE key = ?", (cursor_key,)
+    ).fetchone()
+    start = int(cursor["value"]) if cursor else 1
+    pending = [
+        n
+        for n in range(1, count + 1)
+        if n not in pages or (pages[n].method == "native" and pages[n].needs_review)
+    ]
+    pending.sort(key=lambda n: (n - start) % count)
+    attempted = pending[:max_pages]
+    failures = 0
+    blanks = 0
+    for number in attempted:
+        previous = pages.get(number)
+        has_prev_native = bool(
+            previous and previous.method == "native" and previous.literal_text.strip()
+        )
+        try:
+            page = doc[number - 1]
+            max_side = max(page.rect.width, page.rect.height)
+            if max_side <= 0:
+                failures += 1
+                continue
+            zoom = min(dpi / 72, 3199 / max_side)
+            pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
+            if not has_prev_native and pix.is_unicolor and pix.pixel(0, 0) == (255, 255, 255):
+                pages[number] = ExtractedPage(number, "native", False, "")
+                blanks += 1
+                continue
+            recognized = ocr_fn(pix.tobytes("png"))
+        except (OSError, RuntimeError, ValueError):
+            # No almacenar mensajes del proveedor, que podrían revelar contenido de la fuente.
+            recognized = None
+        if not has_ocr_text(recognized):
+            failures += 1
+            continue
+        transcribed = recognized.replace("\r\n", "\n").replace("\r", "\n")
+        if has_prev_native:
+            transcribed, _ = add_ocr_text(previous.literal_text, transcribed)
+        pages[number] = ExtractedPage(number, "ocr", True, transcribed)
+
+    stats["pages_failed"] += failures
+    stats["pages_blank"] += blanks
+    stats["pages_ocr"] += len(attempted) - failures - blanks
+    incomplete = len(pending) > len(attempted) or failures > 0
+    if incomplete:
+        text_conn.execute(
+            "INSERT OR REPLACE INTO text_meta (key, value) VALUES (?, ?)",
+            (cursor_key, str(attempted[-1] % count + 1)),
+        )
+    else:
+        text_conn.execute("DELETE FROM text_meta WHERE key = ?", (cursor_key,))
+
+    # Mantener la numeración física incluso cuando falla una página interior.
+    ordered = tuple(pages.get(n, ExtractedPage(n, "native", True, "")) for n in range(1, count + 1))
+    partial = incomplete or count < doc.page_count
+    error_code = "ocr_no_text" if failures else None
+    if not incomplete and count < doc.page_count:
+        error_code = "ocr_page_limit"
+    return _ocr_outcome(row, ordered, partial=partial, error_code=error_code)
+
+
+def _ocr_outcome(
+    row: sqlite3.Row,
+    ordered: tuple[ExtractedPage, ...],
+    *,
+    partial: bool,
+    error_code: str | None,
+) -> ExtractionOutcome:
+    if not any(has_ocr_text(p.literal_text) for p in ordered):
+        return ExtractionOutcome(
+            row["doc_id"],
+            row["sha256"],
+            "needs_ocr",
+            text_origin="ocr",
+            ocr_quality_tier="needs_ocr",
+            any_page_needs_review=True,
+            error_code=error_code or "ocr_no_text",
+        )
+    ocr_texts = [p.literal_text for p in ordered if p.method == "ocr"]
+    tier = "needs_ocr"
+    if not partial:
+        if ocr_texts:
+            full_text = "\n".join(ocr_texts)
+            tier = classify_ocr_quality(full_text, len(ocr_texts), inspect_noise(full_text))
+        else:
+            tier = "native"
+    return ExtractionOutcome(
+        row["doc_id"],
+        row["sha256"],
+        "partial" if partial else "ready",
+        text_origin="ocr" if ocr_texts else "native",
+        ocr_quality_tier=tier,
+        any_page_needs_review=partial or any(p.needs_review for p in ordered),
+        pages=ordered,
+        error_code=error_code,
+    )
+
+
 def run_ai_ocr_queue(
     master_db: Path,
     text_db: Path,
@@ -1195,17 +1348,41 @@ def run_ai_ocr_queue(
     limit: int = 20,
     max_pages_per_doc: int = 20,
     dpi: int = 160,
+    retry_empty: bool = False,
 ) -> dict:
-    """Procesa PDFs escaneados (`needs_ocr`) con visión IA (`ocr_fn(png_bytes) -> str`).
+    """Procesa un lote acotado de PDF escaneados o mixtos con `ocr_fn(png_bytes) -> str`.
 
     Bloquea estrictamente cualquier documento `restricted_pii` antes de leer bytes.
+    Cada documento se visita a lo sumo una vez por ejecución, incluso ante fallos.
+    Con `retry_empty` solo revisa los históricos `ready` con alguna página OCR vacía.
     """
+    if limit < 0 or max_pages_per_doc < 1 or dpi < 1:
+        raise ValueError("Se requiere límite no negativo, y páginas por documento y ppp positivos.")
     master_conn = open_corpus_master(master_db, readonly=False)
     text_conn = init_corpus_text(text_db)
-    stats = {"processed": 0, "ready": 0, "partial": 0, "error": 0, "pages_ocr": 0}
+    stats = {
+        "processed": 0,
+        "ready": 0,
+        "partial": 0,
+        "needs_ocr": 0,
+        "error": 0,
+        "pages_ocr": 0,
+        "pages_blank": 0,
+        "pages_failed": 0,
+    }
     try:
         lane_ph = ",".join("?" for _ in lanes)
         params: list = list(lanes)
+        status_filter = """
+            (d.extract_status = 'needs_ocr'
+             OR (d.extract_status = 'partial' AND d.needs_review = 1
+                 AND COALESCE(d.error_code, '') != 'ocr_page_limit'))
+        """
+        if retry_empty:
+            status_filter = (
+                "d.extract_status = 'ready' AND d.doc_id IN (SELECT value FROM json_each(?))"
+            )
+            params.append(json.dumps(_empty_ocr_documents(text_conn)))
         col_filter = ""
         if collection_ids:
             col_ph = ",".join("?" for _ in collection_ids)
@@ -1230,10 +1407,11 @@ def run_ai_ocr_queue(
             FROM documents d
             WHERE d.lane IN ({lane_ph})
               AND d.sensitivity != 'restricted_pii'
-              AND d.extract_status = 'needs_ocr'
+              AND {status_filter}
               AND d.ext = '.pdf'
               {col_filter}
-            ORDER BY CASE d.lane WHEN 'normative' THEN 0 ELSE 1 END, d.bytes ASC
+            ORDER BY d.error_code IS NOT NULL, d.extracted_at,
+                     CASE d.lane WHEN 'normative' THEN 0 ELSE 1 END, d.bytes, d.doc_id
             LIMIT ?
             """,
             params,
@@ -1243,53 +1421,50 @@ def run_ai_ocr_queue(
             if row["sensitivity"] == "restricted_pii":
                 raise CorpusTextVerificationError("Intento bloqueado de enviar PII a OCR externo.")
             stats["processed"] += 1
-            if not row["resolved_storage"]:
-                stats["error"] += 1
-                continue
-            base_path, rel_storage = row["resolved_storage"].split("|", 1)
-            pdf_path = Path(base_path) / rel_storage
-            if not os.path.isfile(_win_long(pdf_path)):
-                stats["error"] += 1
-                continue
             try:
+                if not row["resolved_storage"]:
+                    raise FileNotFoundError
+                base_path, rel_storage = row["resolved_storage"].split("|", 1)
+                pdf_path = Path(base_path) / rel_storage
+                if (
+                    os.stat(_win_long(pdf_path)).st_size > MAX_INGEST_PDF_BYTES
+                    or sha256_file(pdf_path) != row["sha256"]
+                ):
+                    raise ValueError("El PDF no coincide con el original catalogado.")
                 doc = pymupdf.open(_win_long(pdf_path))
-            except Exception:
+                if not doc.is_pdf or doc.needs_pass or not doc.page_count:
+                    doc.close()
+                    raise ValueError("PDF no legible.")
+            except (OSError, ValueError, RuntimeError, pymupdf.FileDataError):
+                if retry_empty:
+                    # El original no es de confianza. Solo sanear el índice ya existente.
+                    prior = tuple(_stored_pages(text_conn, row["doc_id"]).values())
+                    outcome = _ocr_outcome(row, prior, partial=True, error_code="ocr_source_error")
+                    _save_extraction_outcome(master_conn, text_conn, outcome)
+                    text_conn.commit()
+                else:
+                    master_conn.execute(
+                        "UPDATE documents SET error_code = 'ocr_source_error', extracted_at = ? "
+                        "WHERE doc_id = ?",
+                        (utc_now_iso(), row["doc_id"]),
+                    )
+                master_conn.commit()
                 stats["error"] += 1
                 continue
-            try:
-                total_p = doc.page_count
-                cap = min(total_p, max_pages_per_doc)
-                pages: list[ExtractedPage] = []
-                for idx in range(cap):
-                    pix = doc[idx].get_pixmap(dpi=dpi)
-                    png_bytes = pix.tobytes("png")
-                    raw_ocr = ocr_fn(png_bytes) or ""
-                    transcribed = raw_ocr.replace("\r\n", "\n").replace("\r", "\n")
-                    pages.append(
-                        ExtractedPage(
-                            page_no=idx + 1,
-                            method="ocr",
-                            needs_review=True,
-                            literal_text=transcribed,
-                        )
-                    )
-                    stats["pages_ocr"] += 1
-                status = "partial" if total_p > cap else "ready"
-                outcome = ExtractionOutcome(
-                    doc_id=row["doc_id"],
-                    sha256=row["sha256"],
-                    status=status,
-                    text_origin="ocr",
-                    ocr_quality_tier="auto_tier_a",
-                    any_page_needs_review=True,
-                    pages=tuple(pages),
+            with doc:
+                outcome = _ocr_pdf_batch(
+                    doc,
+                    row,
+                    text_conn,
+                    ocr_fn,
+                    max_pages_per_doc,
+                    dpi,
+                    stats,
                 )
-                _save_extraction_outcome(master_conn, text_conn, outcome)
-                stats[status] += 1
-                text_conn.commit()
-                master_conn.commit()
-            finally:
-                doc.close()
+            _save_extraction_outcome(master_conn, text_conn, outcome)
+            stats[outcome.status] += 1
+            text_conn.commit()
+            master_conn.commit()
         return stats
     finally:
         text_conn.close()
@@ -1395,6 +1570,17 @@ def verify_corpus_text(
                 f"Fuga crítica: {len(leaks)} documentos PII presentes en corpus_text.sqlite."
             )
 
+        invalid = master_conn.execute(
+            "SELECT COUNT(*) FROM documents WHERE extract_status = 'ready' "
+            "AND doc_id IN (SELECT value FROM json_each(?))",
+            (json.dumps(_empty_ocr_documents(text_conn)),),
+        ).fetchone()[0]
+        if invalid:
+            raise CorpusTextVerificationError(
+                f"Hay {invalid} documentos ready con páginas OCR sin texto legible. "
+                "Usa ocr --retry-empty para reintentarlos."
+            )
+
         meta_count = len(indexed_ids)
         docs_fts_count = text_conn.execute("SELECT COUNT(*) FROM docs_fts").fetchone()[0]
         blocks_count = text_conn.execute("SELECT COUNT(*) FROM document_blocks").fetchone()[0]
@@ -1482,6 +1668,19 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_ext.add_argument("--limit", type=int, default=None)
     p_ext.add_argument("--workers", type=int, default=4)
 
+    p_ocr = sub.add_parser("ocr", help="Procesa páginas pendientes con OCR local.")
+    p_ocr.add_argument("--engine", choices=("indra", "paddle"), default="indra")
+    p_ocr.add_argument("--lanes", default="normative,documental")
+    p_ocr.add_argument("--collection", action="append", dest="collections")
+    p_ocr.add_argument("--limit", type=int, default=20)
+    p_ocr.add_argument("--max-pages-per-doc", type=int, default=20)
+    p_ocr.add_argument("--dpi", type=int, default=160)
+    p_ocr.add_argument(
+        "--retry-empty",
+        action="store_true",
+        help="Reintenta solo documentos ready con páginas OCR sin texto legible.",
+    )
+
     p_ver = sub.add_parser("verify", help="Verifica integridad, PII y citas literales byte a byte.")
     p_ver.add_argument("--sample", type=int, default=2000)
     return parser.parse_args(argv)
@@ -1498,6 +1697,23 @@ def main(argv: list[str] | None = None) -> int:
             limit=args.limit,
             workers=args.workers,
         )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+    if args.command == "ocr":
+        from .local_ocr import create_local_ocr
+
+        with create_local_ocr(args.engine) as ocr:
+            res = run_ai_ocr_queue(
+                args.master_db,
+                args.text_db,
+                ocr_fn=ocr,
+                lanes=tuple(x.strip() for x in args.lanes.split(",") if x.strip()),
+                collection_ids=tuple(args.collections or ()),
+                limit=args.limit,
+                max_pages_per_doc=args.max_pages_per_doc,
+                dpi=args.dpi,
+                retry_empty=args.retry_empty,
+            )
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0
     if args.command == "verify":

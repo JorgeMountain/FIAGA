@@ -14,8 +14,14 @@ from pathlib import Path
 
 import pymupdf
 
-from .image_ocr import IMAGE_FORMATS, normalized_image_png, validate_image
+from .image_ocr import (
+    IMAGE_FORMATS,
+    has_sufficient_ocr_text,
+    normalized_image_png,
+    validate_image,
+)
 from .models import DomainError
+from .ocr_text import has_ocr_text
 from .storage import now
 
 PLAN_VERSION = 1
@@ -109,7 +115,7 @@ def extraction_baseline(source, old_pages, path):
 
 
 def extraction_status(pages, pending_pages=()):
-    if not any(page["text"].strip() for page in pages):
+    if not any(has_ocr_text(page["text"]) for page in pages):
         return "pending"
     if pending_pages:
         return "partial"
@@ -169,7 +175,7 @@ def prepare_source(data_dir, source, old_pages, ocr, *, progress=None):
                         matrix=pymupdf.Matrix(zoom, zoom), alpha=False
                     ).tobytes("png")
                     recognized = ocr(png)
-                    if not isinstance(recognized, str) or len("".join(recognized.split())) < 8:
+                    if not has_sufficient_ocr_text(recognized):
                         raise DomainError("OCR sin texto suficiente; la página requiere cotejo.")
                     text, action = add_ocr_text(old["text"], recognized)
                     event.update(action=action, ocr_characters=len(recognized))
@@ -200,7 +206,7 @@ def prepare_image_source(data_dir, source, old_pages, baseline, path, ocr, progr
             )
             event["image_rendering"] = rendering
             recognized = ocr(png)
-            if not isinstance(recognized, str) or len("".join(recognized.split())) < 8:
+            if not has_sufficient_ocr_text(recognized):
                 raise DomainError("OCR sin texto suficiente; la imagen requiere cotejo.")
             text, action = add_ocr_text(old["text"], recognized)
             event.update(action=action, ocr_characters=len(recognized))
@@ -220,14 +226,16 @@ def prepared_entry(data_dir, source, old_pages, pages, events, ocr, started):
     pending_pages = [e["page"] for e in events if e["action"] == "pending"]
     new_status = extraction_status(pages, pending_pages)
     changed = bool(events) or new_status != source.get("extraction_status")
+    engine = dict(ocr.probe())
+    model_name = engine.get("model") or engine.get("engine") or "OCR"
     updates = {
         "extraction_status": new_status,
         "extraction_revision": source.get("extraction_revision", 0) + 1,
         "extracted_at": now(),
-        "extraction_engine": dict(ocr.probe()),
+        "extraction_engine": engine,
         "extraction_note": (
-            "Reextracción local con Windows OCR. Texto nativo conservado; "
-            "las líneas OCR adicionales permanecen en su página y requieren cotejo. "
+            f"Reextracción local con {model_name}. Texto nativo conservado. "
+            "Las líneas OCR adicionales permanecen en su página y requieren cotejo. "
             "No se modificó el original ni su revisión documental."
         ),
         "extraction_report": {
@@ -276,7 +284,7 @@ def validate_page_events(entry, source, old_pages, path):
             if (
                 page.get("method") != "ocr"
                 or page.get("needs_review") is not True
-                or len("".join(page.get("text", "").split())) < 8
+                or not has_sufficient_ocr_text(page.get("text"))
             ):
                 raise DomainError("El texto obtenido por OCR debe conservar su revisión pendiente.")
         elif action == "preserved_native":

@@ -5,9 +5,15 @@ from io import BytesIO
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from .models import DomainError
+from .ocr_text import has_ocr_text
 
 IMAGE_FORMATS = {".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG"}
 MAX_IMAGE_PIXELS = 40_000_000
+
+
+def has_sufficient_ocr_text(text):
+    """El mínimo de la biblioteca excluye lecturas vacías y marcadores sin contenido."""
+    return has_ocr_text(text) and len("".join(text.split())) >= 8
 
 
 def validate_image(data, suffix):

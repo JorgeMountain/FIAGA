@@ -85,6 +85,7 @@ flowchart TB
 ```
 
 - **Documentos.** La aplicación genera el oficio en Word. Para convertirlo a PDF utiliza Microsoft Word de escritorio en el equipo.
+- **OCR local.** FIAGA conserva el texto nativo de los PDF y usa PaddleOCR PP-OCRv6 Small en las peticiones escaneadas e Indra Tiny en la biblioteca y los lotes del corpus. Las transcripciones requieren cotejo. [Instalación, diagnóstico y recuperación de páginas vacías](docs/OCR_LOCAL.md)
 - **IA y búsqueda.** Las llamadas a OpenAI usan `store=False`. Los vectores de la búsqueda semántica se calculan localmente y pueden reutilizarse entre sesiones. JEV es una opción para la clasificación de tipos. [Búsqueda semántica](docs/busqueda-semantica-local.md) · [Clasificación con JEV](docs/JEV_CLASIFICACION.md)
 - **Datos y acceso.** Los perfiles de administrador y tramitador son locales al prototipo. Git distribuye código y ejemplos ficticios. Los expedientes, la biblioteca cargada y las credenciales se gestionan por separado en cada instalación. La conexión institucional con QFDocument u Oracle y la autenticación multiusuario quedan fuera del alcance de esta versión. [Instalación y transferencia de datos](docs/ENTREGA.md)
 
@@ -99,6 +100,8 @@ uv python install 3.12
 .\scripts\setup.ps1
 Copy-Item .env.example .env.local
 ```
+
+Si ya tenías FIAGA, vuelve a ejecutar `.\scripts\setup.ps1` y reinicia el servidor. La instalación necesita conexión para obtener los modelos. Una vez instalados, ambos motores leen documentos en CPU sin conexión ni clave de API.
 
 En el archivo `.env.local` recién creado, configura `OPENAI_API_KEY` con una clave autorizada para usar las funciones de IA. Inicia el servidor y deja esa terminal abierta.
 

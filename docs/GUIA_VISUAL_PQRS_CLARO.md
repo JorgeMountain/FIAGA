@@ -8,7 +8,7 @@ Guía visual de incorporación actualizada al **25 de noviembre de 2026** sobre 
 
 ## 1. Framework y arquitectura híbrida (Local vs. Nube)
 
-El sistema corre como una **aplicación local modular en un solo proceso** (Python 3.12 gestionado con `uv` en `.runtime/`): interfaz y API comparten el puerto `8772`, mientras las llamadas de IA se limitan al contenido necesario y los embeddings y el OCR de la biblioteca corren **100% en el equipo local**.
+La **aplicación local modular** usa Python 3.12 gestionado con `uv` en `.runtime/`. Interfaz y API comparten el puerto `8772`. Las llamadas de IA se limitan al contenido necesario. Los embeddings y los procesos de [OCR](OCR_LOCAL.md) se ejecutan en el equipo local.
 
 ![Framework y Arquitectura Híbrida de PQRS Claro](diagramas/arquitectura_framework.png)
 
@@ -18,7 +18,7 @@ El sistema corre como una **aplicación local modular en un solo proceso** (Pyth
 | **API y contratos** | `FastAPI` + `Uvicorn` + `Pydantic v2` | Sirve UI y rutas `/api/...` en el puerto `8772`, valida contratos estrictos e inyecta dependencias en `app.create_app()`. |
 | **Servicios Python** | Módulos `*_service.py`, `preparation.py`, `pool_service.py` | Reglas de negocio, control de versiones, invalidación `stale`, concurrencia (`5` fuentes / `3` borradores) y turnos del Pool. |
 | **Orquestación** | `LangGraph` (`6` `StateGraph`) + `SqliteSaver` | Secuencias reanudables, checkpoints persistentes y pausas humanas explícitas con `interrupt()` / `Command(resume=...)`. |
-| **RAG y OCR locales** | `BM25` + `FastEmbed` (`multilingual-e5-small` ONNX) + `Windows.Media.Ocr` | Búsqueda híbrida y lectura OCR de anexos/imágenes en CPU local, sin enviar documentos de la biblioteca a la nube. |
+| **RAG y OCR locales** | `BM25` + `FastEmbed` (`multilingual-e5-small` ONNX) + `RapidOCR` e `indra-ocr` | Búsqueda híbrida y lectura de documentos escaneados e imágenes en CPU local. |
 | **Persistencia** | SQLite (negocio separado de checkpoints y vectores) + disco | Conserva originales con SHA-256, expedientes, biblioteca, borradores, revisiones, comprobaciones y oficios bajo `data/`. |
 | **Salida documental** | `PyMuPDF` + `python-docx` + `pywin32` (Word de escritorio) | Ensambla el oficio únicamente con respuestas aprobadas y verifica la conversión `.docx` → `.pdf`. **No invoca IA.** |
 
@@ -50,10 +50,10 @@ El proyecto separa explícitamente la inferencia de modelos (nube y local) de la
 
 | Motor / Componente | Ejecución | Tarea concreta | Módulos principales |
 | --- | --- | --- | --- |
-| **OpenAI `gpt-6-luna`** (`store=False`) | Nube (`Responses API`) | Preanálisis, OCR de respaldo en PQRS, identificación, clasificación por defecto, lector RAG (`fast`, 5 en paralelo), redacción (3 en paralelo), revisión, ruteo e integración del Pool. | `preanalysis_engine.py`, `identification.py`, `source_assessment.py`, `draft_engine.py`, `review_engine.py`, `pool_integration.py` |
+| **OpenAI `gpt-6-luna`** (`store=False`) | Nube (`Responses API`) | Preanálisis, identificación, clasificación por defecto, lector RAG (`fast`, 5 en paralelo), redacción (3 en paralelo), revisión, ruteo e integración del Pool. | `preanalysis_engine.py`, `identification.py`, `source_assessment.py`, `draft_engine.py`, `review_engine.py`, `pool_integration.py` |
 | **TypeSafe `jev-1.14.0`** (opcional) | Nube (`api.typesafe.ai`) | Clasificador alternativo de tipos (11 categorías) activado con `PQRS_CLARO_CLASSIFICATION_PROVIDER=jev`. Sin fallback silencioso a OpenAI. | `jev_classification.py`, `jev_intake.py` |
 | **`intfloat/multilingual-e5-small`** | **100% Local (CPU)** | Embeddings semánticos (384d, ONNX vía `FastEmbed`, SHA-256 verificado) para búsqueda híbrida; si falta el modelo, continúa con búsqueda léxica y aviso. | `source_semantic.py`, `semantic_preparation.py` |
-| **Windows OCR (`OcrEngine`)** | **100% Local (WinRT)** | Reconocimiento de texto en PDFs escaneados e imágenes PNG/JPG cargados a la biblioteca. | `windows_ocr.py`, `windows_ocr_worker.py`, `image_ocr.py` |
+| **PP-OCRv6 Small e Indra Tiny** | **Local (CPU)** | PP-OCRv6 Small para PQRS e Indra Tiny para biblioteca y corpus. Windows OCR sigue disponible para la reextracción. | `local_ocr.py`, `local_ocr_engine.py`, `image_ocr.py` |
 | **Python determinista** | **100% Local (sin IA)** | Citas literales por página/línea, filtro de ámbito (`source_in_scope`), contrato de evidencia, invalidación `stale`, turnos del Pool y generación Word/PDF. | `source_passages.py`, `evidence_contract.py`, `pool_service.py`, `office_renderer.py`, `office_word.py` |
 
 ---
@@ -112,7 +112,7 @@ pqrs-claro/
 │   ├── preanalysis*.py            Etapa 1: preanálisis y cotejo inicial
 │   ├── workflow.py / extraction.py / identification.py   Etapa 2: lectura e identificación
 │   ├── petition_classification.py / jev_classification.py / intake_*.py  Tipos y revisión inicial
-│   ├── source_*.py / semantic_preparation.py / windows_ocr*.py   Biblioteca, OCR local y RAG híbrido
+│   ├── source_*.py / semantic_preparation.py / local_ocr*.py   Biblioteca, OCR local y RAG híbrido
 │   ├── preparation.py / draft_*.py / response_proposals.py       Etapa 3: redacción y comprobación
 │   ├── review_*.py / evidence_contract.py                        Revisión humana y aprobación
 │   ├── pool_*.py                  Flujo FIAGA: revisión inicial, turnos, ruteo e integración IA

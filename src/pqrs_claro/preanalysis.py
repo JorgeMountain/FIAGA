@@ -8,7 +8,6 @@ import pymupdf
 from fastapi import APIRouter
 from pydantic import Field, StrictBool
 
-from .extraction import OpenAIOCR, PDFExtractor
 from .management import ManagementAction
 from .models import Page, StrictModel, validate_pages
 from .performance_metrics import track_case
@@ -16,6 +15,20 @@ from .preanalysis_engine import CHECK_VERSION, CheckKey, OpenAIPreanalysisEngine
 from .storage import Conflict, now
 
 KEYS = ("requester", "respect", "integrity")
+
+
+def _current_pages(record) -> list[Page]:
+    """Una lectura guardada sin transcripción útil debe volver a leerse del original."""
+    if not record.get("pages"):
+        return []
+    if record.get("check_version") != CHECK_VERSION and not record.get("approval"):
+        return []
+    try:
+        pages = [Page.model_validate(page) for page in record["pages"]]
+        validate_pages(pages)
+    except ValueError:
+        return []
+    return pages
 
 
 class CheckDocument(StrictModel):
@@ -110,13 +123,13 @@ class PreanalysisService:
                 raise Conflict("Este expediente ya inició su identificación. Abre su seguimiento.")
             record = self.saved(case_id)
             self.original_matches(case_id, case["sha256"])
-            current = record.get("check_version") == CHECK_VERSION
+            current = bool(_current_pages(record))
             # Older failures discarded all three findings. Reassess them on the next
             # authorized visit, while keeping ordinary retries explicit afterwards.
             legacy_failure = bool(record.get("error") and "retained_checks" not in record)
             if case_id in self.active or (
                 record["status"] == "ready" and not retry
-                and (record.get("approval") or (current and not legacy_failure))
+                and current and (record.get("approval") or not legacy_failure)
             ):
                 return self.view(case_id)
             if case_id in self.identification.active:
@@ -141,25 +154,15 @@ class PreanalysisService:
     @track_case("preanalysis", "case_id")
     def run(self, case_id):
         pages = []
-        owned_ocr = None
         owned_engine = None
         try:
             record = self.saved(case_id)
             self.original_matches(case_id, record["sha256"])
-            if record["pages"] and record.get("check_version") == CHECK_VERSION:
-                pages = [Page.model_validate(p) for p in record["pages"]]
-                validate_pages(pages)
-            else:
-                if self.identification.extractor is not None:
-                    extractor = self.identification.extractor
-                else:
-                    owned_ocr = (
-                        OpenAIOCR(self.settings.api_key, self.settings.model)
-                        if self.settings.api_key
-                        else None
-                    )
-                    extractor = PDFExtractor(owned_ocr)
-                pages = extractor.extract(str(self.store.original(case_id)))
+            pages = _current_pages(record)
+            if not pages:
+                fresh = self.identification.extractor.extract(str(self.store.original(case_id)))
+                validate_pages(fresh)
+                pages = fresh
             if self.engine is None and not self.settings.api_key:
                 raise ValueError(
                     "La revisión automática no está disponible. "
@@ -234,8 +237,6 @@ class PreanalysisService:
                 )
         finally:
             try:
-                if owned_ocr:
-                    owned_ocr.close()
                 if owned_engine:
                     owned_engine.close()
             finally:
@@ -300,7 +301,7 @@ class PreanalysisService:
                 raise Conflict("El expediente cambió. Vuelve a abrir el preanálisis y revísalo.")
             if record["status"] != "ready" or not record["pages"]:
                 raise Conflict("Primero completa la lectura y las verificaciones del documento.")
-            if record.get("check_version") != CHECK_VERSION and not record.get("approval"):
+            if not _current_pages(record):
                 raise Conflict("Actualiza el preanálisis y revisa las verificaciones vigentes.")
             if not body.confirmed:
                 raise ValueError("Confirma que revisaste el documento antes de iniciar.")

@@ -44,6 +44,7 @@ def build_graph(extractor: Extractor, identifier: Identifier, checkpointer: Any)
 
     def identify_requests(state: CaseState) -> dict:
         pages = [Page.model_validate(page) for page in state["pages"]]
+        validate_pages(pages)
         identification = identifier.identify(pages)
         validate_identification(identification, pages)
         return {

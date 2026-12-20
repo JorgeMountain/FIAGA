@@ -151,7 +151,7 @@ Las versiones, revisiones y huellas de entradas evitan sobrescribir cambios de o
 
 En la consulta de solo lectura al servicio de 8772 del 12/10/2026, `/api/config` reportó `gpt-6-luna`, clasificación `openai`, revisión inicial automática y gestión habilitadas. Es la configuración observada, no una garantía de que una llamada al proveedor vaya a tener éxito.
 
-La identificación, evaluación y redacción usan OpenAI. Las llamadas inspeccionadas incluyen `store=False`; eso no convierte la inferencia en local: el contenido necesario se transmite al proveedor. En Windows, la biblioteca usa OCR local; la lectura de peticiones puede recurrir a OCR con OpenAI. La búsqueda semántica usa embeddings locales si está instalado el modelo configurado; conserva una alternativa textual cuando no está disponible.
+La identificación, evaluación y redacción usan OpenAI. Las llamadas inspeccionadas incluyen `store=False` y transmiten el contenido necesario al proveedor. El [OCR local](OCR_LOCAL.md) utiliza PP-OCRv6 Small para peticiones e Indra Tiny para la biblioteca y los lotes del corpus. La búsqueda semántica usa embeddings locales si está instalado el modelo configurado y conserva una alternativa textual cuando falta.
 
 La búsqueda recupera candidatos; la evaluación decide su pertinencia. `source_passages.py` materializa las citas por ubicación en el texto extraído. Una cita recuperada no certifica autenticidad, un reglamento no acredita por sí solo un hecho y un error de lectura no equivale a un documento inexistente.
 

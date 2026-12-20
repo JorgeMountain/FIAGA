@@ -6,6 +6,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
+from pqrs_claro.local_ocr import create_local_ocr
 from pqrs_claro.models import DomainError
 from pqrs_claro.source_reextract import (
     PLAN_VERSION,
@@ -17,7 +18,6 @@ from pqrs_claro.source_reextract import (
     state_digest,
 )
 from pqrs_claro.storage import now
-from pqrs_claro.windows_ocr import WindowsOCR
 
 
 def main():
@@ -29,6 +29,10 @@ def main():
     parser.add_argument("--plan", type=Path)
     parser.add_argument("--backup", type=Path)
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument(
+        "--engine", choices=["indra", "paddle", "windows"], default="indra",
+        help="Motor local para preparar la propuesta (predeterminado: Indra Tiny).",
+    )
     parser.add_argument("--language", default="es-ES")
     parser.add_argument("--kind", choices=["pdf", "images"], default="pdf")
     args = parser.parse_args()
@@ -96,8 +100,18 @@ def main():
                 flush=True,
             )
 
-    with WindowsOCR(args.language) as ocr:
-        plan["engine"] = ocr.probe()
+    with create_local_ocr(args.engine, language=args.language) as ocr:
+        engine = ocr.probe()
+        previous_engine = plan.get("engine")
+        if previous_engine and any(
+            previous_engine.get(key) != engine.get(key)
+            for key in ("engine", "model", "version", "language")
+        ):
+            raise DomainError(
+                "El motor, la versión o el idioma difieren de la propuesta. "
+                "Usa la configuración anterior o una ruta nueva."
+            )
+        plan["engine"] = engine
         print(json.dumps(plan["engine"], ensure_ascii=False), flush=True)
         for source, pages in rows:
             previous = done.get(source["id"])

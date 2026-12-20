@@ -410,6 +410,30 @@ def test_ocr_and_blank_pages_never_silently_pass_integrity():
     assert "OCR" not in integrity["summary"]
 
 
+@pytest.mark.parametrize("approved", [False, True])
+def test_cached_empty_ocr_requires_new_reading_before_approval(managed, approved):
+    app, client, cid, _, identifier, _, extractor = managed
+    claim(client, cid)
+    check(client, cid)
+    pre = app.state.preanalysis
+    valid = pre.saved(cid)
+    events = [{"action": "confirm_and_start", "actor_id": "gestor-1"}] if approved else []
+    invalid = pre.save(
+        cid, valid,
+        approval=approval(valid) if approved else None,
+        events=events,
+        pages=[dict(number=1, method="ocr", needs_review=True, text="[PÁGINA EN BLANCO]")],
+    )
+    start = f"/api/cases/{cid}/preanalysis/start"
+    assert client.post(start, json=approval(invalid)).status_code == 409
+    current = check(client, cid)
+    assert current["status"] == "ready" and not current["error"]
+    assert current["approval"] is None and current["events"] == events
+    assert pre.saved(cid)["pages"] == valid["pages"]
+    assert check(client, cid)["revision"] == current["revision"]
+    assert extractor.calls == 2 and identifier.calls == 0
+
+
 def test_unapproved_legacy_checks_reread_original_and_preserve_notes(managed):
     app, client, cid, _, identifier, engine, extractor = managed
     claim(client, cid)

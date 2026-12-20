@@ -1,14 +1,33 @@
-# Lectura local de anexos escaneados
+# Lectura local de peticiones, anexos y lotes
 
-La biblioteca puede recuperar texto de PDF escaneados con el reconocimiento de texto
-instalado en Windows. Los archivos se procesan en el equipo, sin enviar imágenes a OpenAI
-ni a otro proveedor. Se necesitan los paquetes Python WinRT del proyecto y un idioma OCR
-instalado en Windows; el motor informa los idiomas disponibles antes de empezar.
+| Flujo | Motor predeterminado | Cuándo se utiliza |
+| --- | --- | --- |
+| PQRS, preanálisis, identificación y pool | PaddleOCR PP-OCRv6 Small mediante RapidOCR | Cuando la capa de texto del PDF falta o es insuficiente |
+| Biblioteca y reextracción | Indra Tiny | PDF escaneados e imágenes PNG/JPG/JPEG |
+| Corpus | Indra Tiny | Al ejecutar el comando `ocr` para PDF pendientes o parciales |
 
-`WindowsOCR` implementa el proveedor que recibe PNG y devuelve texto para `PDFExtractor`.
-Mantiene un proceso Python local durante la lectura, limita cada operación y cierra sus
-archivos temporales. No modifica políticas de ejecución de PowerShell ni necesita ese
-intérprete. `probe()` comprueba disponibilidad; `close()` libera el proceso.
+Los motores ejecutan la transcripción en CPU. El OCR se inicia bajo demanda, reutiliza el
+proceso y elimina el PNG temporal de cada página. El tiempo máximo de espera es de 45 s
+para iniciar el motor y de 45 s por lectura. El OCR local funciona sin clave y sin enviar
+imágenes a servicios externos. Las etapas posteriores de análisis y redacción pueden
+enviar texto al proveedor configurado.
+
+## Instalación y comprobación
+
+Ejecuta `.\scripts\setup.ps1` desde la carpeta de FIAGA y reinicia la aplicación tras
+actualizarla. RapidOCR 3.10.1 incluye los modelos Small. El instalador comprueba los
+archivos de PaddleOCR y reinstala RapidOCR si es necesario. Comprueba los ocho archivos
+de Indra Tiny en `.runtime/ocr/indra-tiny` y descarga de Hugging Face los que falten o
+estén dañados. FIAGA verifica las huellas SHA-256 antes de cargar los
+modelos. Si algo falla, informa del error sin cambiar a un OCR remoto.
+
+Para verificar ambos motores sin descargar o para reparar los archivos de Indra Tiny, respectivamente,
+ejecuta el comando correspondiente.
+
+```powershell
+.\scripts\dev-python.ps1 -m pqrs_claro.ocr_models
+.\scripts\dev-python.ps1 -m pqrs_claro.ocr_models --download
+```
 
 Las nuevas fuentes PNG/JPG/JPEG cargadas en `SourceLibrary.add` utilizan el mismo
 proveedor OCR configurado para la biblioteca. Se decodifica el formato real, se normaliza
@@ -17,13 +36,18 @@ suficiente devuelve un error claro y revierte el alta, sin registrar texto ficti
 
 ## Estados y trazabilidad
 
-- `ready`: terminó la lectura técnica de todas las páginas, incluidas las páginas leídas
+- `ready` indica que terminó la lectura técnica de todas las páginas, incluidas las páginas leídas
   por OCR. No significa que una persona haya aprobado la transcripción o su contenido.
-- `partial`: hay texto consultable, pero quedaron páginas sin completar.
-- `pending`: no se pudo obtener texto consultable.
+- `partial` indica que hay texto consultable, pero quedaron páginas sin completar.
+- `pending` en la biblioteca y `needs_ocr` en la cola del corpus indican que falta texto consultable.
 - Toda página OCR conserva `method=ocr` y `needs_review=true`, aun si el documento queda
   en `ready`. Las cifras, nombres, correos y tablas deben cotejarse con el original cuando
   sean relevantes para una respuesta.
+
+Una salida vacía, solo con puntuación o con marcadores como `[ILEGIBLE]` o
+`[PÁGINA EN BLANCO]` no acredita una lectura. En PQRS se informa de la página que
+falló. Una hoja completamente blanca puede conservar su lugar entre páginas útiles.
+Un PDF sin contenido legible no pasa a identificación.
 
 La reextracción conserva los bytes y SHA-256 del original, la numeración de páginas y el
 texto nativo ya extraído. Solo procesa páginas vacías o marcadas para revisión. Cuando una
@@ -54,8 +78,10 @@ Preparar una propuesta completa, sin aplicar cambios en SQLite:
 
 El alcance predeterminado son los PDF pendientes o parciales de las colecciones
 `onman-20260907` y `drive-pqrs-fuentes`. Se puede limitar con `--collection` y `--source-id`,
-repitiendo las opciones. `--language es-ES` elige el idioma instalado. `--resume` continúa
-una propuesta interrumpida; no reutiliza una fuente si su estado cambió entretanto.
+repitiendo las opciones. `prepare` acepta `--engine indra` (predeterminado), `--engine paddle`
+o `--engine windows`. Con Windows OCR se necesita WinRT y se puede seleccionar otro
+idioma instalado mediante `--language`. Usa `--resume` con el mismo motor para continuar
+una propuesta interrumpida. Si una fuente cambió, se vuelve a procesar.
 
 Para imágenes PNG/JPG/JPEG, usar `--kind images` tanto en inventario como al preparar:
 
@@ -95,7 +121,37 @@ SHA-256 de cada original y la huella del estado previo de cada fuente. Rechaza p
 obsoletas, fuera de alcance o que modifiquen campos ajenos a la extracción. La copia previa
 conserva la extracción anterior y sus metadatos; los originales siguen en `data/library`.
 
+## Comprobar y reparar el corpus
+
+Usa las rutas de la misma pareja de bases del corpus. El siguiente ejemplo supone que
+ambas están en `D:\fiaga_corpus`. La verificación informa si hay documentos `ready`
+con páginas OCR sin texto útil.
+
+```powershell
+$master = 'D:\fiaga_corpus\corpus_master.sqlite'
+$texto = 'D:\fiaga_corpus\corpus_text.sqlite'
+.\scripts\dev-python.ps1 -m pqrs_claro.corpus_text --master-db $master --text-db $texto verify
+```
+
+Los comandos de lectura **actualizan ambas bases**. Guarda una copia antes de ejecutarlos.
+El primero reintenta exclusivamente los casos históricos detectados en `ready`. El
+segundo procesa la cola habitual, incluidos los que continúan pendientes tras el reintento.
+
+```powershell
+.\scripts\dev-python.ps1 -m pqrs_claro.corpus_text --master-db $master --text-db $texto ocr --retry-empty --limit 20
+.\scripts\dev-python.ps1 -m pqrs_claro.corpus_text --master-db $master --text-db $texto ocr --engine indra --limit 20 --max-pages-per-doc 20 --dpi 160
+```
+
+Los lotes procesan por defecto las líneas `normative` y `documental`, excluyen
+`restricted_pii` y comprueban el SHA-256 de cada PDF. Se puede acotar el alcance con
+`--collection` o elegir `--engine paddle`. La cola conserva las lecturas útiles y
+reanuda las páginas restantes en el siguiente lote. Revisa `pages_failed`, `partial`,
+`needs_ocr` y `error` en el resultado. Vuelve a ejecutar `verify` al terminar.
+
 ## Referencias técnicas
+
+- [PaddleOCR PP-OCRv6 Small](https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec) y [RapidOCR](https://github.com/RapidAI/RapidOCR).
+- [Indra](https://github.com/datalab-to/indra) y [pesos de la variante Tiny](https://huggingface.co/datalab-to/indra-tiny).
 
 - [Motor OCR de Windows](https://learn.microsoft.com/en-us/uwp/api/windows.media.ocr.ocrengine).
 - [Operaciones asíncronas de PyWinRT](https://pywinrt.readthedocs.io/en/stable/types.html).

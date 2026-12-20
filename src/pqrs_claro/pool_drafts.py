@@ -14,7 +14,6 @@ from langgraph.graph import END, START, StateGraph
 from .draft_engine import OpenAIDraftEngine
 from .draft_graph import build_draft_graph
 from .evidence_contract import apply_evidence_contract, catalog_audit
-from .extraction import OpenAIOCR, PDFExtractor
 from .identification import OpenAIIdentifier
 from .models import DomainError, Page
 from .performance_metrics import submit_context, track_case
@@ -132,9 +131,6 @@ class PoolDrafts:
             if hashlib.sha256(path.read_bytes()).hexdigest() != case["sha256"]:
                 raise DomainError("El PDF original cambió. Revisa el archivo de la solicitud.")
             extractor = self.identification.extractor
-            if extractor is None:
-                ocr = _provider(stack, None, settings, OpenAIOCR) if settings.api_key else None
-                extractor = PDFExtractor(ocr)
             saver = stack.enter_context(SqliteSaver.from_conn_string(str(
                 settings.data_dir / "checkpoints.sqlite")))
             identifier = self.identification.identifier
