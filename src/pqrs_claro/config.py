@@ -29,6 +29,11 @@ class Settings:
     source_service_tier: str = DEFAULT_SOURCE_SERVICE_TIER
     procedure_scope_pilot: bool = False
     independent_ocr_read: bool = True
+    corpus_dir: Path | None = None
+
+    @property
+    def resolved_corpus_dir(self) -> Path:
+        return self.corpus_dir if self.corpus_dir is not None else self.data_dir / "corpus"
 
     @classmethod
     def load(cls):
@@ -118,10 +123,17 @@ class Settings:
                        or local.get("PQRS_CLARO_INDEPENDENT_OCR_READ") or "1").strip().lower()
         if independent not in {"0", "1", "false", "true"}:
             raise ValueError("PQRS_CLARO_INDEPENDENT_OCR_READ debe indicar 1 o 0.")
+        raw_corpus = (
+            os.environ.get("PQRS_CLARO_CORPUS_DIR")
+            or local.get("PQRS_CLARO_CORPUS_DIR")
+            or ""
+        ).strip()
+        corpus_dir = Path(raw_corpus) if raw_corpus else None
         return cls(data_dir=data, api_key=key, model=model, port=port,
                    source_concurrency=source_concurrency, draft_concurrency=draft_concurrency,
                    initial_classification_provider=classifier,
                    semantic_matrix_cache_mb=matrix_cache_mb,
                    source_service_tier=source_service_tier,
                    procedure_scope_pilot=procedure_scope_pilot,
-                   independent_ocr_read=independent in {"true", "1"})
+                   independent_ocr_read=independent in {"true", "1"},
+                   corpus_dir=corpus_dir)
