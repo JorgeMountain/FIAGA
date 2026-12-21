@@ -1,7 +1,7 @@
-import {pendingCards,isLater,isOpen} from './live-pending-view.js?v=pending-clarity1';
+import {pendingCards,isLater,isOpen} from './live-pending-view.js?v=quick-confirm1';
 import {esc,understanding,sourcesView} from './views.js';
 import {retryFailedAction,analysisErrorDetail,preparationErrorNotice,queueRetryPayload} from './source-analysis-feedback.js';
-import {redactionWorkspace} from './redaction-workspace.js?v=pending-clarity1';
+import {redactionWorkspace} from './redaction-workspace.js?v=quick-confirm1';
 export function identification(data,state,{summary='',initial={},requestContent={},confirmation=''}={}){
   const closed=data.management?.state==='closed';
   let html=understanding(data,state,{reviewable:!closed&&data.status==='needs_review'&&initial.status!=='running',processing:data.initial_review_enabled,beforeRequests:summary,requestContent});

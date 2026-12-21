@@ -8,12 +8,8 @@
 .pending-overview progress{display:block;width:100%;height:6px;margin-top:12px;border:0;appearance:none;border-radius:8px;overflow:hidden;background:var(--color-neutral);color:var(--color-purple)}
 .pending-overview progress::-webkit-progress-bar{background:var(--color-neutral)}.pending-overview progress::-webkit-progress-value{background:var(--color-purple)}.pending-overview progress::-moz-progress-bar{background:var(--color-purple)}
 .pending-task{border:1px solid var(--line);border-left:3px solid var(--color-purple);border-radius:6px;padding:16px;margin-top:12px;background:var(--surface)}
-.pending-task.is-verify{border-left-color:#1c6e5b}
-.pending-task.is-ocr{border-left-color:#b45309}
-.pending-task.is-discrepancy{border-left-color:#c2410c}
 .pending-task-top{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px}.pending-task-number{display:grid;place-items:center;min-width:26px;height:26px;border-radius:4px;background:var(--color-purple-soft);color:var(--color-purple-ink);font-weight:700}
-.pending-kind{font-size:12px;font-weight:600;color:var(--color-purple-ink);padding:2px 8px;border-radius:4px;background:var(--color-purple-soft)}.pending-kind.is-verify{background:#e7f3ef;color:#145243}.pending-kind.is-ocr{background:#fef3c7;color:#7c4a03}.pending-kind.is-discrepancy{background:#ffedd5;color:#9a3412}.pending-kind.is-error{background:var(--color-danger-soft);color:var(--color-danger)}.pending-optional{font-size:11px;color:var(--muted)}
-.pending-task-help{color:#243b35!important}
+.pending-kind{font-size:12px;font-weight:600;color:var(--color-purple-ink)}.pending-optional{font-size:11px;color:var(--muted)}
 .pending-task h4{font-size:14px;margin:0 0 8px;line-height:1.5;overflow-wrap:anywhere}.pending-task p{font-size:13px;line-height:1.5;margin:0 0 10px;color:var(--muted)}
 .pending-task details{font-size:12px}.pending-task summary,.pending-completed summary,.pending-alternative summary{cursor:pointer;color:var(--muted)}.pending-task details p{margin-top:8px}
 .pending-task-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.pending-task-actions button{font-size:13px;padding:8px 12px;min-height:36px}

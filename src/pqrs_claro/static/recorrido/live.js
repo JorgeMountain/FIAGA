@@ -7,10 +7,11 @@ import {esc} from './views.js';
 import {watchPreparation} from './library-progress.js';
 import {renderCaseNavigation} from './live-case-navigation.js?v=phase2';
 import {createProposalPanel} from './live-proposal.js?v=20260919-supports';
-import {createPendingActions} from './live-pending.js?v=pending-clarity1';
+import {createPendingActions} from './live-pending.js?v=quick-confirm1';
 import {createResponseEditor} from './live-edit.js?v=20260919-supports';
-import {identification,responses,supports} from './live-views.js?v=pending-clarity1';
-import {captureRedactionView,restoreRedactionView} from './redaction-workspace.js?v=pending-clarity1';
+import {identification,responses,supports} from './live-views.js?v=quick-confirm1';
+import {captureRedactionView,restoreRedactionView} from './redaction-workspace.js?v=quick-confirm1';
+import {pendingGuidance,quickConfirmSupport} from './pending-guidance.js?v=quick-confirm1';
 import {createIdentificationActions} from './identification-actions.js';
 import {bindOriginal,focusOriginal} from './original-viewer.js?v=20260911-scroll';
 import {bindSplitPane,focusRequest} from './split-pane.js?v=20260911-scroll';
@@ -239,6 +240,58 @@ export function createLive({open,close,notice,releaseDemo,showMail,onBrowse,onPr
     if(current?.id!==row.case_id)return;
     await savedResponse(row);
   }});
+  async function confirmFiagaPending(requestId,pendingIds,{reopen=false,choice='',note=''}={}){
+    const caseId=current?.id;
+    if(!caseId||!requestId)return;
+    const latest=await api(path('/review'));
+    if(current?.id!==caseId)return;
+    const row=latest.requests?.find(r=>r.request_id===requestId);
+    if(!row)throw new Error('No se encontró esta petición en la revisión vigente.');
+    if(row.stale&&!reopen)throw new Error('Las fuentes cambiaron. Actualiza la preparación antes de confirmar.');
+    const finding=mapping.results?.find(f=>f.request_id===requestId);
+    const ids=pendingIds==='all'
+      ?(row.pending||[]).filter(p=>(!p.resolution||p.resolution.action==='open')&&quickConfirmSupport(row,finding,p,selectedChunk)?.mode&&quickConfirmSupport(row,finding,p,selectedChunk).mode!=='issued_version').map(p=>p.id)
+      :pendingIds;
+    const resolutions=[];
+    for(const pid of ids){
+      const p=(row.pending||[]).find(item=>item.id===pid);
+      if(!p)continue;
+      if(reopen){
+        resolutions.push({pending_id:pid,action:'open'});
+        continue;
+      }
+      if(p.resolution&&p.resolution.action!=='open')continue;
+      const spec=quickConfirmSupport(row,finding,p,selectedChunk);
+      if(!spec)throw new Error('Este pendiente no tiene un respaldo documental disponible para confirmar aquí.');
+      if(spec.mode==='provenance_reviewed'){
+        resolutions.push({pending_id:pid,action:'resolved',document_decision:'provenance_reviewed',document_source_id:spec.source.source_id});
+      }else if(spec.mode==='issued_version'){
+        const decision=choice==='draft'?'draft':'issued';
+        resolutions.push({pending_id:pid,action:'resolved',document_decision:decision,document_source_id:spec.source.source_id});
+      }else{
+        const guide=pendingGuidance(p);
+        resolutions.push({
+          pending_id:pid,action:'resolved',
+          note:note.trim()||guide.defaultNote||'Confirmado tras revisar el respaldo documental.',
+          cited_chunk_ids:[spec.source.chunk_id],cited_fact_ids:[],
+        });
+      }
+    }
+    if(!resolutions.length)return;
+    const saved=await api(`/api/cases/${encodeURIComponent(caseId)}/review/requests/${encodeURIComponent(requestId)}`,{
+      revision:row.revision,edited_by:reviewerName()||'Administrador',
+      paragraphs:row.paragraphs,pending_resolutions:resolutions,
+    },'PUT');
+    if(current?.id!==caseId)return;
+    await savedResponse(saved);
+    if(!reopen&&saved.pre_draft){
+      const remaining=(saved.pending||[]).some(p=>(!p.resolution||p.resolution.action==='open')&&p.blocks_approval!==false);
+      notice(remaining?'Confirmación guardada.':'Confirmación guardada. Redactando la respuesta…');
+      await refresh();
+    }else{
+      notice(reopen?'Pendiente reabierto.':'Confirmación guardada.');
+    }
+  }
   const pendingActions=createPendingActions({open,close,notice,getCase:()=>current,onRefresh:refresh,
     getActor:reviewerName,
     upload:(requestId,context)=>{
@@ -777,6 +830,14 @@ else if(step===2){view.innerHTML=workspace()?responses(current,job.status?job:{s
       case 'live-discard':identificationActions.discard(index);break;
       case 'live-undo-discard':await identificationActions.restore();break;
       case 'live-pending':await pendingActions.decide(data.requests[index].id,b.dataset.pending,b.dataset.decision);break;
+      case 'fiaga-confirm-pending':{
+        const pid=b.dataset.pending;
+        const noteInput=b.dataset.withNote==='true'?view.querySelector(`[data-fiaga-note="${CSS.escape(pid)}"]`):null;
+        await confirmFiagaPending(data.requests[index].id,[pid],{choice:b.dataset.choice||'',note:noteInput?.value||''});
+        break;
+      }
+      case 'fiaga-confirm-all-pending':await confirmFiagaPending(data.requests[index].id,'all');break;
+      case 'fiaga-reopen-pending':await confirmFiagaPending(data.requests[index].id,[b.dataset.pending],{reopen:true});break;
       case 'live-pending-history':await pendingActions.history(data.requests[index].id);break;
       case 'live-proposal':await proposals.show(data.requests[index].id);break;
       case 'live-edit':await editor.edit(data.requests[index].id);break;

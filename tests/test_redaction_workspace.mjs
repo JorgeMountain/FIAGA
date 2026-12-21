@@ -354,42 +354,53 @@ test('búsqueda de fuentes interrumpida a medias usa live-resume en el banner y 
   assert.match(html,/class="redaction-retry-button" data-action="live-resume" aria-label="Reintentar preparación de la petición 1"/);
 });
 
-test('en FIAGA distingue fuente encontrada y muestra pendientes accionables encima del visor PDF',()=>{
+test('en FIAGA permite confirmar pendientes en un clic con barra compacta sobre el visor PDF',()=>{
   const norm={source_id:'doc_norm',chunk_id:'doc_norm:2:1:10',title:'Acuerdo CF 1023 de 2021',page:2,version:1,quote:'Artículo 1. Descuentos.'};
-  const ocr={source_id:'doc_ocr',chunk_id:'doc_ocr:5:1:8',title:'Estatuto Financiero AS 466',page:5,version:1,quote:'Artículo 92. Análisis financiero.'};
+  const ocr1={source_id:'doc_ocr',chunk_id:'doc_ocr:5:1:8',title:'Estatuto Financiero AS 466',page:5,version:1,quote:'Artículo 92. Análisis financiero.'};
   const disc={source_id:'doc_disc',chunk_id:'doc_disc:1:1:4',title:'Informe Patología',page:1,version:1,quote:'IP-2026-075-042'};
   const richMapping={status:'ready',results:[
     {request_id:'P1',status:'needs_evidence',supports:[norm],missing:[]},
-    {request_id:'P2',status:'needs_evidence',supports:[ocr],missing:[]},
-    {request_id:'P3',status:'references_found',supports:[disc],missing:[]},
+    {request_id:'P2',status:'needs_evidence',supports:[ocr1],missing:[]},
+    {request_id:'P3',status:'no_matches',supports:[],missing:[]},
   ]};
   const richReview={status:'editing',requests:[
-    {request_id:'P1',pre_draft:true,paragraphs:[],pending:[
-      {id:'p-val',kind:'norm',reason_code:'validity',state:'confirmation_pending',blocks_approval:true,description:'Comprobar la vigencia aplicable de «Acuerdo CF 1023 de 2021».'},
+    {request_id:'P1',pre_draft:true,paragraphs:[],available_supports:[norm],pending:[
+      {id:'p-val',kind:'norm',reason_code:'validity',state:'confirmation_pending',blocks_approval:true,linked_source_ids:['doc_norm'],description:'Comprobar la vigencia aplicable de «Acuerdo CF 1023 de 2021».'},
     ]},
-    {request_id:'P2',pre_draft:true,paragraphs:[],pending:[
-      {id:'p-ocr',kind:'fact',reason_code:'transcription',state:'confirmation_pending',blocks_approval:true,description:'Cotejar transcripción OCR de página 5.',why_unresolved:'Pasaje OCR marcado needs_review.'},
+    {request_id:'P2',pre_draft:true,paragraphs:[],available_supports:[ocr1],pending:[
+      {id:'p-ocr-1',kind:'fact',reason_code:'transcription',state:'confirmation_pending',blocks_approval:true,linked_source_ids:['doc_ocr'],description:'Cotejar transcripción OCR de página 5.',why_unresolved:'Pasaje OCR marcado needs_review.'},
+      {id:'p-ocr-2',kind:'clarification',reason_code:'transcription',state:'confirmation_pending',blocks_approval:true,linked_source_ids:['doc_ocr'],description:'Contrastar página 25 con su original.'},
     ]},
-    {request_id:'P3',pre_draft:false,paragraphs:[{text:'Respuesta parcial.',cited_chunk_ids:['doc_disc:1:1:4']}],pending:[
-      {id:'p-fact',kind:'fact',reason_code:'fact_confirmation',state:'confirmation_pending',blocks_approval:true,description:'Confirmar diferencia de código IP-2026-075-042.'},
+    {request_id:'P3',pre_draft:true,paragraphs:[],available_supports:[],pending:[
+      {id:'p-miss',kind:'document',reason_code:'document_search',state:'document_missing',blocks_approval:true,description:'Aportar acta inexistente de 2028.'},
     ]},
   ]};
   const html=redactionWorkspace(current,{status:'waiting_review'},richMapping,{status:'partial',results:[]},richReview,{fiaga:true,selectedRequest:'P2'});
-  // Progreso informa cuántas peticiones ya encontraron respaldo real.
-  assert.match(html,/3 de 3 con fuente encontrada \(3 requieren verificación\)/);
-  // Tarjetas izquierdas distinguen vigencia, OCR y verificación junto a respuesta redactada.
+  assert.match(html,/2 de 3 con fuente/);
   assert.match(html,/Confirmar vigencia/);
   assert.match(html,/Cotejar OCR/);
-  assert.match(html,/✓ Fuente encontrada \(1\)/);
-  assert.match(html,/Acuerdo CF 1023 de 2021/);
-  assert.match(html,/redaction-answer-pending/);
-  // En FIAGA, el bloque de pendientes aparece ANTES que el visor del documento fuente.
+  assert.match(html,/data-action="fiaga-confirm-pending" data-index="1" data-pending="p-ocr-1">Confirmar OCR/);
+  assert.match(html,/data-action="fiaga-confirm-all-pending" data-index="1">Confirmar todos \(2\)/);
+  assert.doesNotMatch(html,/data-action="live-pending"|redaction-pending-card/);
   const pendingPos=html.indexOf('class="fiaga-pool-pending"');
   const sourcePos=html.indexOf('class="redaction-sources fiaga-source-panel"');
   assert.ok(pendingPos>0&&sourcePos>pendingPos,'fiaga-pool-pending debe aparecer antes que fiaga-source-panel');
-  assert.match(html,/Fuente encontrada · Qué debes revisar/);
-  assert.match(html,/Qué hacer:/);
-  assert.match(html,/Por qué se detuvo:/);
-  // P3 (ya redactada) no filtra su descripción pendiente en la lista izquierda cuando P2 está seleccionada.
-  assert.doesNotMatch(html,/Confirmar diferencia de código IP-2026-075-042/);
+
+  // Sin soporte documental, no ofrece botón de confirmación ficticia.
+  const noSupport=redactionWorkspace(current,{status:'waiting_review'},richMapping,{status:'partial',results:[]},richReview,{fiaga:true,selectedRequest:'P3'});
+  assert.match(noSupport,/Sin soporte · Pool/);
+  assert.doesNotMatch(noSupport,/data-action="fiaga-confirm-pending"/);
+
+  // Petición ya redactada con pendiente abierto indica conteo sin filtrar descripción no seleccionada.
+  const drafted={status:'editing',requests:[
+    {request_id:'P1',pre_draft:false,paragraphs:[{text:'Respuesta parcial.',cited_chunk_ids:['doc_disc:1:1:4']}],available_supports:[disc],pending:[
+      {id:'p-fact',kind:'fact',reason_code:'fact_confirmation',state:'confirmation_pending',blocks_approval:true,linked_source_ids:['doc_disc'],description:'Confirmar diferencia de código IP-2026-075-042.'},
+    ]},
+  ]};
+  const onOther=redactionWorkspace(current,{status:'waiting_review'},{status:'ready',results:[{request_id:'P1',supports:[disc]}]},{},drafted,{fiaga:true,selectedRequest:'P2'});
+  assert.match(onOther,/Ver fuentes \(1\) · 1 pendiente/);
+  assert.doesNotMatch(onOther,/Confirmar diferencia de código IP-2026-075-042/);
+  const onSame=redactionWorkspace(current,{status:'waiting_review'},{status:'ready',results:[{request_id:'P1',supports:[disc]}]},{},drafted,{fiaga:true,selectedRequest:'P1'});
+  assert.match(onSame,/data-action="fiaga-confirm-pending" data-index="0" data-pending="p-fact">Confirmar/);
+  assert.match(onSame,/Con nota/);
 });

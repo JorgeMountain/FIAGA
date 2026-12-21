@@ -1,8 +1,8 @@
 import {esc} from './views.js';
 import {icon} from './inbox-icons.js';
 import {expedienteHeading} from './expediente-workspace.js?v=stage-progress1';
-import {pendingCards,isLater,isOpen} from './live-pending-view.js?v=pending-clarity1';
-import {pendingGuidance,summarizePendingList} from './pending-guidance.js?v=pending-clarity1';
+import {pendingCards,isLater,isOpen} from './live-pending-view.js?v=quick-confirm1';
+import {pendingBadgeLabel,pendingGuidance,quickConfirmSupport} from './pending-guidance.js?v=quick-confirm1';
 import {analysisErrorDetail,failedDrafts,failedRequests,hasCompleteMapping,retryFailedAction,secondaryChecksNote,preparationErrorNotice,queueRetryPayload} from './source-analysis-feedback.js';
 import {stageProgress} from './stage-progress.js?v=stage-progress1';
 import {responseReading} from './response-reading.js?v=reading-confirmation1';
@@ -67,22 +67,26 @@ export function redactionRows(current,job={},mapping={},drafts={},review={},opti
     const source=withholdSources?{phase:'stale',message:'Actualiza las fuentes para consultar sus citas y pendientes vigentes.'}:sourceProgress(request,job,mapping,finding);
     const sourceActive=['preparing','indexing','searching'].includes(source.phase);
     const error=draft?.error||(source.phase==='error'?source.message:'');
-    const sourceCount=new Set((finding?.supports||[]).map(s=>s.source_id)).size;
     const blockingPending=pending.filter(p=>!isLater(p));
-    const pendingSummary=blockingPending.length&&!stale&&!error?summarizePendingList(pending,{sourceCount,fiaga:Boolean(options.fiaga)}):null;
     let tone='waiting',label='Por preparar',message='La respuesta está pendiente de preparación.';
     if(stale){tone='review';label='Por actualizar';message='El avance guardado se conserva. Actualiza las fuentes antes de continuar.';}
     else if(error){tone='error';label='Requiere atención';message=error;}
     else if(draftActive){tone='processing';label=draftingLabels[draftStep]||'Redactando';message='Estamos preparando la respuesta con el apoyo de las fuentes del expediente.';}
     else if(paragraphs.length){tone=row?.status==='approved'||review.reading_confirmation?.confirmed?'complete':'review';label=tone==='complete'?'Revisión guardada':'Por revisar';message='';}
-    else if(blockingPending.length){tone='review';label=pendingSummary.badge;message=pendingSummary.headline;}
+    else if(blockingPending.length){
+      tone='review';
+      label=pendingBadgeLabel(pending);
+      message=blockingPending.length===1
+        ?blockingPending[0].description
+        :`${blockingPending.length} pendientes · ${blockingPending[0].description}`;
+    }
     else if(pending.length){tone='review';label='Actuación posterior';message=options.fiaga?'Esta petición requiere una actuación posterior que se tramitará en el pool.':'Esta petición requiere una actuación posterior; revisa sus detalles.';}
     else if(sourceActive){tone='processing';label=source.label;message=source.message;}
     else if(source.phase==='queued'){label=source.label;message=source.message;}
     else if(draftStep==='queued'){message='La respuesta está en espera de un turno para redactarse.';}
     else if(job.status==='starting'){message='Recuperando el expediente y comprobando sus fuentes.';}
     else if(!['running','starting'].includes(job.status)){message='La respuesta aún no está disponible. Puedes continuar la preparación.';}
-    const item={request,index,finding,row,draft,paragraphs,pending,pendingSummary,stale,tone,label,message,draftActive,sourceActive,source,preview};
+    const item={request,index,finding,row,draft,paragraphs,pending,stale,tone,label,message,draftActive,sourceActive,source,preview};
     if(options.fiaga)item.sources=responseSources(item);
     return item;
   });
@@ -96,7 +100,7 @@ export function redactionProgress(job,rows,{historical=false,loadingSaved=false,
   const withSources=rows.filter(r=>(r.sources?.documents.size??new Set((r.finding?.supports||[]).map(s=>s.source_id)).size)>0).length;
   const withPending=rows.filter(r=>r.pending.some(p=>!isLater(p))).length;
   const waitingMessage=withSources>0&&withPending>0
-    ?`Revisa los pendientes para continuar · ${withSources} de ${total} con fuente encontrada (${withPending} ${withPending===1?'requiere verificación':'requieren verificación'})`
+    ?`Revisa los pendientes para continuar · ${withSources} de ${total} con fuente`
     :'Revisa los pendientes para continuar';
   const sourceMessage=sources.some(r=>r.source.phase==='indexing')?'Preparando el índice de fuentes':sources.some(r=>r.source.phase==='preparing')?'Preparando la búsqueda de fuentes':'Buscando y evaluando respaldo en las fuentes';
   const message=job.status==='starting'?'Revisión guardada · Iniciando la preparación':active.length===1?`${active[0].label} la petición ${active[0].index+1}`:active.length>1?`Preparando ${active.length} peticiones`:sources.length||job.stage==='sources'&&running?sourceMessage:job.status==='waiting_review'?waitingMessage:job.status==='ready'?'Respuestas disponibles para tu revisión':running?'Preparando las respuestas':'Avance guardado';
@@ -108,52 +112,48 @@ export function redactionProgress(job,rows,{historical=false,loadingSaved=false,
 }
 
 function responseRow(item,selected,{canRetry=false,retryAction=''}={}){
-  const {request:r,index:i,paragraphs,row,finding,tone,label,message,stale,pendingSummary}=item;
+  const {request:r,index:i,paragraphs,row,finding,tone,label,message,stale}=item;
   const count=item.sources?.documents.size??new Set((finding?.supports||[]).map(s=>s.source_id)).size;
-  const firstSupport=item.sources?.documents.size?[...item.sources.documents.values()][0]?.[0]?.support:finding?.supports?.[0];
-  const firstDocTitle=firstSupport?(firstSupport.title||firstSupport.filename||''):'';
-  const sourceLabel=`Ver fuentes${count||item.source.phase==='complete'?` (${count})`:''}`;
+  const openBlocking=item.pending.filter(p=>!isLater(p)).length;
+  const sourceLabel=`Ver fuentes${count||item.source.phase==='complete'?` (${count})`:''}${paragraphs.length&&openBlocking&&!stale?` · ${openBlocking} ${openBlocking===1?'pendiente':'pendientes'}`:''}`;
   const linkText=paragraphs.length?sourceLabel:item.pending.length?(item.pending.some(p=>p.blocks_approval!==false)?(item.sources?'Ver pendientes':'Resolver pendientes'):item.sources?'Ver pendientes':item.label==='Cargando'?'Ver fuentes':''):item.sources||item.label==='Cargando'?'Ver fuentes':'';
   const actionName=linkText==='Ver pendientes'?'Ver pendientes':'Ver fuentes';
   const sourceButton=`<button type="button" class="redaction-sources-button" data-action="live-sources" data-index="${i}" aria-controls="redaction-context" aria-pressed="${selected}" aria-label="${actionName} de la petición ${i+1}" title="${linkText||sourceLabel}">${icon('book')}${linkText}</button>`;
   const retryButton=canRetry&&retryAction?`<button type="button" class="redaction-retry-button" data-action="${retryAction}" aria-label="Reintentar preparación de la petición ${i+1}">${icon('refresh')}Reintentar</button>`:'';
   const emptyActions=tone==='error'&&retryButton?`<span class="redaction-empty-actions">${retryButton}${sourceButton}</span>`:sourceButton;
-  const stateVariant=!paragraphs.length&&pendingSummary?` is-${pendingSummary.badgeTone}`:'';
-  let emptyBlock=`<p class="redaction-empty ${tone}" ${tone==='error'?'role="alert"':''}>${tone==='processing'?'<span class="source-spinner" aria-hidden="true"></span>':icon('info')}<span>${esc(message)}</span>${emptyActions}</p>`;
-  if(!paragraphs.length&&pendingSummary&&!stale&&tone!=='error'&&tone!=='processing'){
-    const blocking=item.pending.filter(p=>!isLater(p));
-    const preview=blocking.slice(0,3).map(p=>{
-      const g=pendingGuidance(p);
-      return `<li><span class="pending-pill is-${esc(g.tone)}">${esc(g.shortLabel)}</span><span class="redaction-pending-desc">${esc(p.description)}</span></li>`;
-    }).join('');
-    const extra=blocking.length>3?`<li class="redaction-pending-more">+ ${blocking.length-3} ${blocking.length-3===1?'punto más':'puntos más'} en el panel derecho</li>`:'';
-    const sourceStrip=count>0
-      ?`<div class="redaction-pending-source"><span class="redaction-found-chip">✓ Fuente encontrada (${count})</span>${firstDocTitle?`<span class="redaction-found-doc" title="${esc(firstDocTitle)}">${esc(firstDocTitle)}</span>`:''}</div>`
-      :item.source.phase==='complete'?'<div class="redaction-pending-source"><span class="redaction-missing-chip">Sin fuente seleccionada en el catálogo</span></div>':'';
-    emptyBlock=`<div class="redaction-pending-card is-${esc(pendingSummary.badgeTone)}">${sourceStrip}<p class="redaction-pending-headline">${esc(message)}</p><ul class="redaction-pending-preview">${preview}${extra}</ul><div class="redaction-pending-card-footer">${emptyActions}</div></div>`;
-  }
-  const answerPendingNote=paragraphs.length&&pendingSummary&&!stale
-    ?`<div class="redaction-answer-pending" role="status">${icon('info')}<span><strong>${pendingSummary.blockingCount} ${pendingSummary.blockingCount===1?'verificación pendiente':'verificaciones pendientes'}:</strong> ${pendingSummary.tags.map(t=>esc(t.shortLabel)).join(' · ')}. Consulta el detalle en el panel derecho.</span></div>`
-    :'';
-  return `<details class="redaction-response ${selected?'selected':''}" data-response-id="${esc(r.id)}" id="request-${i}" open><summary><span class="redaction-number ${tone}">${i+1}</span><h3>${esc(r.title)}</h3><span class="redaction-state ${tone}${stateVariant}">${tone==='processing'?'<span class="source-spinner" aria-hidden="true"></span>':''}${esc(label)}</span>${icon('chevron-down')}</summary><div class="redaction-response-body"><div class="redaction-question"><strong>Qué solicitó la persona</strong><p>${esc(r.description)}</p></div>${paragraphs.length?`<strong class="redaction-answer-label">Respuesta sugerida</strong><div class="redaction-answer">${paragraphs.map(p=>`<p>${esc(p.text)}</p>`).join('')}</div>${answerPendingNote}${stale?`<p class="redaction-inline-note">${esc(message)}</p>`:''}`:emptyBlock}${item.draft?.error&&paragraphs.length?`<div class="alert redaction-inline-error" role="alert"><span>${esc(item.draft.error)}</span>${retryButton}</div>`:''}${paragraphs.length||row?.can_replace_withdrawn_paragraphs?`<div class="redaction-row-actions">${row?.paragraphs?.length||row?.can_replace_withdrawn_paragraphs?`<button type="button" class="redaction-edit" data-action="live-edit" data-index="${i}">Editar respuesta</button>`:item.preview?'<button type="button" class="redaction-edit" disabled title="Disponible cuando termine de guardarse la preparación">Editar respuesta</button>':'<span></span>'}${sourceButton}</div>`:''}</div></details>`;
+  return `<details class="redaction-response ${selected?'selected':''}" data-response-id="${esc(r.id)}" id="request-${i}" open><summary><span class="redaction-number ${tone}">${i+1}</span><h3>${esc(r.title)}</h3><span class="redaction-state ${tone}">${tone==='processing'?'<span class="source-spinner" aria-hidden="true"></span>':''}${esc(label)}</span>${icon('chevron-down')}</summary><div class="redaction-response-body"><div class="redaction-question"><strong>Qué solicitó la persona</strong><p>${esc(r.description)}</p></div>${paragraphs.length?`<strong class="redaction-answer-label">Respuesta sugerida</strong><div class="redaction-answer">${paragraphs.map(p=>`<p>${esc(p.text)}</p>`).join('')}</div>${stale?`<p class="redaction-inline-note">${esc(message)}</p>`:''}`:`<p class="redaction-empty ${tone}" ${tone==='error'?'role="alert"':''}>${tone==='processing'?'<span class="source-spinner" aria-hidden="true"></span>':icon('info')}<span class="redaction-empty-text">${esc(message)}</span>${emptyActions}</p>`}${item.draft?.error&&paragraphs.length?`<div class="alert redaction-inline-error" role="alert"><span>${esc(item.draft.error)}</span>${retryButton}</div>`:''}${paragraphs.length||row?.can_replace_withdrawn_paragraphs?`<div class="redaction-row-actions">${row?.paragraphs?.length||row?.can_replace_withdrawn_paragraphs?`<button type="button" class="redaction-edit" data-action="live-edit" data-index="${i}">Editar respuesta</button>`:item.preview?'<button type="button" class="redaction-edit" disabled title="Disponible cuando termine de guardarse la preparación">Editar respuesta</button>':'<span></span>'}${sourceButton}</div>`:''}</div></details>`;
 }
 
-function poolPending(item,queueRetry){
+function poolPending(item,queueRetry,selectedChunk=null){
   const resolved=(item.row?.pending||[]).filter(p=>!isOpen(p));
   if(!item.pending.length&&!resolved.length)return '';
-  const hasSources=Boolean(item.sources?.documents.size);
+  const quickItems=[];
   const rows=item.pending.map(p=>{
     const guide=pendingGuidance(p);
-    return `<li class="fiaga-pending-item is-${esc(guide.tone)}"><div class="fiaga-pending-head"><span class="pending-pill is-${esc(guide.tone)}">${esc(guide.shortLabel)}</span>${isLater(p)?'<span class="pending-optional">Actuación posterior</span>':''}</div><p class="fiaga-pending-title"><strong>${esc(p.description)}</strong></p>${guide.help?`<p class="fiaga-pending-help"><strong>Qué hacer:</strong> ${esc(guide.help)}</p>`:''}${p.why_unresolved?`<p class="fiaga-pending-why"><strong>Por qué se detuvo:</strong> ${esc(p.why_unresolved)}</p>`:''}</li>`;
+    const spec=quickConfirmSupport(item.row,item.finding,p,selectedChunk);
+    if(spec&&spec.mode!=='issued_version')quickItems.push(p.id);
+    let actionHtml='';
+    if(p.state==='analysis_error'){
+      actionHtml=!item.stale&&!queueRetry?'<button type="button" class="fiaga-confirm-btn" data-action="live-resume">Reintentar</button>':'';
+    }else if(isLater(p)){
+      actionHtml='<span class="fiaga-pending-tag">Actuación posterior · Pool</span>';
+    }else if(spec?.mode==='issued_version'){
+      actionHtml=`<span class="fiaga-pending-actions">${spec.allowIssued?`<button type="button" class="fiaga-confirm-btn primary" data-action="fiaga-confirm-pending" data-index="${item.index}" data-pending="${esc(p.id)}" data-choice="issued">Versión expedida</button>`:''}<button type="button" class="fiaga-confirm-btn" data-action="fiaga-confirm-pending" data-index="${item.index}" data-pending="${esc(p.id)}" data-choice="draft">Borrador</button></span>`;
+    }else if(spec){
+      const noteToggle=guide.allowNote?`<details class="fiaga-note-box" data-redaction-disclosure="note-${esc(p.id)}"><summary>Con nota</summary><div class="fiaga-note-row"><input type="text" maxlength="2000" data-fiaga-note="${esc(p.id)}" placeholder="Aclaración opcional antes de confirmar"><button type="button" class="fiaga-confirm-btn primary" data-action="fiaga-confirm-pending" data-index="${item.index}" data-pending="${esc(p.id)}" data-with-note="true">Confirmar</button></div></details>`:'';
+      actionHtml=`<button type="button" class="fiaga-confirm-btn primary" data-action="fiaga-confirm-pending" data-index="${item.index}" data-pending="${esc(p.id)}">${esc(guide.actionLabel||'Confirmar')}</button>${noteToggle}`;
+    }else{
+      actionHtml='<span class="fiaga-pending-tag">Sin soporte · Pool</span>';
+    }
+    const why=p.why_unresolved?`<details class="fiaga-why-toggle" data-redaction-disclosure="why-${esc(p.id)}"><summary>Ver motivo</summary><p>${esc(p.why_unresolved)}</p></details>`:'';
+    return `<li class="fiaga-pending-row"><div class="fiaga-pending-copy"><strong>${esc(p.description)}</strong>${why}</div><div class="fiaga-pending-controls">${actionHtml}</div></li>`;
   }).join('');
-  const heading=hasSources?'Fuente encontrada · Qué debes revisar':'Pendientes para revisión';
-  const workflowGuide=hasSources
-    ?'Revisa el pasaje resaltado abajo. Los documentos, verificaciones y aportes que hagan falta se tramitan en el pool al confirmar la revisión y continuar al borrador.'
-    :'Los documentos y aportes que hagan falta se tramitan en el pool al confirmar la revisión y continuar al borrador.';
+  const confirmAll=quickItems.length>=2
+    ?`<button type="button" class="fiaga-confirm-btn primary" data-action="fiaga-confirm-all-pending" data-index="${item.index}">Confirmar todos (${quickItems.length})</button>`
+    :'';
   return `<section class="fiaga-pool-pending" aria-label="Pendientes de la petición">
-    ${rows?`<div class="fiaga-pool-pending-head"><h3>${heading}</h3><span class="fiaga-pending-count">${item.pending.length} ${item.pending.length===1?'punto':'puntos'}</span></div><ul class="fiaga-pending-list">${rows}</ul><p class="fiaga-pending-guide">${workflowGuide}</p>`:''}
-    ${resolved.length?`<details data-redaction-disclosure="done-${esc(item.request.id)}"><summary>Decisiones registradas (${resolved.length})</summary><ul>${resolved.map(p=>`<li><strong>${esc(p.description)}</strong><p>${esc(p.resolution.note||'Decisión guardada')}</p></li>`).join('')}</ul><button type="button" class="text-button" data-action="live-pending-history" data-index="${item.index}">Historial de decisiones</button></details>`:''}
-    ${item.pending.some(p=>p.state==='analysis_error')&&!item.stale&&!queueRetry?'<button type="button" data-action="live-resume">Reintentar análisis</button>':''}
+    ${rows?`<div class="fiaga-pool-pending-head"><h3>${item.pending.length===1?'Pendiente por confirmar':`${item.pending.length} pendientes por confirmar`}</h3>${confirmAll}</div><ul class="fiaga-pending-list">${rows}</ul>`:''}
+    ${resolved.length?`<details class="fiaga-resolved-box" data-redaction-disclosure="done-${esc(item.request.id)}"><summary>Confirmados (${resolved.length})</summary><ul>${resolved.map(p=>`<li><div><strong>${esc(p.description)}</strong><p>${esc(p.resolution.note||'Decisión guardada')}</p></div>${!item.stale?`<button type="button" class="text-button" data-action="fiaga-reopen-pending" data-index="${item.index}" data-pending="${esc(p.id)}">Reabrir</button>`:''}</li>`).join('')}</ul><button type="button" class="text-button" data-action="live-pending-history" data-index="${item.index}">Historial de decisiones</button></details>`:''}
   </section>`;
 }
 
@@ -168,7 +168,7 @@ function contextPanel(current,item,mapping,options){
   const staleMessage=finding&&!mapping.stale&&!mapping.scope_revoked?'La respuesta guardada necesita actualizarse. Puedes consultar los respaldos de la búsqueda vigente.':'Las fuentes cambiaron. Estos resultados son anteriores y necesitan actualizarse.';
   const sourceFeedback=(stale?'':secondaryChecksNote(finding?.secondary_source_checks))+analysisErrorDetail(finding);
   if(options.fiaga){
-    const pendingHtml=poolPending(item,options.queueRetry);
+    const pendingHtml=poolPending(item,options.queueRetry,options.selectedChunk);
     const panelRetry=item.tone==='error'&&options.canRetry&&options.retryAction&&!pendingHtml.includes('data-action="live-resume"')
       ?`<div class="fiaga-error-retry"><button type="button" class="redaction-retry-button" data-action="${options.retryAction}">${icon('refresh')}Reintentar preparación</button></div>`:'';
     return `<aside id="redaction-context" class="redaction-context redaction-panel" aria-labelledby="redaction-context-title" data-redaction-scroll="context">

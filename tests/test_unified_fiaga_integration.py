@@ -574,3 +574,129 @@ def test_norm_v2_categories_translate_to_fiaga_allowed_roles_and_verifications_s
         )
         active = app.state.verifications.active_applications(case_id)
         assert any(a["id"] == applied["id"] for a in active)
+
+
+def test_fiaga_admin_review_quick_confirm_resolves_pending_and_triggers_draft(tmp_path: Path):
+    """Un clic en FIAGA (admin_review) cierra el pendiente y dispara la redacción automática."""
+    from test_draft_service_api import FakeDraftEngine
+    from test_initial_review import FakeIntake, decision, wait_intake
+
+    corpus_dir, _ = _build_corpus(tmp_path)
+
+    class ValidityPendingAssessor(CapturingAssessor):
+        def assess(self, request, candidates):
+            result = super().assess(request, candidates)
+            if request["id"] == "P1" and result["supports"]:
+                title = result["supports"][0]["title"]
+                result["missing"] = [
+                    {
+                        "kind": "norm",
+                        "reason_code": "validity",
+                        "description": f"Comprobar la vigencia aplicable de «{title}».",
+                        "linked_source_ids": [result["supports"][0]["source_id"]],
+                    }
+                ]
+            return result
+
+    assessor = ValidityPendingAssessor()
+    app = create_app(
+        Settings(
+            data_dir=tmp_path / "app_data",
+            api_key="test-not-real",
+            model="fake",
+            corpus_dir=corpus_dir,
+            retrieval_mode="unified_v2",
+            unified_ai_planner=False,
+            unified_ai_reranker=False,
+            initial_review_enabled=True,
+        ),
+        extractor=PDFExtractor(),
+        identifier=UnifiedTestIdentifier(),
+        source_assessor=assessor,
+        source_extractor=PDFExtractor(),
+        draft_engine=FakeDraftEngine(),
+        intake_engine=FakeIntake(),
+    )
+
+    with TestClient(app) as client:
+        admin = {"X-Fiaga-Actor": "admin"}
+        case = client.post(
+            "/api/cases",
+            data={"workflow": "fiaga"},
+            files={"file": ("peticion.pdf", _petition_pdf_bytes(), "application/pdf")},
+        ).json()
+        case_id = case["id"]
+        app.state.service.run(case_id)
+        case = client.get(f"/api/cases/{case_id}").json()
+        automatic = wait_intake(app, client, case)
+        analyze = client.post(
+            f"/api/cases/{case_id}/initial-review/analyze",
+            json={"version": case["version"], "revision": automatic["revision"]},
+            headers=admin,
+        )
+        assert analyze.status_code == 202, analyze.text
+        report = wait_intake(app, client, case)
+        body = decision(report)
+        for item in body["requests"]:
+            item["petition_type"] = "information"
+        approved = client.put(
+            f"/api/cases/{case_id}/initial-review/decision", json=body, headers=admin
+        )
+        assert approved.status_code == 200, approved.text
+        version = client.get(f"/api/cases/{case_id}").json()["version"]
+
+        assert (
+            client.post(
+                f"/api/cases/{case_id}/preparation",
+                json={"version": version},
+                headers=admin,
+            ).status_code
+            == 202
+        )
+        deadline = time.monotonic() + 15.0
+        while time.monotonic() < deadline:
+            job = client.get(f"/api/cases/{case_id}/preparation").json()
+            if job["status"] in {"waiting_review", "ready", "error"}:
+                break
+            time.sleep(0.05)
+        assert job["status"] == "waiting_review", job
+
+        review = client.get(f"/api/cases/{case_id}/review").json()
+        p1 = next(r for r in review["requests"] if r["request_id"] == "P1")
+        assert p1["pre_draft"] is True and not p1["paragraphs"]
+        validity_item = next(p for p in p1["pending"] if p["reason_code"] == "validity")
+        support = p1["available_supports"][0]
+
+        saved = client.put(
+            f"/api/cases/{case_id}/review/requests/P1",
+            headers=admin,
+            json={
+                "revision": p1["revision"],
+                "edited_by": "Administrador",
+                "paragraphs": p1["paragraphs"],
+                "pending_resolutions": [
+                    {
+                        "pending_id": validity_item["id"],
+                        "action": "resolved",
+                        "note": (
+                            "Confirmo tras revisión que esta norma se encuentra vigente "
+                            "y es aplicable a la petición."
+                        ),
+                        "cited_chunk_ids": [support["chunk_id"]],
+                        "cited_fact_ids": [],
+                    }
+                ],
+            },
+        )
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["pending"][0]["resolution"]["action"] == "resolved"
+
+        # PreparationService.decision_saved debe despertar y redactar P1 automáticamente.
+        deadline = time.monotonic() + 15.0
+        while time.monotonic() < deadline:
+            review_after = client.get(f"/api/cases/{case_id}/review").json()
+            p1_after = next(r for r in review_after["requests"] if r["request_id"] == "P1")
+            if p1_after["paragraphs"]:
+                break
+            time.sleep(0.05)
+        assert p1_after["paragraphs"], "Al confirmar el pendiente debe redactarse P1."
