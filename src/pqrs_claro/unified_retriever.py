@@ -92,6 +92,79 @@ _RE_TABULAR_INTENT = re.compile(
     re.I,
 )
 _RE_YEAR_TOKEN = re.compile(r"\b((?:19[89]\d|20[0-3]\d))\b")
+_RE_ARTICLE_REF = re.compile(
+    r"\b(?:art[ií]culos?|arts?\.?)\s*(?:n[°ºo.]*\s*)?"
+    r"(\d+(?:\s*(?:bis|ter))?|primero|segundo|tercero|cuarto|quinto|"
+    r"sexto|s[eé]ptimo|octavo|noveno|d[eé]cimo)\b",
+    re.I,
+)
+_ORDINAL_TO_NUM = {
+    "primero": "1",
+    "segundo": "2",
+    "tercero": "3",
+    "cuarto": "4",
+    "quinto": "5",
+    "sexto": "6",
+    "septimo": "7",
+    "octavo": "8",
+    "noveno": "9",
+    "decimo": "10",
+}
+_RE_AS_FULL = re.compile(
+    r"\bacuerdo\s+superior\s+(?:n[°ºo.]*\s*)?(\d+)(?:\s+de\s+(\d{4}))?\b", re.I
+)
+_RE_RR_FULL = re.compile(
+    r"\bresoluci[oó]n\s+rectoral\s+(?:n[°ºo.]*\s*)?(\d+)(?:\s+de\s+(\d{4}))?\b", re.I
+)
+_RE_CF_FULL = re.compile(
+    r"\bacuerdo\s+(?:de\s+)?consejo\s+de\s+facultad\s+(?:n[°ºo.]*\s*)?(\d+)(?:\s+de\s+(\d{4}))?\b",
+    re.I,
+)
+_RE_LEY_FULL = re.compile(
+    r"\bley\s+(?:n[°ºo.]*\s*)?(\d+)(?:\s+de\s+(\d{4}))?\b", re.I
+)
+
+
+def _extract_norm_title_refs(texts: Iterable[str]) -> list[tuple[str, str, str | None]]:
+    """Extrae pares (kind, number, year) de normas nombradas en la consulta."""
+    refs: list[tuple[str, str, str | None]] = []
+    seen: set[tuple[str, str]] = set()
+    for text in texts:
+        for kind, pat in (
+            ("acuerdo_superior", _RE_AS_FULL),
+            ("resolucion_rectoral", _RE_RR_FULL),
+            ("acuerdo_facultad", _RE_CF_FULL),
+            ("ley", _RE_LEY_FULL),
+        ):
+            for m in pat.finditer(text or ""):
+                num, yr = m.group(1), m.group(2)
+                if (kind, num) not in seen:
+                    seen.add((kind, num))
+                    refs.append((kind, num, yr))
+    return refs
+
+
+def _extract_requested_articles(texts: Iterable[str]) -> set[str]:
+    found: set[str] = set()
+    for text in texts:
+        for m in _RE_ARTICLE_REF.finditer(text or ""):
+            raw = fold_ascii(m.group(1)).lower().strip()
+            norm = _ORDINAL_TO_NUM.get(raw, raw)
+            if norm:
+                found.add(norm)
+    return found
+
+
+def _expand_norm_abbreviations(texts: Iterable[str]) -> list[str]:
+    extra: list[str] = []
+    for text in texts:
+        for m in _RE_AS_FULL.finditer(text or ""):
+            num, yr = m.group(1), m.group(2)
+            extra.append(f"AS {num} {yr}" if yr else f"AS {num}")
+        for m in _RE_RR_FULL.finditer(text or ""):
+            num, yr = m.group(1), m.group(2)
+            extra.append(f"RR {num} {yr}" if yr else f"RR {num}")
+    return list(dict.fromkeys(extra))
 
 _DOSSIER_ROLE_PRIORITY: dict[str, int] = {
     "minuta": 100,
@@ -196,14 +269,26 @@ def build_deterministic_plan(
     if forced_lanes:
         lanes = tuple(forced_lanes)
     else:
-        lane_list = ["documental"]
-        if _RE_TABULAR_INTENT.search(folded) or any(
+        has_tabular = bool(
+            _RE_TABULAR_INTENT.search(folded)
+            or any(et in {"order_no", "project_code", "contract_no"} for et, _ in exact_entities)
+        )
+        has_normative = bool(
+            _RE_NORMATIVE_INTENT.search(folded)
+            or any(et in {"agreement_no", "law_no", "resolution_no"} for et, _ in exact_entities)
+        )
+        has_contract_id = any(
             et in {"order_no", "project_code", "contract_no"} for et, _ in exact_entities
-        ):
+        )
+        lane_list: list[str] = []
+        # Cuando la pregunta es claramente normativa (sin código contractual/SAP),
+        # prioriza el carril estructurado `norm_v2` al frente de la fusión.
+        if has_normative and not has_contract_id:
+            lane_list.append("normative")
+        lane_list.append("documental")
+        if has_tabular:
             lane_list.append("tabular")
-        if _RE_NORMATIVE_INTENT.search(folded) or any(
-            et in {"agreement_no", "law_no", "resolution_no"} for et, _ in exact_entities
-        ):
+        if has_normative and "normative" not in lane_list:
             lane_list.append("normative")
         lanes = tuple(lane_list)
 
@@ -919,6 +1004,10 @@ class UnifiedRetriever:
                     meta["lane"], meta["doc_family"], meta["title"], meta["logical_path"]
                 )
                 ext = str(meta.get("ext") or "").lower()
+                method_val = row["method"] if row["method"] in {"native", "ocr"} else "native"
+                needs_rev = bool(row["needs_review"] or meta["needs_review"])
+                block_score = float(score_map[row["block_id"]])
+                block_score *= 0.88 if (method_val == "ocr" or needs_rev) else 1.12
                 candidates.append(
                     {
                         "id": did,
@@ -942,12 +1031,12 @@ class UnifiedRetriever:
                         "line_start": l_start,
                         "line_end": l_end,
                         "quote": literal_quote,
-                        "method": row["method"] if row["method"] in {"native", "ocr"} else "native",
-                        "needs_review": bool(row["needs_review"] or meta["needs_review"]),
+                        "method": method_val,
+                        "needs_review": needs_rev,
                         "retrieval_channel": _channel_code(
                             meta["lane"], meta["doc_family"], bool(meta["case_id"])
                         ),
-                        "retrieval_score": round(score_map[row["block_id"]], 5),
+                        "retrieval_score": round(block_score, 5),
                         "retrieval_metadata": {
                             "lane": meta["lane"],
                             "doc_family": meta["doc_family"],
@@ -978,8 +1067,13 @@ class UnifiedRetriever:
         norm_conn.row_factory = sqlite3.Row
         try:
             unit_scores: Counter[str] = Counter()
-            queries = plan.normative_queries or plan.lexical_queries
-            for q_idx, raw_q in enumerate(queries[:4]):
+            doc_scores_norm: Counter[str] = Counter()
+            base_queries = list(plan.normative_queries or plan.lexical_queries)[:4]
+            requested_articles = _extract_requested_articles([plan.raw_query, *base_queries])
+            abbrev_queries = _expand_norm_abbreviations([plan.raw_query, *base_queries])
+            all_queries = [*base_queries, *abbrev_queries[:2]]
+
+            for q_idx, raw_q in enumerate(all_queries):
                 for op, boost in (("AND", 2.0), ("OR", 1.0)):
                     fts_expr = sanitize_fts_query(raw_q, operator=op)
                     if not fts_expr:
@@ -987,7 +1081,7 @@ class UnifiedRetriever:
                     try:
                         rows = norm_conn.execute(
                             """
-                            SELECT unit_id,
+                            SELECT unit_id, doc_id,
                                    bm25(norm_units_fts, 0.0, 0.0, 3.0, 2.5, 1.0, 0.8) AS score
                             FROM norm_units_fts
                             WHERE norm_units_fts MATCH ?
@@ -999,14 +1093,85 @@ class UnifiedRetriever:
                     except sqlite3.OperationalError:
                         continue
                     for rank, row in enumerate(rows, 1):
-                        unit_scores[row["unit_id"]] += (boost / (15.0 + rank)) * (
-                            1.15 if q_idx == 0 else 1.0
-                        )
+                        delta = (boost / (15.0 + rank)) * (1.15 if q_idx == 0 else 1.0)
+                        unit_scores[row["unit_id"]] += delta
+                        doc_scores_norm[row["doc_id"]] += delta
+
+            # Busca coincidencias directas por título/archivo en `norm_documents` (cubre nombres
+            # sin espacios o abreviados como "AcuerdoSuperior_253", "AS 1 DE 1994", "RR 44946")
+            # para priorizar la norma pedida sobre otras normas que solo la citan de paso.
+            title_refs = _extract_norm_title_refs([plan.raw_query, *base_queries])
+            direct_norm_docs: set[str] = set()
+            if title_refs:
+                all_norm_docs = norm_conn.execute(
+                    """
+                    SELECT doc_id, titulo_original_bd, titulo_completo, numero_norma, anio
+                    FROM norm_documents
+                    WHERE is_latest = 1 AND catalog_validity != 'superseded'
+                    """
+                ).fetchall()
+                for kind, num, yr in title_refs:
+                    num_pat = re.compile(rf"(?<!\d)0*{re.escape(num)}(?!\d)")
+                    mod_pat = re.compile(
+                        rf"\b(?:modifica\w*|reglament\w*|adicion\w*)\b[^\n]{{0,45}}\b0*{re.escape(num)}\b"
+                    )
+                    for dr in all_norm_docs:
+                        orig_title = dr["titulo_original_bd"] or ""
+                        norm_title = re.sub(r"[_+\-./]+", " ", fold_ascii(orig_title).lower())
+                        if not num_pat.search(norm_title) and str(dr["numero_norma"] or "") != num:
+                            continue
+                        if mod_pat.search(norm_title):
+                            continue
+                        kind_ok = False
+                        if kind == "acuerdo_superior":
+                            kind_ok = bool(
+                                re.search(r"\b(?:acuerdo\s*superior|as|a\s*s)\b", norm_title)
+                                or "acuerdosuperior" in norm_title
+                            )
+                        elif kind == "resolucion_rectoral":
+                            kind_ok = bool(
+                                re.search(r"\b(?:resolucion\s*rectoral|rr)\b", norm_title)
+                            )
+                        elif kind == "acuerdo_facultad":
+                            kind_ok = "consejo de facultad" in norm_title or "acuerdo" in norm_title
+                        elif kind == "ley":
+                            kind_ok = bool(re.search(rf"\bley\s+0*{re.escape(num)}\b", norm_title))
+                        if not kind_ok:
+                            continue
+                        yr_match = bool(yr and (yr in norm_title or str(dr["anio"] or "") == yr))
+                        yr_bonus = 0.6 if yr_match else 0.0
+                        doc_scores_norm[dr["doc_id"]] += 2.4 + yr_bonus
+                        direct_norm_docs.add(dr["doc_id"])
+
+            # Cuando la consulta pide explícitamente un número de artículo (p. ej. "artículo 1"),
+            # inyecta las unidades exactas de ese artículo desde los documentos normativos top.
+            if requested_articles and doc_scores_norm:
+                top_norm_docs = [did for did, _ in doc_scores_norm.most_common(12)]
+                for did in direct_norm_docs:
+                    if did not in top_norm_docs:
+                        top_norm_docs.append(did)
+                d_ph = ",".join("?" for _ in top_norm_docs)
+                a_list = sorted(requested_articles)
+                a_ph = ",".join("?" for _ in a_list)
+                for ar in norm_conn.execute(
+                    f"""
+                    SELECT unit_id, doc_id
+                    FROM norm_units
+                    WHERE doc_id IN ({d_ph})
+                      AND LOWER(TRIM(article_number)) IN ({a_ph})
+                    """,
+                    [*top_norm_docs, *a_list],
+                ):
+                    uid, did = ar["unit_id"], ar["doc_id"]
+                    base_d = doc_scores_norm[did]
+                    boosted = base_d * (2.2 if did in direct_norm_docs else 1.5) + 0.50
+                    if boosted > unit_scores[uid]:
+                        unit_scores[uid] = boosted
 
             if not unit_scores:
                 return []
 
-            top_uids = [uid for uid, _ in unit_scores.most_common(40)]
+            top_uids = [uid for uid, _ in unit_scores.most_common(45)]
             ph = ",".join("?" for _ in top_uids)
             col_list = sorted(allowed_collections)
             col_ph = ",".join("?" for _ in col_list)
@@ -1123,6 +1288,26 @@ class UnifiedRetriever:
                 if uinfo["article_status"] == "derogado":
                     score *= 0.70
 
+                art_norm = (
+                    fold_ascii(str(uinfo["article_number"])).lower().strip()
+                    if uinfo["article_number"] is not None
+                    else None
+                )
+                if uinfo["doc_id"] in direct_norm_docs:
+                    score *= 1.45
+                if requested_articles:
+                    if art_norm and art_norm in requested_articles:
+                        score *= 2.1
+                    elif art_norm is None:
+                        score *= 0.45
+
+                method_val = (
+                    first["method"] if first["method"] in {"native", "ocr"} else "native"
+                )
+                needs_rev = bool(uinfo["any_segment_needs_review"] or first["needs_review"])
+                # Prefiere copias digitales nativas sobre copias OCR cuando existan ambas.
+                score *= 0.80 if (method_val == "ocr" or needs_rev) else 1.25
+
                 src_id = str(uinfo["document_id"] or uinfo["doc_id"])
                 real_fname, real_ext = master_files.get(src_id, (f"{uinfo['title']}.pdf", ".pdf"))
                 candidates.append(
@@ -1148,12 +1333,8 @@ class UnifiedRetriever:
                         "line_start": l_start,
                         "line_end": l_end,
                         "quote": literal_quote,
-                        "method": (
-                            first["method"] if first["method"] in {"native", "ocr"} else "native"
-                        ),
-                        "needs_review": bool(
-                            uinfo["any_segment_needs_review"] or first["needs_review"]
-                        ),
+                        "method": method_val,
+                        "needs_review": needs_rev,
                         "retrieval_channel": "N_v2",
                         "retrieval_score": round(score, 5),
                         "retrieval_metadata": {

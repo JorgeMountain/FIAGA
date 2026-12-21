@@ -305,3 +305,21 @@ def test_tabular_backfills_rows_when_query_names_workbook_or_sheet(tmp_path: Pat
         assert all(c["retrieval_channel"] == "T_v2" for c in res.candidates)
         assert any("Contratos_2025" in c["quote"] for c in res.candidates)
 
+
+def test_normative_explicit_article_boost_ranks_exact_article_above_header(tmp_path: Path):
+    corpus_dir = _build_full_synthetic_corpus(tmp_path)
+
+    with UnifiedRetriever(corpus_dir) as retriever:
+        res = retriever.retrieve(
+            "Acuerdo Superior 10 de 1994 artículo 2 requisitos de prórroga",
+            lanes=("normative",),
+            use_ai_planner=False,
+            use_ai_reranker=False,
+        )
+        assert res.candidates
+        top = res.candidates[0]
+        assert top["retrieval_channel"] == "N_v2"
+        assert top["retrieval_metadata"]["article_number"] == "2"
+        assert "artículo 2" in top["quote"].lower() or "articulo 2" in top["quote"].lower()
+
+
