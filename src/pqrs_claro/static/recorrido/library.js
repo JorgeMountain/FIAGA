@@ -21,15 +21,31 @@ export function createLibrary({open,close,notice}){
   }
   async function show(){
     const current=++token;
-    open('Biblioteca de fuentes',`<div class="library-panel"><p>Documentos compartidos para consultar y sustentar las respuestas. Los soportes privados permanecen en sus expedientes.</p><div class="library-actions"><button class="primary" id="library-add">Agregar fuente</button><button id="library-refresh">Actualizar</button></div><label class="field">Buscar por nombre, radicado o procedencia<input id="library-query" type="search" value="${esc(query)}" placeholder="Por ejemplo: 00995, Plan de Trabajo o Drive"></label><div class="library-filters"><label class="field">Tipo<select id="library-category"><option value="">Todos los tipos</option>${Object.entries(categories).map(([key,label])=>`<option value="${key}">${label}</option>`).join('')}</select></label><label class="field">Lectura<select id="library-reading"><option value="">Todos los estados</option>${Object.entries(readings).map(([key,label])=>`<option value="${key}">${label}</option>`).join('')}</select></label>${labelFilterMarkup()}</div><div id="library-list" role="status" aria-live="polite"><span class="source-loading"><span class="source-spinner" aria-hidden="true"></span>Cargando documentos…</span></div><p class="muted library-note">Se muestra la última versión de cada documento. Puedes consultar las anteriores en su ficha. Las colecciones históricas se usan según el alcance vinculado a cada expediente.</p></div>`);
+    open('Biblioteca de fuentes',`<div class="library-panel"><p>Documentos compartidos para consultar y sustentar las respuestas. Los soportes privados permanecen en sus expedientes.</p><div id="library-corpus-summary" hidden></div><div class="library-actions"><button class="primary" id="library-add">Agregar fuente</button><button id="library-refresh">Actualizar</button></div><label class="field">Buscar por nombre, radicado o procedencia<input id="library-query" type="search" value="${esc(query)}" placeholder="Por ejemplo: 00995, Plan de Trabajo o Drive"></label><div class="library-filters"><label class="field">Tipo<select id="library-category"><option value="">Todos los tipos</option>${Object.entries(categories).map(([key,label])=>`<option value="${key}">${label}</option>`).join('')}</select></label><label class="field">Lectura<select id="library-reading"><option value="">Todos los estados</option>${Object.entries(readings).map(([key,label])=>`<option value="${key}">${label}</option>`).join('')}</select></label>${labelFilterMarkup()}</div><div id="library-list" role="status" aria-live="polite"><span class="source-loading"><span class="source-spinner" aria-hidden="true"></span>Cargando documentos…</span></div><p class="muted library-note">Se muestra la última versión de cada documento. Puedes consultar las anteriores en su ficha. Las colecciones históricas se usan según el alcance vinculado a cada expediente.</p></div>`);
     const list=document.querySelector('#library-list');
+    const corpusBox=document.querySelector('#library-corpus-summary');
     const controls=document.querySelectorAll('#library-query,#library-category,#library-reading');
     controls.forEach(control=>control.disabled=true);
     document.querySelector('#library-add').onclick=bindAdd();
     document.querySelector('#library-refresh').onclick=show;
     try{
-      const [catalog,groups]=await Promise.all([api('/api/sources?with_labels=true'),api('/api/source-collections')]);
+      const [catalog,groups,corpus]=await Promise.all([
+        api('/api/sources?with_labels=true'),
+        api('/api/source-collections'),
+        api('/api/corpus/status').catch(()=>null),
+      ]);
       if(current!==token||!list.isConnected)return;
+      if(corpus?.ready&&corpusBox){
+        const readyDocs=(corpus.by_status?.ready||0)+(corpus.by_status?.partial||0);
+        const cols=Array.isArray(corpus.collections)?corpus.collections:[];
+        const extras=[
+          corpus.norm_v2_ready?'normativa estructurada':'',
+          corpus.tabular_ready?'matrices Excel':'',
+        ].filter(Boolean);
+        corpusBox.className='library-corpus-banner';
+        corpusBox.innerHTML=`<div class="library-corpus-head"><strong>Corpus institucional unificado activo</strong><span class="library-corpus-chip">${readyDocs.toLocaleString('es-CO')} documentos listos · ${corpus.collections_count||cols.length} colecciones</span></div><p>Se consulta automáticamente al analizar cada PQRS (solo lectura${extras.length?' · incluye '+extras.join(' y '):''}). La lista de abajo muestra los archivos adicionales cargados manualmente en la biblioteca local.</p>${cols.length?`<details class="library-corpus-collections"><summary>Ver las ${cols.length} colecciones indexadas</summary><ul>${cols.map(c=>`<li><span>${esc(c.name||c.id)}</span><strong>${Number(c.source_count??c.document_count??0).toLocaleString('es-CO')}</strong></li>`).join('')}</ul></details>`:''}`;
+        corpusBox.hidden=false;
+      }
       sources=catalog.sources;collections=groups.collections;
       bindLabelFilters(list.closest('.library-panel'),sources,selectedLabels,()=>{page=1;draw(list);});
       controls.forEach(control=>control.disabled=false);

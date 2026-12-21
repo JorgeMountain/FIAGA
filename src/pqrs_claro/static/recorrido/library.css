@@ -13,3 +13,12 @@
 [data-library-label-editor]{display:grid;gap:.5rem;margin-top:.75rem}
 [data-library-label-editor] button{justify-self:start}
 [data-label-error]:empty{display:none}
+.library-corpus-banner{margin:12px 0 14px;padding:12px 14px;border:1px solid #b8dbd0;border-left:3px solid #1c6e5b;border-radius:6px;background:#f4faf7;font-size:13px;line-height:1.5;color:var(--ink)}
+.library-corpus-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:5px}
+.library-corpus-chip{font-size:11.5px;font-weight:600;padding:2px 8px;border-radius:999px;background:#dcfce7;color:#14532d;white-space:nowrap}
+.library-corpus-banner p{margin:0;color:var(--muted)}
+.library-corpus-collections{margin-top:8px;font-size:12.5px}
+.library-corpus-collections summary{cursor:pointer;color:#145243;font-weight:500}
+.library-corpus-collections ul{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:4px;max-height:200px;overflow:auto}
+.library-corpus-collections li{display:flex;justify-content:space-between;gap:12px;padding:3px 0;border-bottom:1px solid rgba(0,0,0,.06)}
+.library-corpus-collections li span{min-width:0;overflow-wrap:anywhere}

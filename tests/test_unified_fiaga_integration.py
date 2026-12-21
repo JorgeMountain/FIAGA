@@ -484,3 +484,93 @@ def test_unified_corpus_coexists_with_private_case_evidence(tmp_path: Path):
         # El soporte privado del caso aparece priorizado junto a los documentos del corpus.
         assert p2_ids[0] == ev_id
         assert any(sid.startswith("doc_") for sid in p2_ids)
+
+
+def test_norm_v2_categories_translate_to_fiaga_allowed_roles_and_verifications_support_corpus(
+    tmp_path: Path,
+):
+    from pqrs_claro.source_assessment import _allowed_roles
+    from pqrs_claro.unified_retriever import _normalize_norm_category
+
+    assert _normalize_norm_category("norma_nacional", "Ley 30 de 1992") == "national_norm"
+    assert (
+        _normalize_norm_category("norma_institucional", "Acuerdo Superior 253 de 2003")
+        == "institutional_norm"
+    )
+    assert _allowed_roles("national_norm", None)
+    assert _allowed_roles("institutional_norm", None)
+
+    corpus_dir, _ = _build_corpus(tmp_path)
+    assessor = CapturingAssessor()
+    app = create_app(
+        Settings(
+            data_dir=tmp_path / "app_data",
+            corpus_dir=corpus_dir,
+            retrieval_mode="unified_v2",
+            unified_ai_planner=False,
+            unified_ai_reranker=False,
+        ),
+        extractor=PDFExtractor(),
+        identifier=UnifiedTestIdentifier(),
+        source_assessor=assessor,
+        source_extractor=PDFExtractor(),
+    )
+
+    with TestClient(app) as client:
+        case_id = client.post(
+            "/api/cases",
+            files={"file": ("peticion.pdf", _petition_pdf_bytes(), "application/pdf")},
+        ).json()["id"]
+        app.state.service.run(case_id)
+        version = client.get(f"/api/cases/{case_id}").json()["version"]
+        version = client.post(
+            f"/api/cases/{case_id}/confirm", json={"version": version}
+        ).json()["version"]
+
+        client.post(f"/api/cases/{case_id}/sources/search", json={"version": version})
+        mapping = _wait_ready(client, case_id)
+        assert mapping["status"] == "ready"
+
+        # Todo candidato norm_v2 debe llegar con categoría FIAGA válida y roles permitidos.
+        n_v2_candidates = [
+            c for c in assessor.seen["P1"] if c.get("retrieval_channel") == "N_v2"
+        ]
+        assert n_v2_candidates
+        for cand in n_v2_candidates:
+            assert cand["category"] in {"institutional_norm", "national_norm"}
+            assert _allowed_roles(cand["category"], None), cand
+
+        # SourceVerificationStore acepta fuentes doc_* del corpus unificado y verifica el pasaje.
+        sample = n_v2_candidates[0]
+        passage = {
+            "chunk_id": sample["chunk_id"],
+            "page": sample["page"],
+            "line_start": sample["line_start"],
+            "line_end": sample["line_end"],
+            "quote": sample["quote"],
+        }
+        record = app.state.verifications.record_human(
+            case_id,
+            version,
+            fact="La vigencia del Acuerdo Superior 10 de 1994 fue verificada en normativa vigente.",
+            source_id=sample["source_id"],
+            passage=passage,
+            basis="Contrastado con el archivo oficial del corpus institucional.",
+            recorded_by="Administrador",
+            request_ids=["P1"],
+        )
+        listed = app.state.verifications.list(case_id)
+        assert any(r["id"] == record["id"] and r["active"] for r in listed["records"])
+
+        applied = app.state.verifications.apply(
+            case_id,
+            record["id"],
+            version,
+            request_ids=["P1"],
+            check_key="check-" + "b" * 24,
+            basis="Aplica directamente a la petición 1 sobre prórrogas.",
+            recorded_by="Administrador",
+            check_reason="validity",
+        )
+        active = app.state.verifications.active_applications(case_id)
+        assert any(a["id"] == applied["id"] for a in active)

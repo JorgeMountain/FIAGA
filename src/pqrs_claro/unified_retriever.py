@@ -492,6 +492,16 @@ class OpenAIReranker:
         return ordered[:limit], True
 
 
+def _normalize_norm_category(raw_category: str | None, title: str, logical_path: str = "") -> str:
+    """Traduce `norm_documents.categoria` a la categoría normativa esperada por FIAGA."""
+    raw = (raw_category or "").strip().lower()
+    if raw in {"national_norm", "norma_nacional"}:
+        return "national_norm"
+    if raw in {"institutional_norm", "norma_institucional"}:
+        return "institutional_norm"
+    return _map_doc_to_fiaga_category("normative", "norm", title, logical_path)
+
+
 def _map_doc_to_fiaga_category(lane: str, doc_family: str, title: str, logical_path: str) -> str:
     if lane == "normative" or doc_family == "norm":
         probe = f"{title} {logical_path}"
@@ -1320,7 +1330,7 @@ class UnifiedRetriever:
                         "chunk_id": f"{src_id}:{first['page']}:{l_start}:{l_end}",
                         "title": uinfo["title"],
                         "filename": real_fname,
-                        "category": uinfo["category"] or "institutional_norm",
+                        "category": _normalize_norm_category(uinfo["category"], uinfo["title"]),
                         "collection_id": uinfo["auth_collection_id"],
                         "case_id": None,
                         "validity": uinfo["catalog_validity"] or "unknown",

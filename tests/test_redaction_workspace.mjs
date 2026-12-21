@@ -353,3 +353,43 @@ test('búsqueda de fuentes interrumpida a medias usa live-resume en el banner y 
   assert.doesNotMatch(html,/data-action="live-retry-failed"/);
   assert.match(html,/class="redaction-retry-button" data-action="live-resume" aria-label="Reintentar preparación de la petición 1"/);
 });
+
+test('en FIAGA distingue fuente encontrada y muestra pendientes accionables encima del visor PDF',()=>{
+  const norm={source_id:'doc_norm',chunk_id:'doc_norm:2:1:10',title:'Acuerdo CF 1023 de 2021',page:2,version:1,quote:'Artículo 1. Descuentos.'};
+  const ocr={source_id:'doc_ocr',chunk_id:'doc_ocr:5:1:8',title:'Estatuto Financiero AS 466',page:5,version:1,quote:'Artículo 92. Análisis financiero.'};
+  const disc={source_id:'doc_disc',chunk_id:'doc_disc:1:1:4',title:'Informe Patología',page:1,version:1,quote:'IP-2026-075-042'};
+  const richMapping={status:'ready',results:[
+    {request_id:'P1',status:'needs_evidence',supports:[norm],missing:[]},
+    {request_id:'P2',status:'needs_evidence',supports:[ocr],missing:[]},
+    {request_id:'P3',status:'references_found',supports:[disc],missing:[]},
+  ]};
+  const richReview={status:'editing',requests:[
+    {request_id:'P1',pre_draft:true,paragraphs:[],pending:[
+      {id:'p-val',kind:'norm',reason_code:'validity',state:'confirmation_pending',blocks_approval:true,description:'Comprobar la vigencia aplicable de «Acuerdo CF 1023 de 2021».'},
+    ]},
+    {request_id:'P2',pre_draft:true,paragraphs:[],pending:[
+      {id:'p-ocr',kind:'fact',reason_code:'transcription',state:'confirmation_pending',blocks_approval:true,description:'Cotejar transcripción OCR de página 5.',why_unresolved:'Pasaje OCR marcado needs_review.'},
+    ]},
+    {request_id:'P3',pre_draft:false,paragraphs:[{text:'Respuesta parcial.',cited_chunk_ids:['doc_disc:1:1:4']}],pending:[
+      {id:'p-fact',kind:'fact',reason_code:'fact_confirmation',state:'confirmation_pending',blocks_approval:true,description:'Confirmar diferencia de código IP-2026-075-042.'},
+    ]},
+  ]};
+  const html=redactionWorkspace(current,{status:'waiting_review'},richMapping,{status:'partial',results:[]},richReview,{fiaga:true,selectedRequest:'P2'});
+  // Progreso informa cuántas peticiones ya encontraron respaldo real.
+  assert.match(html,/3 de 3 con fuente encontrada \(3 requieren verificación\)/);
+  // Tarjetas izquierdas distinguen vigencia, OCR y verificación junto a respuesta redactada.
+  assert.match(html,/Confirmar vigencia/);
+  assert.match(html,/Cotejar OCR/);
+  assert.match(html,/✓ Fuente encontrada \(1\)/);
+  assert.match(html,/Acuerdo CF 1023 de 2021/);
+  assert.match(html,/redaction-answer-pending/);
+  // En FIAGA, el bloque de pendientes aparece ANTES que el visor del documento fuente.
+  const pendingPos=html.indexOf('class="fiaga-pool-pending"');
+  const sourcePos=html.indexOf('class="redaction-sources fiaga-source-panel"');
+  assert.ok(pendingPos>0&&sourcePos>pendingPos,'fiaga-pool-pending debe aparecer antes que fiaga-source-panel');
+  assert.match(html,/Fuente encontrada · Qué debes revisar/);
+  assert.match(html,/Qué hacer:/);
+  assert.match(html,/Por qué se detuvo:/);
+  // P3 (ya redactada) no filtra su descripción pendiente en la lista izquierda cuando P2 está seleccionada.
+  assert.doesNotMatch(html,/Confirmar diferencia de código IP-2026-075-042/);
+});

@@ -104,8 +104,33 @@ class SourceVerificationStore:
             raise DomainError("Una pregunta no pertenece a este expediente.")
         return sorted(request_ids)
 
+    def _eligible_map(self, case_id, needed_ids=(), eligible_sources=None):
+        sources = (
+            self.library.eligible(case_id)
+            if eligible_sources is None
+            else eligible_sources
+        )
+        eligible = {source["id"]: source for source in sources}
+        corpus = getattr(self.library, "corpus", None)
+        missing = (
+            {sid for sid in needed_ids if sid and sid.startswith("doc_") and sid not in eligible}
+            if corpus is not None
+            else set()
+        )
+        if missing:
+            visible = self.library.visible_source_ids(case_id, missing)
+            for sid in sorted(visible):
+                try:
+                    detail = self.library.get(sid, case_id)
+                except (KeyError, PermissionError, ValueError):
+                    continue
+                src = detail.get("source") if detail else None
+                if src and src.get("is_latest", True) and src.get("validity") != "superseded":
+                    eligible[sid] = src
+        return eligible
+
     def _source_passage(self, case_id, source_id, passage):
-        eligible = {source["id"] for source in self.library.eligible(case_id)}
+        eligible = self._eligible_map(case_id, needed_ids=(source_id,))
         if source_id not in eligible:
             raise DomainError("La fuente no está disponible en el ámbito actual del expediente.")
         detail = self.library.get(source_id, case_id)
@@ -234,7 +259,7 @@ class SourceVerificationStore:
     def _visible_records(self, case_id):
         case = self._case(case_id)
         sources = self.library.eligible(case_id)
-        eligible = {source["id"]: source for source in sources}
+        local_eligible = {source["id"]: source for source in sources}
         doc_ids = {source["document_id"] for source in sources}
         revocations = self._revocations()
         with self.connect() as conn:
@@ -243,7 +268,18 @@ class SourceVerificationStore:
                 "SELECT body FROM verification_applications WHERE case_id=? ORDER BY rowid DESC",
                 (case_id,),
             ).fetchall()
-        candidates = [record for record in (json.loads(row[0]) for row in rows)
+        all_records = [json.loads(row[0]) for row in rows]
+        corpus_candidate_ids = {
+            r["source_id"]
+            for r in all_records
+            if r.get("source_id") and r["source_id"] not in local_eligible
+            and (r["case_id"] == case_id or r["source_id"].startswith("doc_"))
+        }
+        eligible = self._eligible_map(
+            case_id, needed_ids=corpus_candidate_ids, eligible_sources=sources
+        )
+        doc_ids.update(source["document_id"] for source in eligible.values())
+        candidates = [record for record in all_records
                       if record["case_id"] == case_id or record["document_id"] in doc_ids]
         # Changed versions may still be reviewed as history, provided their
         # originals are accessible. A withdrawn document also withdraws its quote.
@@ -297,7 +333,7 @@ class SourceVerificationStore:
             case = self._case(case_id, version)
             request_ids = self._requests(case, request_ids)
             record = self.get(verification_id)
-            eligible = {source["id"]: source for source in self.library.eligible(case_id)}
+            eligible = self._eligible_map(case_id, needed_ids=(record.get("source_id"),))
             if self._record_problem(record, case_id, eligible, self._revocations()):
                 raise Conflict(
                     "La comprobación cambió, fue retirada o su fuente ya no está vigente."
@@ -325,18 +361,19 @@ class SourceVerificationStore:
 
     def active_applications(self, case, eligible_sources=None):
         case = self._case(case) if isinstance(case, str) else case
-        sources = (self.library.eligible(case["id"]) if eligible_sources is None
-                   else eligible_sources)
-        eligible = {source["id"]: source for source in sources}
         revocations = self._revocations()
         with self.connect() as conn:
             rows = conn.execute(
                 "SELECT a.body,v.body FROM verification_applications a JOIN verifications v "
                 "ON v.id=a.verification_id WHERE a.case_id=? ORDER BY a.rowid", (case["id"],),
             ).fetchall()
+        parsed = [(json.loads(a_body), json.loads(v_body)) for a_body, v_body in rows]
+        needed_ids = {record.get("source_id") for _, record in parsed if record.get("source_id")}
+        eligible = self._eligible_map(
+            case["id"], needed_ids=needed_ids, eligible_sources=eligible_sources
+        )
         active = []
-        for row in rows:
-            application, record = (json.loads(value) for value in row)
+        for application, record in parsed:
             if self._record_problem(record, case["id"], eligible, revocations):
                 continue
             if self._application_problem(application, record, case, revocations):
