@@ -33,6 +33,8 @@ class Settings:
     retrieval_mode: str = "auto"
     unified_ai_planner: bool = True
     unified_ai_reranker: bool = True
+    ocr_vision_verify: bool = False
+    draft_with_advisory_checks: bool = False
 
     @property
     def resolved_corpus_dir(self) -> Path:
@@ -171,6 +173,20 @@ class Settings:
         ).strip().lower()
         if raw_reranker not in {"0", "1", "false", "true"}:
             raise ValueError("PQRS_CLARO_UNIFIED_AI_RERANKER debe indicar 1 o 0.")
+        raw_ocr_vision = (
+            os.environ.get("PQRS_CLARO_OCR_VISION_VERIFY")
+            or local.get("PQRS_CLARO_OCR_VISION_VERIFY")
+            or "0"
+        ).strip().lower()
+        if raw_ocr_vision not in {"0", "1", "false", "true"}:
+            raise ValueError("PQRS_CLARO_OCR_VISION_VERIFY debe indicar 1 o 0.")
+        raw_advisory_draft = (
+            os.environ.get("PQRS_CLARO_DRAFT_WITH_ADVISORY_CHECKS")
+            or local.get("PQRS_CLARO_DRAFT_WITH_ADVISORY_CHECKS")
+            or "0"
+        ).strip().lower()
+        if raw_advisory_draft not in {"0", "1", "false", "true"}:
+            raise ValueError("PQRS_CLARO_DRAFT_WITH_ADVISORY_CHECKS debe indicar 1 o 0.")
         return cls(data_dir=data, api_key=key, model=model, port=port,
                    source_concurrency=source_concurrency, draft_concurrency=draft_concurrency,
                    initial_classification_provider=classifier,
@@ -181,4 +197,6 @@ class Settings:
                    corpus_dir=corpus_dir,
                    retrieval_mode=retrieval_mode,
                    unified_ai_planner=raw_planner in {"true", "1"},
-                   unified_ai_reranker=raw_reranker in {"true", "1"})
+                   unified_ai_reranker=raw_reranker in {"true", "1"},
+                   ocr_vision_verify=raw_ocr_vision in {"true", "1"},
+                   draft_with_advisory_checks=raw_advisory_draft in {"true", "1"})

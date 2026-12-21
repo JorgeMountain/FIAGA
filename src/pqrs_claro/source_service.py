@@ -171,10 +171,12 @@ def _eligible_catalog(catalog):
 
 
 class SourceService:
-    def __init__(self, settings, cases, library, *, assessor=None, verifications=None):
+    def __init__(self, settings, cases, library, *, assessor=None, verifications=None,
+                 ocr_verifier=None):
         self.settings, self.cases, self.library = settings, cases, library
         self.assessor = assessor
         self.verifications = verifications
+        self.ocr_verifier = ocr_verifier
         self.semantic_preparation = None
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sources")
         self.semantic_model = ResidentSemanticModel()
@@ -531,11 +533,14 @@ class SourceService:
             cls = type(self.assessor)
             provider = f"{cls.__module__}.{cls.__qualname__}"
             key = getattr(self.assessor, "reader_cache_key", None)
-        return {"provider": provider, "reader": key, "model": self.settings.model,
-                "reader_version": SOURCE_READER_POLICY_VERSION,
-                "independent_ocr_read": getattr(self.settings, "independent_ocr_read",
-                                                Settings.independent_ocr_read),
-                "passage_version": PASSAGE_SELECTION_VERSION}
+        policy = {"provider": provider, "reader": key, "model": self.settings.model,
+                  "reader_version": SOURCE_READER_POLICY_VERSION,
+                  "independent_ocr_read": getattr(self.settings, "independent_ocr_read",
+                                                  Settings.independent_ocr_read),
+                  "passage_version": PASSAGE_SELECTION_VERSION}
+        if getattr(self.settings, "ocr_vision_verify", False) or self.ocr_verifier is not None:
+            policy["ocr_vision_verify"] = True
+        return policy
 
     def verification_fingerprint(self, case_id, sources):
         return self.verifications.fingerprint(case_id, sources) if self.verifications else None
@@ -976,6 +981,7 @@ class SourceService:
         entry=None, index_state=None, titles=None,
     ):
         owned_assessor = None
+        owned_ocr_verifier = None
         search = None
         case_id = case["id"]
         index_state = index_state or self.library.retrieval_generation(case_id, verify_model=True)
@@ -1002,6 +1008,21 @@ class SourceService:
                 owned_assessor = assessor = OpenAISourceAssessor(
                     self.settings.api_key, self.settings.model,
                     service_tier=self.settings.source_service_tier,
+                )
+            ocr_verifier = self.ocr_verifier
+            if (
+                ocr_verifier is None
+                and getattr(self.settings, "ocr_vision_verify", False)
+                and self.settings.api_key
+                and self.assessor is None
+            ):
+                from .ocr_vision_verifier import OcrVisionVerifier
+
+                owned_ocr_verifier = ocr_verifier = OcrVisionVerifier(
+                    self.settings.api_key,
+                    self.settings.model,
+                    self.settings.data_dir,
+                    self.library,
                 )
             check_scope()
             catalog = [s for s in catalog if s.get("sha256") != case["sha256"]]
@@ -1060,6 +1081,10 @@ class SourceService:
                         sector_labels=sector_labels,
                     )
                 check_scope()
+                if ocr_verifier is not None and any(c.get("needs_review") for c in selected):
+                    with operation("sources.ocr_vision_verify", request_id=request["id"]):
+                        selected = ocr_verifier.verify_candidates(case_id, selected)
+                    check_scope()
                 return selected
 
             def evaluate(request):
@@ -1178,6 +1203,8 @@ class SourceService:
                 try:
                     if search is not None and hasattr(search, "close"):
                         search.close()
+                    if owned_ocr_verifier is not None:
+                        owned_ocr_verifier.close()
                     if owned_assessor is not None:
                         owned_assessor.close()
                 finally:

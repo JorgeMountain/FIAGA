@@ -306,9 +306,12 @@ class DraftService:
                             "Una cita del mapa dejó de corresponder a las fuentes permitidas."
                         )
                     seen.add(chunk_id)
-                    supports.append(
-                        {**chunk, "reason": support.get("reason", ""), "role": support.get("role")}
-                    )
+                    extra = {"reason": support.get("reason", ""), "role": support.get("role")}
+                    if support.get("ocr_vision_verified") and support.get("ocr_verification"):
+                        extra["needs_review"] = False
+                        extra["ocr_vision_verified"] = True
+                        extra["ocr_verification"] = support["ocr_verification"]
+                    supports.append({**chunk, **extra})
                 documents, document_ids = [], set()
                 selected_ids = {support["source_id"] for support in supports}
                 for document in finding.get("candidate_documents", []):
@@ -463,19 +466,41 @@ class DraftService:
             {key: row.get(key) for key in ("pending", "facts", "paragraphs", "base_fingerprint")}
         )
 
-    @staticmethod
-    def _ready_for_draft(row, finding):
-        return (
-            not row.get("stale")
-            and not row.get("paragraphs")
-            and finding.get("status") != "error"
-            and "analysis_error" not in finding.get("evidence_states", [])
-            and not any(
-                p.get("blocks_approval", True)
-                and (not p.get("resolution") or p["resolution"].get("action") == "open")
-                for p in row.get("pending", [])
-            )
+    _ADVISORY_DRAFT_REASONS = frozenset({
+        "validity",
+        "transcription",
+        "provenance",
+        "issued_version",
+        "applicability",
+    })
+
+    def _ready_for_draft(self, row, finding):
+        if (
+            row.get("stale")
+            or row.get("paragraphs")
+            or finding.get("status") == "error"
+            or "analysis_error" in finding.get("evidence_states", [])
+        ):
+            return False
+        allow_advisory = bool(
+            getattr(self.settings, "draft_with_advisory_checks", False)
+            and finding.get("supports")
         )
+        for item in row.get("pending", []):
+            if not item.get("blocks_approval", True):
+                continue
+            res = item.get("resolution")
+            if res and res.get("action") != "open":
+                continue
+            if (
+                allow_advisory
+                and item.get("reason_code") in DraftService._ADVISORY_DRAFT_REASONS
+                and item.get("basis") != "contradiction"
+                and item.get("kind") != "document"
+            ):
+                continue
+            return False
+        return True
 
     @staticmethod
     def _reviewed_finding(finding, row):
