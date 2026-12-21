@@ -289,3 +289,19 @@ def test_ai_planner_and_reranker_hooks_reject_forged_chunk_ids(tmp_path: Path):
         assert res.diagnostics["ai_reranked"] is True
         assert len(res.candidates) == 1
         assert res.candidates[0]["chunk_id"] != "forged_chunk:99:1:2"
+
+
+def test_tabular_backfills_rows_when_query_names_workbook_or_sheet(tmp_path: Path):
+    corpus_dir = _build_full_synthetic_corpus(tmp_path)
+
+    with UnifiedRetriever(corpus_dir) as retriever:
+        res = retriever.retrieve(
+            "Matriz_Contratos_2025 hoja Contratos_2025",
+            lanes=("tabular",),
+            use_ai_planner=False,
+            use_ai_reranker=False,
+        )
+        assert res.candidates
+        assert all(c["retrieval_channel"] == "T_v2" for c in res.candidates)
+        assert any("Contratos_2025" in c["quote"] for c in res.candidates)
+

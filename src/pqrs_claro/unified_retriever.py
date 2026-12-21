@@ -1097,14 +1097,24 @@ class UnifiedRetriever:
                 ).fetchall()
                 if not segs:
                     continue
-                # Conserva el segmento literal exacto (o varios contiguos si caben en 1 página).
+                # Conserva solo segmentos contiguos en la primera página para que
+                # `page:line_start:line_end` coincida bit a bit con `document_pages`.
                 first = segs[0]
-                same_page = [s for s in segs if s["page"] == first["page"]]
-                literal_quote = "\n".join(s["literal_text"] for s in same_page)
+                contiguous = [first]
+                for seg in segs[1:]:
+                    if (
+                        seg["page"] == first["page"]
+                        and int(seg["line_start"]) == int(contiguous[-1]["line_end"]) + 1
+                    ):
+                        contiguous.append(seg)
+                    else:
+                        break
+                raw_joined = "".join(s["literal_text"] for s in contiguous)
+                literal_quote = "\n".join(raw_joined.splitlines())
                 if not literal_quote.strip():
                     continue
-                l_start = int(same_page[0]["line_start"])
-                l_end = int(same_page[-1]["line_end"])
+                l_start = int(contiguous[0]["line_start"])
+                l_end = int(contiguous[-1]["line_end"])
                 score = float(unit_scores[uid])
                 if uinfo["inferred_doc_status"] == "vigente_inferida":
                     score *= 1.15
@@ -1183,16 +1193,17 @@ class UnifiedRetriever:
             row_to_doc: dict[tuple[str, int], str] = {}
 
             queries = plan.tabular_queries or plan.lexical_queries
-            # Paso 1: Identifica hojas relevantes por nombre/columnas (`sheets_fts`).
+            # Paso 1: Identifica hojas relevantes por nombre/archivo/columnas (`sheets_fts`).
+            sheet_to_doc: dict[str, str] = {}
             for raw_q in queries[:3]:
-                fts_expr = sanitize_fts_query(raw_q, operator="OR")
-                if not fts_expr:
-                    continue
-                try:
-                    for rank, srow in enumerate(
-                        tab_conn.execute(
+                for try_op, boost in (("AND", 2.8), ("OR", 1.0)):
+                    fts_expr = sanitize_fts_query(raw_q, operator=try_op)
+                    if not fts_expr:
+                        continue
+                    try:
+                        s_matches = tab_conn.execute(
                             """
-                            SELECT sheet_id,
+                            SELECT sheet_id, doc_id,
                                    bm25(sheets_fts, 0.0, 0.0, 3.0, 2.5, 2.5, 1.0) AS score
                             FROM sheets_fts
                             WHERE sheets_fts MATCH ?
@@ -1200,12 +1211,15 @@ class UnifiedRetriever:
                             LIMIT 25
                             """,
                             (fts_expr,),
-                        ),
-                        1,
-                    ):
-                        sheet_boost[srow["sheet_id"]] += 1.0 / (15.0 + rank)
-                except sqlite3.OperationalError:
-                    continue
+                        ).fetchall()
+                    except sqlite3.OperationalError:
+                        continue
+                    for rank, srow in enumerate(s_matches, 1):
+                        sid = srow["sheet_id"]
+                        sheet_to_doc[sid] = srow["doc_id"]
+                        sheet_boost[sid] += boost / (15.0 + rank)
+                    if s_matches and try_op == "AND":
+                        break
 
             # Paso 2: Busca filas exactas (`rows_fts`) por entidades exactas + consultas tabulares.
             row_search_inputs = [val for _et, val in plan.exact_entities[:6]] + list(queries[:3])
@@ -1236,6 +1250,34 @@ class UnifiedRetriever:
                         )
                     if matches and try_op == "AND":
                         break
+
+            # Paso 2b: Cuando la consulta nombra un archivo/hoja exacto (p. ej. PPTO_CGR_407 o
+            # CESET-ED-002), incluye filas representativas de las hojas mejor puntuadas aunque
+            # sus celdas internas no repitan el nombre del archivo.
+            if sheet_boost:
+                rows_per_sheet = Counter(sid for sid, _ in row_scores)
+                for sid, sscore in sheet_boost.most_common(4):
+                    if rows_per_sheet[sid] >= 3:
+                        continue
+                    did = sheet_to_doc.get(sid)
+                    if not did:
+                        continue
+                    sample_rows = tab_conn.execute(
+                        """
+                        SELECT excel_row_num
+                        FROM sheet_rows
+                        WHERE sheet_id = ?
+                        ORDER BY excel_row_num
+                        LIMIT 5
+                        """,
+                        (sid,),
+                    ).fetchall()
+                    for idx_r, srec in enumerate(sample_rows):
+                        key = (sid, int(srec["excel_row_num"]))
+                        row_to_doc[key] = did
+                        row_scores[key] = max(
+                            row_scores[key], sscore * (0.95 - 0.05 * idx_r)
+                        )
 
             if not row_scores:
                 return []
