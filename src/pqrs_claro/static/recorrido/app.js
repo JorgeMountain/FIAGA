@@ -7,7 +7,7 @@ import {useAdminReviewerName} from './session-actor.js';
 import {createGmail} from './gmail-inbox.js?v=receipt-choice';
 import {createEvidenceUpload} from './evidence-upload.js';
 import {createLibrary} from './library.js?v=pending-clarity2';
-import {createLive} from './live.js?v=approval-progress1';
+import {createLive} from './live.js?v=secop-target1';
 import {createCaseBrowser} from './case-browser.js?v=receipt-choice';
 import {createPreanalysis} from './preanalysis.js?v=stage-progress1';
 import {confirmScope,reopenScope,recordDecision,rejectionForm,scopeStatement} from './quick-confirmation.js';

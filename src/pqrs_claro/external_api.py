@@ -137,9 +137,15 @@ def external_router(
             case_id=case_id,
         )
         preparation_started = False
+        target_ids = [body.request_id] if body.request_id else None
         if body.reprepare and preparation is not None and case.get("status") == "confirmed":
             try:
-                preparation.start(case_id, case["version"])
+                preparation.start(
+                    case_id,
+                    case["version"],
+                    target_request_ids=target_ids,
+                    force_redraft_targets=bool(target_ids),
+                )
                 preparation_started = True
             except Conflict:
                 preparation_started = False
@@ -150,6 +156,7 @@ def external_router(
             "title": source["title"],
             "duplicate": bool(source.get("duplicate")),
             "url": record["url"],
+            "target_request_id": body.request_id,
             "preparation_started": preparation_started,
         }
 

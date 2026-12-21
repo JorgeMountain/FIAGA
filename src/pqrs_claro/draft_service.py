@@ -385,14 +385,106 @@ class DraftService:
             case["allowed_collection_ids"] = self.library.linked_collections(case_id)
             return case, source_run, reconciled, fingerprint, by_chunk
 
-    def start(self, case_id, version, *, ready_only=False):
+    @staticmethod
+    def _support_signature(supports):
+        return [
+            (s.get("chunk_id"), s.get("source_id"), s.get("version"), s.get("sha256"))
+            for s in (supports or [])
+        ]
+
+    def _retained_draft_results(
+        self, case, previous, all_findings, active_ids, target_set, fingerprint
+    ):
+        if not previous:
+            return []
+        if previous["fingerprint"] == fingerprint:
+            return [
+                deepcopy(r)
+                for r in previous.get("results", [])
+                if r["request_id"] not in active_ids
+            ]
+        if (
+            target_set
+            and previous.get("case_version") == case["version"]
+            and previous.get("model") == self.settings.model
+        ):
+            retained = []
+            for r in previous.get("results", []):
+                rid = r.get("request_id")
+                if rid in active_ids or rid in target_set:
+                    continue
+                cur = all_findings.get(rid)
+                if cur and self._support_signature(r.get("supports")) == self._support_signature(
+                    cur.get("supports")
+                ):
+                    retained.append(deepcopy(r))
+            return retained
+        return []
+
+    def rebind_retained(self, case_id, version, *, target_request_ids):
+        """Conserva borradores previos de peticiones no afectadas tras una búsqueda dirigida."""
+        target_set = set(target_request_ids or [])
+        if not target_set:
+            return self.get(case_id)
+        with self.lock:
+            self.cases.assert_open(case_id)
+            if case_id in self.active:
+                return self.get(case_id)
+            case, source_run, all_findings, fingerprint = self._inputs(case_id, version)
+            previous = self.store.latest(case_id)
+            if not previous or previous["fingerprint"] == fingerprint:
+                return self.get(case_id)
+            retained = self._retained_draft_results(
+                case, previous, all_findings, set(), target_set, fingerprint
+            )
+            if not retained:
+                return self.get(case_id)
+            run = dict(
+                id=uuid4().hex,
+                case_id=case_id,
+                status="ready" if len(retained) == case["request_count"] else "partial",
+                stale=False,
+                fingerprint=fingerprint,
+                source_run_id=source_run["id"],
+                source_fingerprint=source_run["fingerprint"],
+                case_version=case["version"],
+                model=self.settings.model,
+                draft_version=(
+                    PILOT_DRAFT_VERSION if self.settings.procedure_scope_pilot else DRAFT_VERSION
+                ),
+                results=retained,
+                completed_count=len(retained),
+                total_count=case["request_count"],
+                selected_request_ids=[],
+                review_snapshots={},
+                current_request_id=None,
+                current_step=None,
+                error=None,
+                started_at=now(),
+                finished_at=now(),
+                requires_human_review=True,
+            )
+            self.store.save(run)
+            return self.get(case_id)
+
+    def start(
+        self,
+        case_id,
+        version,
+        *,
+        ready_only=False,
+        target_request_ids=None,
+        force_redraft_targets=False,
+    ):
         with self.lock:
             self.cases.assert_open(case_id)
             if getattr(self, "initial_review", None):
                 self.initial_review.assert_allowed(case_id)
             if case_id in self.active:
                 raise Conflict("Los borradores de este expediente ya se están preparando.")
-            case, source_run, findings, fingerprint = self._inputs(case_id, version)
+            case, source_run, all_findings, fingerprint = self._inputs(case_id, version)
+            findings = all_findings
+            target_set = set(target_request_ids or [])
             if not findings and not ready_only:
                 raise Conflict(
                     "No hay solicitudes con un análisis de fuentes válido para redactar."
@@ -403,7 +495,13 @@ class DraftService:
                 findings = {
                     rid: self._reviewed_finding(finding, rows[rid])
                     for rid, finding in findings.items()
-                    if rid in rows and self._ready_for_draft(rows[rid], finding)
+                    if rid in rows
+                    and (not target_set or rid in target_set)
+                    and self._ready_for_draft(
+                        rows[rid],
+                        finding,
+                        force_redraft=bool(force_redraft_targets and rid in target_set),
+                    )
                 }
                 review_snapshots = {rid: self._review_input(rows[rid]) for rid in findings}
                 if not findings:
@@ -413,6 +511,7 @@ class DraftService:
             previous = self.store.latest(case_id)
             if (
                 not ready_only
+                and not target_set
                 and previous
                 and previous["fingerprint"] == fingerprint
                 and previous["status"] in {"ready", "partial"}
@@ -420,6 +519,13 @@ class DraftService:
                 and not any(result["status"] == "error" for result in previous["results"])
             ):
                 return self.get(case_id)
+            retained_results = (
+                self._retained_draft_results(
+                    case, previous, all_findings, set(findings), target_set, fingerprint
+                )
+                if ready_only
+                else []
+            )
             run = dict(
                 id=uuid4().hex,
                 case_id=case_id,
@@ -432,13 +538,7 @@ class DraftService:
                 model=self.settings.model,
                 draft_version=(PILOT_DRAFT_VERSION
                                if self.settings.procedure_scope_pilot else DRAFT_VERSION),
-                results=[
-                    r
-                    for r in (previous or {}).get("results", [])
-                    if ready_only
-                    and previous["fingerprint"] == fingerprint
-                    and r["request_id"] not in findings
-                ],
+                results=retained_results,
                 completed_count=0,
                 total_count=case["request_count"],
                 selected_request_ids=list(findings),
@@ -474,10 +574,11 @@ class DraftService:
         "applicability",
     })
 
-    def _ready_for_draft(self, row, finding):
+    def _ready_for_draft(self, row, finding, *, force_redraft=False):
         if (
             row.get("stale")
-            or row.get("paragraphs")
+            or (row.get("paragraphs") and not (force_redraft and not row.get("edited_by")))
+            or row.get("status") == "approved"
             or finding.get("status") == "error"
             or "analysis_error" in finding.get("evidence_states", [])
         ):

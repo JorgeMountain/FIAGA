@@ -92,6 +92,8 @@ class PreparationService:
         *,
         retry_analysis=False,
         retry_failed_only=False,
+        target_request_ids=None,
+        force_redraft_targets=False,
     ):
         with self.lock:
             self.cases.assert_open(case_id)
@@ -108,6 +110,10 @@ class PreparationService:
                 if self.initial_review and self.initial_review.required(case)
                 else None
             )
+            targets = [rid for rid in dict.fromkeys(target_request_ids or []) if rid]
+            if targets:
+                valid_ids = {r["id"] for r in case["identification"]["requests"]}
+                targets = [rid for rid in targets if rid in valid_ids]
             if retry_failed_only:
                 if retry_analysis:
                     raise Conflict("Elige reintentar los errores o actualizar todo el análisis.")
@@ -118,6 +124,7 @@ class PreparationService:
                 and previous.get("initial_review_revision") == initial_revision
                 and not retry_analysis
                 and not retry_failed_only
+                and not targets
                 and not previous.get("draft_error_ids")
             ):
                 mapping = self.sources.get(case_id)
@@ -132,6 +139,8 @@ class PreparationService:
                 error=None,
                 retry_analysis=retry_analysis,
                 retry_failed_only=retry_failed_only,
+                target_request_ids=targets,
+                force_redraft_targets=bool(force_redraft_targets and targets),
                 initial_review_revision=initial_revision,
             )
             self.save(job)
@@ -189,6 +198,8 @@ class PreparationService:
             running = self.sources.is_running(case_id)
             if running and job.get("retry_failed_only"):
                 raise Conflict("Ya hay otra búsqueda en curso. Espera a que termine.")
+            targets = list(job.get("target_request_ids") or [])
+            force_redraft = bool(job.get("force_redraft_targets") and targets)
             if not running:
                 with operation("preparation.start_sources"):
                     self.sources.start(
@@ -196,11 +207,22 @@ class PreparationService:
                         version,
                         retry_analysis=job.get("retry_analysis", False),
                         retry_failed_only=job.get("retry_failed_only", False),
+                        target_request_ids=targets or None,
                     )
             mapping = self.wait(self.sources, job)
             if mapping.get("stale") or mapping["status"] not in {"ready", "error"}:
                 raise ValueError(mapping.get("error") or "Actualiza la búsqueda de fuentes.")
             self.check(job)
+            effective_targets = (
+                list(mapping.get("target_request_ids") or [])
+                if targets
+                else []
+            )
+            target_set = set(effective_targets)
+            if effective_targets and hasattr(self.drafts, "rebind_retained"):
+                self.drafts.rebind_retained(
+                    case_id, version, target_request_ids=effective_targets
+                )
             self.save(job, stage="points")
             # start ya proyecta la revisión con permisos y originales verificados.
             # drafts.start vuelve a validar las entradas antes de enviar nada.
@@ -214,7 +236,12 @@ class PreparationService:
                     r
                     for r in rows
                     if r["request_id"] in findings
-                    and self.drafts._ready_for_draft(r, findings[r["request_id"]])
+                    and (not target_set or r["request_id"] in target_set)
+                    and self.drafts._ready_for_draft(
+                        r,
+                        findings[r["request_id"]],
+                        force_redraft=bool(force_redraft and r["request_id"] in target_set),
+                    )
                 ]
                 fresh = [
                     r
@@ -226,7 +253,13 @@ class PreparationService:
                 attempted.update((r["request_id"], self.drafts._review_input(r)) for r in eligible)
                 self.save(job, stage="drafts")
                 with operation("preparation.start_drafts"):
-                    self.drafts.start(case_id, version, ready_only=True)
+                    self.drafts.start(
+                        case_id,
+                        version,
+                        ready_only=True,
+                        target_request_ids=effective_targets or None,
+                        force_redraft_targets=force_redraft,
+                    )
                 draft = self.wait(self.drafts, job)
                 if draft.get("stale"):
                     raise ValueError(
@@ -234,7 +267,13 @@ class PreparationService:
                     )
                 self.save(job, stage="review")
                 with operation("preparation.review"):
-                    rows = self.reviews.start(case_id, version, before_draft=True)["requests"]
+                    rows = self.reviews.start(
+                        case_id,
+                        version,
+                        before_draft=True,
+                        replace_request_ids=effective_targets if force_redraft else None,
+                    )["requests"]
+                force_redraft = False
             waiting = [r["request_id"] for r in rows if not r["paragraphs"]]
             errors = [
                 r["request_id"] for r in mapping.get("results", []) if r.get("status") == "error"

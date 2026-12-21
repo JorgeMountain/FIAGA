@@ -432,4 +432,23 @@ test('en FIAGA permite confirmar pendientes en un clic con barra compacta sobre 
   assert.match(draftedContract,/class="fiaga-secop-shortcut"[\s\S]*data-action="fiaga-external-search" data-provider="secop_ii"[^>]*>Consultar contrato en SECOP II/);
   const draftedNorm=redactionWorkspace(secopCase,{status:'waiting_review'},{status:'ready',results:[{request_id:'P1',supports:[disc]},{request_id:'P2',supports:[norm]}]},{},draftedContractReview,{fiaga:true,selectedRequest:'P2'});
   assert.doesNotMatch(draftedNorm,/data-action="fiaga-external-search"/);
+
+  // Durante una actualización dirigida a una sola petición (p. ej. al incorporar SECOP II),
+  // las demás conservan su respuesta visible y solo la petición afectada muestra progreso.
+  const targetedHtml=redactionWorkspace(
+    secopCase,
+    {status:'running',stage:'sources',target_request_ids:['P1']},
+    {status:'running',results:[{request_id:'P2',supports:[norm]}],request_states:{P1:'searching',P2:'completed'}},
+    {status:'stale',stale:true,results:[]},
+    {status:'editing',requests:[
+      {request_id:'P1',pre_draft:true,stale:true,paragraphs:[],available_supports:[disc],pending:[{id:'p-secop',kind:'fact',reason_code:'fact_confirmation',blocks_approval:true,description:'Aclarar código.'}]},
+      {request_id:'P2',pre_draft:false,stale:true,paragraphs:[{text:'Según el artículo 70 de la Ley 30 de 1992.',cited_chunk_ids:['doc_norm:2:1:10']}],available_supports:[norm],pending:[]},
+    ]},
+    {fiaga:true,selectedRequest:'P1'},
+  );
+  assert.match(targetedHtml,/1 de 2 respuestas preparadas/);
+  assert.match(targetedHtml,/Actualizando la petición 1 con el nuevo respaldo/);
+  assert.match(targetedHtml,/id="request-0"[\s\S]*Buscando fuentes[\s\S]*id="request-1"[\s\S]*Por revisar/);
+  assert.match(targetedHtml,/Según el artículo 70 de la Ley 30 de 1992\./);
+  assert.doesNotMatch(targetedHtml,/Por actualizar/);
 });

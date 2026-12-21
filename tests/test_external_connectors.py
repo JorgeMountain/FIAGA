@@ -186,3 +186,195 @@ def test_external_api_search_and_import_respects_fiaga_access_and_saves_evidence
         page_text = detail["pages"][0]["text"]
         assert "CO1.PCCNTR.5104655" in page_text
         assert "93385859" not in page_text
+
+
+def test_external_import_reprepares_only_targeted_request_without_redrafting_others(tmp_path: Path):
+    import time
+    from collections import Counter
+
+    from test_draft_service_api import FakeDraftEngine
+
+    def fake_get(url, *, params, headers, timeout):
+        return SimpleNamespace(status_code=200, json=lambda: [_SAMPLE_SECOP_ROW])
+
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        page.insert_text(
+            (50, 70),
+            "1. Informar norma general.\n2. Confirmar convenio CO1.PCCNTR.5104655.",
+            fontsize=10,
+        )
+        pdf_bytes = doc.tobytes()
+
+    class TwoReqIdentifier:
+        def identify(self, pages):
+            q1 = source_quote(pages, 1, 1, 1)
+            q2 = source_quote(pages, 1, 2, 2)
+            return Identification(
+                subject="Norma y convenio SECOP",
+                requests=[
+                    Request(
+                        id="P1",
+                        label="1",
+                        title="Norma general",
+                        description="Informar la norma general vigente.",
+                        source_refs=[SourceRef(page=1, line_start=1, line_end=1, quote=q1)],
+                    ),
+                    Request(
+                        id="P2",
+                        label="2",
+                        title="Convenio CO1.PCCNTR.5104655",
+                        description="Confirmar objeto oficial del convenio CO1.PCCNTR.5104655.",
+                        source_refs=[SourceRef(page=1, line_start=2, line_end=2, quote=q2)],
+                    ),
+                ],
+            )
+
+    class TargetedAssessor:
+        def __init__(self):
+            self.calls = Counter()
+
+        def assess(self, request, candidates):
+            self.calls[request["id"]] += 1
+            if request["id"] == "P1":
+                norm = next(c for c in candidates if "Norma Base" in c["title"])
+                return {
+                    "request_id": request["id"],
+                    "status": "references_found",
+                    "summary": "Respaldo normativo ubicado.",
+                    "supports": [{**norm, "reason": "Regla vigente.", "role": "rule"}],
+                    "missing": [],
+                    "warnings": [],
+                }
+            secop = next((c for c in candidates if "SECOP II" in c["title"]), None)
+            if secop is not None:
+                return {
+                    "request_id": request["id"],
+                    "status": "references_found",
+                    "summary": "Respaldo oficial de SECOP II ubicado.",
+                    "supports": [
+                        {**secop, "reason": "Registro oficial SECOP II.", "role": "fact"}
+                    ],
+                    "missing": [],
+                    "warnings": [],
+                }
+            base = candidates[0]
+            return {
+                "request_id": request["id"],
+                "status": "needs_evidence",
+                "summary": "Incongruencia contractual por confirmar.",
+                "supports": [{**base, "reason": "Registro interno.", "role": "fact"}],
+                "missing": [
+                    {
+                        "kind": "fact",
+                        "reason_code": "fact_confirmation",
+                        "basis": "contradiction",
+                        "description": "Confirmar código del convenio CO1.PCCNTR.5104655.",
+                    }
+                ],
+                "warnings": [],
+            }
+
+    assessor = TargetedAssessor()
+    draft_engine = FakeDraftEngine()
+    connector = SecopIIConnector(http_get=fake_get)
+    app = create_app(
+        Settings(
+            data_dir=tmp_path / "data",
+            api_key="",
+            draft_with_advisory_checks=True,
+        ),
+        extractor=PDFExtractor(),
+        identifier=TwoReqIdentifier(),
+        source_assessor=assessor,
+        draft_engine=draft_engine,
+        external_connectors={"secop_ii": connector},
+    )
+
+    def wait_prep(client, cid):
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            job = client.get(f"/api/cases/{cid}/preparation").json()
+            if job.get("status") not in {"running", "queued"}:
+                return job
+            time.sleep(0.1)
+        raise AssertionError("Preparation timed out")
+
+    with TestClient(app) as client:
+        # Carga norma base y registro interno para que la búsqueda inicial evalúe P1 y P2.
+        app.state.library.add(
+            "norma_base.txt",
+            "Norma Base vigente: requisitos generales de información institucional.".encode(),
+            title="Norma Base",
+            origin="Repositorio QA",
+            category="institutional_norm",
+        )
+
+        case = client.post(
+            "/api/cases",
+            files={"file": ("peticion_dos.pdf", pdf_bytes, "application/pdf")},
+        ).json()
+        cid = case["id"]
+        app.state.library.add(
+            "registro_convenio.txt",
+            "Registro interno proyecto convenio CO1.PCCNTR5104655 sin punto.".encode(),
+            title="Registro interno convenio",
+            origin="Repositorio QA",
+            category="case_evidence",
+            case_id=cid,
+        )
+        app.state.service.run(cid)
+        cur = client.get(f"/api/cases/{cid}").json()
+        conf = client.post(f"/api/cases/{cid}/confirm", json={"version": cur["version"]})
+        assert conf.status_code == 200, conf.text
+        cur = conf.json()
+
+        # Preparación inicial: P1 queda redactada; P2 queda pausada por incongruencia.
+        prep = client.post(f"/api/cases/{cid}/preparation", json={"version": cur["version"]})
+        assert prep.status_code in (200, 202), prep.text
+        job = wait_prep(client, cid)
+        assert job["status"] == "waiting_review", job
+        assert assessor.calls == {"P1": 1, "P2": 1}
+        assert draft_engine.calls[("P1", "write")] == 1
+        assert draft_engine.calls[("P2", "write")] == 0
+
+        rev_before = {
+            r["request_id"]: r for r in client.get(f"/api/cases/{cid}/review").json()["requests"]
+        }
+        assert len(rev_before["P1"]["paragraphs"]) == 1
+        assert rev_before["P2"]["paragraphs"] == []
+        p1_text_before = rev_before["P1"]["paragraphs"][0]["text"]
+
+        # Incorpora respaldo SECOP II SOLO para P2: NO debe re-evaluar ni re-redactar P1.
+        imp = client.post(
+            f"/api/cases/{cid}/external/import",
+            json={
+                "provider": "secop_ii",
+                "external_id": "CO1.PCCNTR.5104655",
+                "request_id": "P2",
+                "reprepare": True,
+            },
+        )
+        assert imp.status_code == 201, imp.text
+        assert imp.json()["preparation_started"] is True
+        assert imp.json()["target_request_id"] == "P2"
+
+        job2 = wait_prep(client, cid)
+        assert job2["status"] == "ready", job2
+        assert assessor.calls["P1"] == 1
+        assert assessor.calls["P2"] == 2
+        assert draft_engine.calls[("P1", "write")] == 1
+        assert draft_engine.calls[("P2", "write")] == 1
+
+        drafts_after = client.get(f"/api/cases/{cid}/drafts").json()
+        assert drafts_after["stale"] is False
+        assert len(drafts_after["results"]) == 2
+
+        rev_after = {
+            r["request_id"]: r for r in client.get(f"/api/cases/{cid}/review").json()["requests"]
+        }
+        assert rev_after["P1"]["paragraphs"][0]["text"] == p1_text_before
+        assert rev_after["P1"]["stale"] is False
+        assert len(rev_after["P2"]["paragraphs"]) == 1
+        assert rev_after["P2"]["pending"] == []
+        assert rev_after["P2"]["stale"] is False

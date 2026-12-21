@@ -48,17 +48,20 @@ function sourceProgress(request,job,mapping,finding){
 
 // These projections describe saved work; neither a source nor a finished draft is an approval.
 export function redactionRows(current,job={},mapping={},drafts={},review={},options={}){
+  const targetedRun=job.status==='running'&&Array.isArray(job.target_request_ids)&&job.target_request_ids.length>0&&!mapping.scope_revoked&&!job.stale;
   return (current.identification?.requests||[]).map((request,index)=>{
     const savedRow=review.requests?.find(r=>r.request_id===request.id);
-    const stale=Boolean(savedRow?.stale||mapping.stale||drafts.stale||job.stale||
+    const isTargeted=targetedRun&&job.target_request_ids.includes(request.id);
+    const transientTargetedStale=targetedRun&&!savedRow?.scope_reduced;
+    const stale=transientTargetedStale?false:Boolean(savedRow?.stale||mapping.stale||drafts.stale||job.stale||
       options.partialRedaction&&request.id===options.selectedRequest&&review.stale);
     // Stale derived material can still occur in the legacy full projection.
     // A preview of the current evidence must not reintroduce it when hydration ends.
     const hideOutdated=options.fiaga||options.hideOutdated;
-    const withholdSources=hideOutdated&&(mapping.stale||mapping.scope_revoked);
+    const withholdSources=hideOutdated&&(mapping.scope_revoked||(mapping.stale&&!transientTargetedStale));
     const finding=withholdSources?null:mapping.results?.find(r=>r.request_id===request.id);
-    const row=withholdSources||hideOutdated&&savedRow?.stale?null:savedRow;
-    const draft=withholdSources||hideOutdated&&drafts.stale?null:drafts.results?.find(r=>r.request_id===request.id);
+    const row=withholdSources||hideOutdated&&savedRow?.stale&&!transientTargetedStale?null:savedRow;
+    const draft=withholdSources||hideOutdated&&drafts.stale&&!transientTargetedStale?null:drafts.results?.find(r=>r.request_id===request.id);
     const preview=Boolean(row?.pre_draft&&!row.paragraphs?.length&&draft?.draft?.paragraphs?.length);
     const paragraphs=preview?draft.draft.paragraphs:row?.paragraphs||draft?.draft?.paragraphs||[];
     const pending=preview?draft.draft.pending||[]:row&&!stale?(row.pending||[]).filter(isOpen):finding?.missing||[];
@@ -72,6 +75,7 @@ export function redactionRows(current,job={},mapping={},drafts={},review={},opti
     if(stale){tone='review';label='Por actualizar';message='El avance guardado se conserva. Actualiza las fuentes antes de continuar.';}
     else if(error){tone='error';label='Requiere atención';message=error;}
     else if(draftActive){tone='processing';label=draftingLabels[draftStep]||'Redactando';message='Estamos preparando la respuesta con el apoyo de las fuentes del expediente.';}
+    else if(isTargeted&&sourceActive){tone='processing';label=source.label;message=source.message;}
     else if(paragraphs.length){tone=row?.status==='approved'||review.reading_confirmation?.confirmed?'complete':'review';label=tone==='complete'?'Revisión guardada':'Por revisar';message='';}
     else if(blockingPending.length){
       tone='review';
@@ -102,8 +106,10 @@ export function redactionProgress(job,rows,{historical=false,loadingSaved=false,
   const waitingMessage=withSources>0&&withPending>0
     ?`Revisa los pendientes para continuar · ${withSources} de ${total} con fuente`
     :'Revisa los pendientes para continuar';
-  const sourceMessage=sources.some(r=>r.source.phase==='indexing')?'Preparando el índice de fuentes':sources.some(r=>r.source.phase==='preparing')?'Preparando la búsqueda de fuentes':'Buscando y evaluando respaldo en las fuentes';
-  const message=job.status==='starting'?'Revisión guardada · Iniciando la preparación':active.length===1?`${active[0].label} la petición ${active[0].index+1}`:active.length>1?`Preparando ${active.length} peticiones`:sources.length||job.stage==='sources'&&running?sourceMessage:job.status==='waiting_review'?waitingMessage:job.status==='ready'?'Respuestas disponibles para tu revisión':running?'Preparando las respuestas':'Avance guardado';
+  const targetedIds=running&&Array.isArray(job.target_request_ids)?job.target_request_ids:[];
+  const targetRow=targetedIds.length===1?rows.find(r=>r.request.id===targetedIds[0]):null;
+  const sourceMessage=targetRow?`Actualizando la petición ${targetRow.index+1} con el nuevo respaldo`:sources.some(r=>r.source.phase==='indexing')?'Preparando el índice de fuentes':sources.some(r=>r.source.phase==='preparing')?'Preparando la búsqueda de fuentes':'Buscando y evaluando respaldo en las fuentes';
+  const message=job.status==='starting'?'Revisión guardada · Iniciando la preparación':active.length===1?`${active[0].label} la petición ${active[0].index+1}`:active.length>1?`Preparando ${active.length} peticiones`:sources.length||job.stage==='sources'&&running?sourceMessage:targetRow?`Actualizando la petición ${targetRow.index+1}`:job.status==='waiting_review'?waitingMessage:job.status==='ready'?'Respuestas disponibles para tu revisión':running?'Preparando las respuestas':'Avance guardado';
   return stageProgress({stage:2,
     title:loadingSaved?'Recuperando las respuestas guardadas…':`${shownCount} de ${total} ${historical?(total===1?'respuesta guardada':'respuestas guardadas'):(total===1?'respuesta preparada':'respuestas preparadas')}`,
     message:historical?'Avance anterior conservado':message,count:loadingSaved?null:shownCount,total,

@@ -780,7 +780,75 @@ class SourceService:
             raise Conflict("No hay un análisis completo con solicitudes fallidas para reintentar.")
         return previous
 
-    def start(self, case_id, version, *, retry_analysis=False, retry_failed_only=False):
+    def _retain_untargeted_findings(
+        self, case_id, case, previous, target_set, sources, base_inputs, reader_policy
+    ):
+        """Conserva hallazgos previos de otras peticiones al actualizar un subconjunto."""
+        if not previous or previous.get("status") not in {"ready", "error"}:
+            return []
+        prev_results = previous.get("results") or []
+        if not prev_results:
+            return []
+        if self._scope_revoked(case_id, previous, current=case["allowed_collection_ids"]):
+            return []
+        if previous.get("analysis_version") != SOURCE_ANALYSIS_VERSION:
+            return []
+        if not _matches_reader(previous, reader_policy):
+            return []
+        expected_engine = "unified_v2" if self.uses_unified_retrieval else "RA"
+        if previous.get("retrieval_engine", "RA") != expected_engine:
+            return []
+        if previous.get("validity_period_policy") != base_inputs.get("validity_period_policy"):
+            return []
+        if previous.get("reference_date") != base_inputs.get("reference_date"):
+            return []
+        if previous.get("case_version") is not None and previous["case_version"] != case["version"]:
+            return []
+        req_ids = {r["id"] for r in case["identification"]["requests"]}
+        prev_ids = {r.get("request_id") for r in prev_results}
+        if prev_ids != req_ids or not target_set.issubset(req_ids):
+            return []
+
+        local_by_id = {(s.get("id") or s.get("source_id")): s for s in sources}
+        corpus_ids: set[str] = set()
+        retained = []
+        for finding in prev_results:
+            if finding["request_id"] in target_set:
+                continue
+            for support in finding.get("supports", []):
+                sid = support.get("source_id")
+                if isinstance(sid, str) and sid.startswith("doc_"):
+                    corpus_ids.add(sid)
+                else:
+                    cur = local_by_id.get(sid)
+                    if (
+                        not cur
+                        or cur.get("version") != support.get("version")
+                        or cur.get("sha256") != support.get("sha256")
+                    ):
+                        return []
+            for doc in finding.get("candidate_documents", []):
+                sid = doc.get("source_id")
+                if isinstance(sid, str) and sid.startswith("doc_"):
+                    corpus_ids.add(sid)
+                else:
+                    cur = local_by_id.get(sid)
+                    if not cur or cur.get("version") != doc.get("version"):
+                        return []
+            retained.append(deepcopy(finding))
+        if corpus_ids and self.library.visible_source_ids(case_id, corpus_ids) != corpus_ids:
+            return []
+        return retained
+
+    def start(
+        self,
+        case_id,
+        version,
+        *,
+        retry_analysis=False,
+        retry_failed_only=False,
+        target_request_ids=None,
+    ):
         with self.lock:
             self.cases.assert_open(case_id)
             if getattr(self, "initial_review", None):
@@ -824,8 +892,14 @@ class SourceService:
                 )
             previous = self.library.latest_run(case_id)
             reader_policy = self.reader_policy()
+            targets = [rid for rid in dict.fromkeys(target_request_ids or []) if rid]
             if retry_analysis and retry_failed_only:
                 raise Conflict("Elige reintentar los errores o actualizar todo el análisis.")
+            if targets and (retry_analysis or retry_failed_only):
+                raise Conflict("No se puede combinar actualización dirigida con reintento general.")
+            if targets:
+                valid_ids = {r["id"] for r in case["identification"]["requests"]}
+                targets = [rid for rid in targets if rid in valid_ids]
             if retry_failed_only:
                 previous = self.validate_failed_retry(case_id, version)
             matches_previous = self._matches_fingerprint(
@@ -849,6 +923,7 @@ class SourceService:
                 previous
                 and not retry_analysis
                 and not retry_failed_only
+                and not targets
                 and matches_previous
                 and _matches_reader(previous, reader_policy)
                 and previous["status"] == "ready"
@@ -858,7 +933,13 @@ class SourceService:
             retrieval_attempt = ""
             if previous and matches_previous:
                 retrieval_attempt = previous.get("retrieval_attempt", "")
-            if retry_semantic or retry_analysis or retry_failed_only or generation_changed:
+            if (
+                retry_semantic
+                or retry_analysis
+                or retry_failed_only
+                or targets
+                or generation_changed
+            ):
                 retrieval_attempt = uuid4().hex
             # La aplicación de una comprobación humana cambia el resultado, pero
             # no exige repetir recuperación/IA de fuentes idénticas.
@@ -891,10 +972,17 @@ class SourceService:
             analysis_fingerprint = digest([
                 reader_inputs_digest, case["identification"]["requests"], titles,
             ])
-            retained = ([deepcopy(r) for r in previous["results"] if r["status"] != "error"]
-                        if retry_failed_only else [])
-            retry_ids = ([r["request_id"] for r in previous["results"] if r["status"] == "error"]
-                         if retry_failed_only else [])
+            if retry_failed_only:
+                retained = [deepcopy(r) for r in previous["results"] if r["status"] != "error"]
+                retry_ids = [r["request_id"] for r in previous["results"] if r["status"] == "error"]
+            elif targets:
+                retained = self._retain_untargeted_findings(
+                    case_id, case, previous, set(targets), sources, base_inputs, reader_policy
+                )
+                retry_ids = list(targets) if retained else []
+            else:
+                retained = []
+                retry_ids = []
             prior_read = None
             saved_labels_digest = (
                 previous.get("sector_labels_digest", EMPTY_SECTOR_LABELS_DIGEST)
@@ -937,6 +1025,7 @@ class SourceService:
                 retrieval_engine="unified_v2" if self.uses_unified_retrieval else "RA",
                 reader_policy=reader_policy,
                 case_id=case_id,
+                case_version=case["version"],
                 status="running",
                 fingerprint=fingerprint,
                 results=retained,
@@ -950,7 +1039,10 @@ class SourceService:
                 stale=False,
                 retrieval_attempt=retrieval_attempt,
                 retry_request_ids=retry_ids,
-                retry_of_run_id=previous["id"] if retry_failed_only else None,
+                target_request_ids=list(targets) if retained else [],
+                retry_of_run_id=(
+                    previous["id"] if (retry_failed_only or (targets and retained)) else None
+                ),
                 passage_selection_version=PASSAGE_SELECTION_VERSION,
                 shared_checks=group_checks(retained),
             )

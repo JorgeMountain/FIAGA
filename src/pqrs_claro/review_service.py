@@ -459,7 +459,8 @@ class ReviewService:
             )
         return list(entries.values())
 
-    def start(self, case_id, version, *, before_draft=False):
+    def start(self, case_id, version, *, before_draft=False, replace_request_ids=None):
+        replace_set = set(replace_request_ids or [])
         with self.lock, self.library.lock:
             self.cases.assert_open(case_id)
             if any(key[0] == case_id for key in self.active):
@@ -518,7 +519,18 @@ class ReviewService:
                 else:
                     coverage_units = []
                 pending = self._pending((old or {}).get("pending", []), finding, draft, request)
-                adopting = bool(old and not old["paragraphs"] and draft.get("paragraphs"))
+                adopting = bool(
+                    old
+                    and draft.get("paragraphs")
+                    and (
+                        not old["paragraphs"]
+                        or (
+                            request["id"] in replace_set
+                            and not old.get("edited_by")
+                            and old.get("status") != "approved"
+                        )
+                    )
+                )
                 if (
                     old
                     and old["base_fingerprint"] == fingerprint
