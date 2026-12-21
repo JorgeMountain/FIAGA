@@ -159,6 +159,8 @@ export function quickConfirmSupport(row,finding,p,selectedChunk=null){
   return {mode:'resolved',source:chosen};
 }
 
+const _SECOP_SIGNAL=/\b(?:co1\.pccntr|co1\.bdos|co1\.ntc|secop|contrato|convenio|pedido|orden\s+de\s+compra|ascon|ednof|ceset|econ|licitacion|adicion|prorroga|liquidacion|contratista|upme)\b/;
+
 export function suggestsExternalSecop(item,p){
   if(!item||item.stale||!p||p.state==='analysis_error')return false;
   if(p.stage==='fulfillment'&&p.blocks_approval===false)return false;
@@ -166,8 +168,18 @@ export function suggestsExternalSecop(item,p){
   if(code==='validity'||code==='transcription')return false;
   const probe=plainText([
     p.description,p.why_unresolved,item.request?.title,item.request?.description,
+    ...(item.finding?.supports||[]).slice(0,4).map(s=>s.title),
   ].filter(Boolean).join(' '));
-  return /\b(?:co1\.pccntr|co1\.bdos|co1\.ntc|secop|contrato|convenio|pedido|orden\s+de\s+compra|ascon|ednof|ceset|econ|licitacion|adicion|prorroga|liquidacion|contratista|upme)\b/.test(probe);
+  return _SECOP_SIGNAL.test(probe);
+}
+
+export function suggestsExternalSecopForRequest(item){
+  if(!item||item.stale)return false;
+  const probe=plainText([
+    item.request?.title,item.request?.description,
+    ...(item.finding?.supports||[]).slice(0,4).flatMap(s=>[s.title,s.quote?.slice(0,300)]),
+  ].filter(Boolean).join(' '));
+  return _SECOP_SIGNAL.test(probe);
 }
 
 export function pendingAction(row,p){

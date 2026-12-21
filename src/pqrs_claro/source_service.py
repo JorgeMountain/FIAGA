@@ -52,7 +52,7 @@ from .source_semantic import (
 from .source_validity import effective_case_reference_date
 from .storage import Conflict, now
 
-SOURCE_ANALYSIS_VERSION = 32
+SOURCE_ANALYSIS_VERSION = 33
 # Version the prompt, schema and validation policy used by a reader checkpoint.
 SOURCE_READER_POLICY_VERSION = 16
 # Only searches whose catalog includes a bounded edition depend on this policy.

@@ -21,7 +21,7 @@ SECOP_II_CONTRATOS_DATASET = "jbjy-vk9h"
 SECOP_II_CONTRATOS_URL = f"https://www.datos.gov.co/resource/{SECOP_II_CONTRATOS_DATASET}.json"
 SECOP_II_DATASET_WEB_URL = f"https://www.datos.gov.co/d/{SECOP_II_CONTRATOS_DATASET}"
 
-_RE_SECOP_CONTRACT = re.compile(r"\b(CO1\.PCCNTR\.\d{5,12})\b", re.IGNORECASE)
+_RE_SECOP_CONTRACT = re.compile(r"\bCO1\.PCCNTR\.?(\d{5,12})\b", re.IGNORECASE)
 _RE_SECOP_PROCESS = re.compile(r"\b(CO1\.(?:BDOS|NTC|REQ)\.\d{5,12})\b", re.IGNORECASE)
 _RE_CONTRACT_CODE = re.compile(
     r"\b((?:ASCON|EDNOF|CESET|ECON)[A-Z0-9-]{3,20}|\d{6,10}-\d{2,6}-\d{4}|45\d{8})\b",
@@ -65,7 +65,10 @@ def _extract_url(raw: Any) -> str:
 def extract_suggested_secop_query(*texts: str) -> str:
     """Extrae el identificador contractual más preciso para consultar en SECOP II."""
     combined = "\n".join(str(t or "") for t in texts if t)
-    for pattern in (_RE_SECOP_CONTRACT, _RE_SECOP_PROCESS, _RE_CONTRACT_CODE):
+    m_contract = _RE_SECOP_CONTRACT.search(combined)
+    if m_contract:
+        return f"CO1.PCCNTR.{m_contract.group(1)}"
+    for pattern in (_RE_SECOP_PROCESS, _RE_CONTRACT_CODE):
         m = pattern.search(combined)
         if m:
             return m.group(1).upper()
@@ -246,7 +249,7 @@ class SecopIIConnector:
         m_process = _RE_SECOP_PROCESS.search(cleaned)
 
         if m_contract:
-            cid = m_contract.group(1).upper()
+            cid = f"CO1.PCCNTR.{m_contract.group(1)}"
             raw_rows = self._get_json({"id_contrato": cid, "$limit": limit})
             if not raw_rows:
                 raw_rows = self._get_json({"referencia_del_contrato": cid, "$limit": limit})
@@ -257,23 +260,24 @@ class SecopIIConnector:
             # 1) Intenta coincidencia exacta por referencia del contrato.
             raw_rows = self._get_json({"referencia_del_contrato": cleaned, "$limit": limit})
             # 2) Búsqueda textual acotada a la Universidad de Antioquia (NIT 890980040).
+            where_udea = f"(documento_proveedor='{UDEA_NIT}' OR nit_entidad='{UDEA_NIT}')"
             if not raw_rows:
-                where = f"documento_proveedor='{UDEA_NIT}' OR nit_entidad='{UDEA_NIT}'"
                 raw_rows = self._get_json(
                     {
                         "$q": cleaned,
-                        "$where": where,
+                        "$where": where_udea,
                         "$order": "fecha_de_firma DESC",
                         "$limit": limit,
                     }
                 )
-            # 3) Si tampoco coincide por NIT, busca coincidencia parcial de referencia.
+            # 3) Coincidencia parcial acotada a la UdeA (evita full-scan de 10M filas).
             if not raw_rows and len(cleaned) >= 5:
                 safe = _safe_soql_literal(cleaned.upper())
                 raw_rows = self._get_json(
                     {
-                        "$where": f"upper(referencia_del_contrato) LIKE '%{safe}%' "
-                        f"OR upper(id_contrato) LIKE '%{safe}%'",
+                        "$where": f"{where_udea} AND ("
+                        f"upper(referencia_del_contrato) LIKE '%{safe}%' "
+                        f"OR upper(id_contrato) LIKE '%{safe}%')",
                         "$order": "fecha_de_firma DESC",
                         "$limit": limit,
                     }

@@ -1,9 +1,9 @@
 import {bindSupportPicker} from './pending-supports.js?v=pending-guide1';
 import {bindActor,rememberActor} from './session-actor.js';
 import {esc} from './views.js';
-import {decisionForm,factForm,when,isOpen} from './live-pending-view.js?v=secop-ext1';
+import {decisionForm,factForm,when,isOpen} from './live-pending-view.js?v=secop-ext2';
 import {documentDecisionForm,documentTarget} from './document-decision.js?v=pending-guide1';
-import {pendingAction} from './pending-guidance.js?v=secop-ext1';
+import {pendingAction} from './pending-guidance.js?v=secop-ext2';
 
 export function createPendingActions({open,close,notice,getCase,onSaved,onRefresh,upload,getActor=()=>''}) {
   let actor='';

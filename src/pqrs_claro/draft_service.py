@@ -558,13 +558,37 @@ class DraftService:
             raise _InputsChanged() from None
 
     @staticmethod
-    def _result(request, finding, state):
+    def _result(request, finding, state, *, suppress_on_hard_pending=False):
         checks = state.get("checks") or {
             "status": "needs_changes",
             "issues": [],
             "local_checks": [],
         }
-        draft = state.get("draft") or {"status": "needs_evidence", "paragraphs": [], "pending": []}
+        draft = deepcopy(
+            state.get("draft") or {"status": "needs_evidence", "paragraphs": [], "pending": []}
+        )
+        # En modo de redacción con avisos, si el propio redactor detecta una incongruencia
+        # o brecha material bloqueante no resuelta en el pase inicial (sin decisión humana),
+        # no publica una respuesta prematura: conserva el pendiente para validación humana.
+        if (
+            suppress_on_hard_pending
+            and not finding.get("human_decisions")
+            and draft.get("paragraphs")
+        ):
+            hard_pending = any(
+                item.get("blocks_approval", True) is not False
+                and item.get("stage", "evidence") != "fulfillment"
+                and (not item.get("resolution") or item["resolution"].get("action") == "open")
+                and (
+                    item.get("reason_code") not in DraftService._ADVISORY_DRAFT_REASONS
+                    or item.get("basis") == "contradiction"
+                    or item.get("kind") == "document"
+                )
+                for item in draft.get("pending", [])
+            )
+            if hard_pending:
+                draft["paragraphs"] = []
+                draft["status"] = "needs_evidence"
         status = "needs_evidence" if checks["status"] != "passed" else draft["status"]
         return dict(
             request_id=request["id"],
@@ -669,7 +693,14 @@ class DraftService:
                 guarded = _GuardedEngine(engine, check_inputs)
 
                 def result_with_timings():
-                    result = self._result(request, finding, state)
+                    result = self._result(
+                        request,
+                        finding,
+                        state,
+                        suppress_on_hard_pending=getattr(
+                            self.settings, "draft_with_advisory_checks", False
+                        ),
+                    )
                     result["timings"] = {
                         "total_seconds": round(perf_counter() - started, 3),
                         "validation_seconds": round(validation_seconds, 3),

@@ -295,6 +295,17 @@ requested_document_target, si existe, sólo resuelve una referencia literal y ú
 escrito a su objeto documental. No es evidencia: comprueba encabezado, versión, ámbito
 y usos autorizados. status ambiguous/unresolved requiere identidad, nunca presume ausencia.
 
+INCONGRUENCIAS MATERIALES ENTRE FUENTES (obligatorio detener antes de redactar):
+Si detectas una contradicción o incongruencia material sobre el MISMO proyecto, contrato,
+convenio o documento —por ejemplo: números de contrato, convenio o informe distintos entre
+una matriz/registro, el nombre del archivo y su portada o encabezado (como IP-A vs. IP-B o
+códigos SECOP diferentes), fases u objetos incompatibles para un mismo proyecto, o un archivo
+cuyo contenido no acredita corresponder al código de proyecto consultado— NO marques el inciso
+como supported ni dejes missing vacío: márcalo pending y registra en missing un pendiente
+concreto con kind='fact', reason_code='fact_confirmation' (o 'source_identity') y
+basis='contradiction' o 'content_gap', explicando la incongruencia exacta para que se valide
+antes de redactar la respuesta al ciudadano.
+
 Selecciona solo chunk_id presentes en candidates, con reason que explique su utilidad
 concreta para esta solicitud y role: rule (regla), fact (hecho del caso actual),
 document (archivo concreto pedido), antecedent (contenido atribuido a un trámite

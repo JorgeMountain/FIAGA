@@ -77,6 +77,10 @@ def test_extract_suggested_secop_query_prioritizes_secop_and_contract_codes():
         == "CO1.PCCNTR.5104655"
     )
     assert (
+        extract_suggested_secop_query("Matriz registra CO1.PCCNTR5104655 sin punto")
+        == "CO1.PCCNTR.5104655"
+    )
+    assert (
         extract_suggested_secop_query("Revisar informe del proyecto ASCON25-726") == "ASCON25-726"
     )
     assert (
@@ -106,6 +110,20 @@ def test_secop_connector_normalizes_public_fields_and_strips_personal_ids():
     assert "18520058" not in item["evidence_text"]
     assert "Persona Natural Prueba" not in item["evidence_text"]
     assert "FECOC+" in item["evidence_text"]
+
+    # Variante sin punto normaliza a CO1.PCCNTR.<num> y búsquedas abiertas siempre acotan a UdeA.
+    seen_fallback: list[dict] = []
+
+    def empty_get(url, *, params, headers, timeout):
+        seen_fallback.append(params)
+        return SimpleNamespace(status_code=200, json=lambda: [])
+
+    conn_empty = SecopIIConnector(http_get=empty_get)
+    assert conn_empty.search("ASCON25-726") == []
+    assert any("890980040" in p.get("$where", "") for p in seen_fallback)
+    assert all(
+        "890980040" in p["$where"] for p in seen_fallback if "$where" in p
+    )
 
 
 def test_external_api_search_and_import_respects_fiaga_access_and_saves_evidence(tmp_path: Path):

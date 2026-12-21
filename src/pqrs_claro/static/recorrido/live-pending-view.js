@@ -1,6 +1,6 @@
 import {supportOptions,supportPicker} from './pending-supports.js?v=pending-guide1';
 import {esc} from './views.js';
-import {pendingAction,pendingContext,pendingGuidance} from './pending-guidance.js?v=secop-ext1';
+import {pendingAction,pendingContext,pendingGuidance} from './pending-guidance.js?v=secop-ext2';
 export const isLater=p=>p.stage==='fulfillment'&&p.blocks_approval===false;
 export const isOpen=p=>!p.resolution||p.resolution.action==='open';
 export const when=value=>value?new Intl.DateTimeFormat('es-CO',{dateStyle:'short',timeStyle:'short'}).format(new Date(value)):'';

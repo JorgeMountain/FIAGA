@@ -95,6 +95,7 @@ def external_router(
                     if row:
                         texts.extend(p.get("description", "") for p in row.get("pending", []))
                         texts.extend(p.get("why_unresolved", "") for p in row.get("pending", []))
+                        texts.extend(p.get("text", "") for p in row.get("paragraphs", []))
                         texts.extend(
                             s.get("quote", "") for s in row.get("available_supports", [])[:8]
                         )

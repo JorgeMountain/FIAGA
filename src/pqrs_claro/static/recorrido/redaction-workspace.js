@@ -1,8 +1,8 @@
 import {esc} from './views.js';
 import {icon} from './inbox-icons.js';
 import {expedienteHeading} from './expediente-workspace.js?v=stage-progress1';
-import {pendingCards,isLater,isOpen} from './live-pending-view.js?v=secop-ext1';
-import {pendingBadgeLabel,pendingGuidance,quickConfirmSupport,suggestsExternalSecop} from './pending-guidance.js?v=secop-ext1';
+import {pendingCards,isLater,isOpen} from './live-pending-view.js?v=secop-ext2';
+import {pendingBadgeLabel,pendingGuidance,quickConfirmSupport,suggestsExternalSecop,suggestsExternalSecopForRequest} from './pending-guidance.js?v=secop-ext2';
 import {analysisErrorDetail,failedDrafts,failedRequests,hasCompleteMapping,retryFailedAction,secondaryChecksNote,preparationErrorNotice,queueRetryPayload} from './source-analysis-feedback.js';
 import {stageProgress} from './stage-progress.js?v=stage-progress1';
 import {responseReading} from './response-reading.js?v=reading-confirmation1';
@@ -172,6 +172,10 @@ function contextPanel(current,item,mapping,options){
   const sourceFeedback=(stale?'':secondaryChecksNote(finding?.secondary_source_checks))+analysisErrorDetail(finding);
   if(options.fiaga){
     const pendingHtml=poolPending(item,options.queueRetry,options.selectedChunk);
+    const hasInlineSecop=pendingHtml.includes('data-action="fiaga-external-search"');
+    const secopLink=!hasInlineSecop&&suggestsExternalSecopForRequest(item)
+      ?`<div class="fiaga-secop-shortcut"><button type="button" class="text-button" data-action="fiaga-external-search" data-provider="secop_ii" data-index="${i}">Consultar contrato en SECOP II</button></div>`
+      :'';
     const panelRetry=item.tone==='error'&&options.canRetry&&options.retryAction&&!pendingHtml.includes('data-action="live-resume"')
       ?`<div class="fiaga-error-retry"><button type="button" class="redaction-retry-button" data-action="${options.retryAction}">${icon('refresh')}Reintentar preparación</button></div>`:'';
     return `<aside id="redaction-context" class="redaction-context redaction-panel" aria-labelledby="redaction-context-title" data-redaction-scroll="context">
@@ -180,6 +184,7 @@ function contextPanel(current,item,mapping,options){
         ${stale?`<p class="redaction-pending-summary">${esc(staleMessage)}</p>`:''}
         ${pendingHtml}${panelRetry}
         ${responseSourcePanel(current.id,item,options.selectedChunk,sourceNotice)}
+        ${secopLink}
         ${retrievalCoverage(mapping)}${sourceFeedback}
         ${finding?.analysis_notices?.length?`<details class="pending-disclosure"><summary>Detalle del análisis de citas</summary>${finding.analysis_notices.map(n=>`<p>${esc(n.message)}</p>`).join('')}</details>`:''}
         ${row?.paragraphs?.length?`<button type="button" class="text-button redaction-update" data-action="live-proposal" data-index="${i}">${icon('refresh')}Actualizar respuesta con IA</button>`:''}

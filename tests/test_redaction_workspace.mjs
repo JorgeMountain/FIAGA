@@ -421,4 +421,15 @@ test('en FIAGA permite confirmar pendientes en un clic con barra compacta sobre 
   assert.match(onContract,/data-action="fiaga-external-search" data-provider="secop_ii"[^>]*>Buscar en SECOP/);
   const onNorm=redactionWorkspace(secopCase,{status:'waiting_review'},{status:'ready',results:[{request_id:'P1',supports:[disc]},{request_id:'P2',supports:[norm]}]},{},secopReview,{fiaga:true,selectedRequest:'P2'});
   assert.doesNotMatch(onNorm,/data-action="fiaga-external-search"/);
+
+  // En peticiones contractuales ya redactadas (sin pendientes abiertos), ofrece acceso discreto a SECOP II;
+  // en peticiones normativas redactadas, mantiene el panel limpio sin botón SECOP.
+  const draftedContractReview={status:'editing',requests:[
+    {request_id:'P1',pre_draft:false,paragraphs:[{text:'El contrato CO1.PCCNTR.5104655 fue liquidado.',cited_chunk_ids:['doc_disc:1:1:4']}],available_supports:[disc],pending:[]},
+    {request_id:'P2',pre_draft:false,paragraphs:[{text:'Según el artículo 70 de la Ley 30 de 1992.',cited_chunk_ids:['doc_norm:2:1:10']}],available_supports:[norm],pending:[]},
+  ]};
+  const draftedContract=redactionWorkspace(secopCase,{status:'waiting_review'},{status:'ready',results:[{request_id:'P1',supports:[disc]},{request_id:'P2',supports:[norm]}]},{},draftedContractReview,{fiaga:true,selectedRequest:'P1'});
+  assert.match(draftedContract,/class="fiaga-secop-shortcut"[\s\S]*data-action="fiaga-external-search" data-provider="secop_ii"[^>]*>Consultar contrato en SECOP II/);
+  const draftedNorm=redactionWorkspace(secopCase,{status:'waiting_review'},{status:'ready',results:[{request_id:'P1',supports:[disc]},{request_id:'P2',supports:[norm]}]},{},draftedContractReview,{fiaga:true,selectedRequest:'P2'});
+  assert.doesNotMatch(draftedNorm,/data-action="fiaga-external-search"/);
 });

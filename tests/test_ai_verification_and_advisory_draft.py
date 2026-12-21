@@ -226,3 +226,61 @@ def test_draft_ready_respects_strict_vs_advisory_checks_policy():
     assert (
         DraftService._ready_for_draft(advisory_svc, row_discrepancy, finding_with_support) is False
     )
+
+    # Salvaguarda post-redacción: si DraftEngine emite una incongruencia dura no resuelta
+    # sin decisión humana previa, retiene la respuesta prematura hasta validación humana.
+    req = {"id": "P8", "label": "8", "title": "ASCON25-726"}
+    finding = {"supports": [{"chunk_id": "doc_1:1:1:4"}]}
+    state = {
+        "checks": {"status": "passed", "issues": [], "local_checks": []},
+        "draft": {
+            "status": "needs_review",
+            "paragraphs": [
+                {
+                    "text": "No queda confirmado que corresponda.",
+                    "cited_chunk_ids": ["doc_1:1:1:4"],
+                }
+            ],
+            "pending": [
+                {
+                    "kind": "fact",
+                    "reason_code": "fact_confirmation",
+                    "basis": "contradiction",
+                    "description": "Confirmar código IP-2026-075-042 vs IP-2026-064-041.",
+                }
+            ],
+        },
+    }
+    held = DraftService._result(req, finding, state, suppress_on_hard_pending=True)
+    assert held["draft"]["paragraphs"] == []
+    assert held["status"] == "needs_evidence"
+    assert len(held["draft"]["pending"]) == 1
+
+    # Tras confirmación humana explícita, no re-bloquea indefinidamente el borrador.
+    decided_finding = {
+        **finding,
+        "human_decisions": [{"id": "p2", "resolution": {"action": "confirmed"}}],
+    }
+    after_human = DraftService._result(
+        req, decided_finding, state, suppress_on_hard_pending=True
+    )
+    assert len(after_human["draft"]["paragraphs"]) == 1
+
+    # Si el único pendiente es un aviso de catálogo (validity), conserva el borrador.
+    advisory_state = {
+        "checks": {"status": "passed", "issues": [], "local_checks": []},
+        "draft": {
+            "status": "needs_review",
+            "paragraphs": [{"text": "Según el Acuerdo...", "cited_chunk_ids": ["doc_1:1:1:4"]}],
+            "pending": [
+                {
+                    "kind": "norm",
+                    "reason_code": "validity",
+                    "basis": "metadata_only",
+                    "description": "Comprobar vigencia.",
+                }
+            ],
+        },
+    }
+    kept = DraftService._result(req, finding, advisory_state, suppress_on_hard_pending=True)
+    assert len(kept["draft"]["paragraphs"]) == 1
