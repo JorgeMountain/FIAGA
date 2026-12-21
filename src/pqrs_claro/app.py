@@ -19,6 +19,7 @@ from .document_view import document_view_router
 from .draft_api import draft_router
 from .draft_service import DraftService
 from .evidence_api import evidence_router
+from .external_api import external_router
 from .extraction import PDFExtractor
 from .gmail_api import gmail_router
 from .gmail_service import GmailService
@@ -99,6 +100,7 @@ def create_app(
     preanalysis_engine=None,
     pool_integration_engine=None,
     pool_routing_engine=None,
+    external_connectors=None,
     interface="workspace",
 ):
     if interface not in {"workspace", "recorrido"}:
@@ -338,6 +340,15 @@ def create_app(
     app.include_router(source_router(library, sources_service, store))
     app.include_router(document_view_router(store))
     app.include_router(evidence_router(library, sources_service, store))
+    app.include_router(
+        external_router(
+            store,
+            library,
+            preparation=preparation,
+            reviews=reviews_service,
+            connectors=external_connectors,
+        )
+    )
     app.include_router(source_verification_router(verifications, sources_service))
     app.include_router(draft_router(drafts_service))
     app.include_router(review_router(reviews_service))

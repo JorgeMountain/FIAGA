@@ -159,6 +159,17 @@ export function quickConfirmSupport(row,finding,p,selectedChunk=null){
   return {mode:'resolved',source:chosen};
 }
 
+export function suggestsExternalSecop(item,p){
+  if(!item||item.stale||!p||p.state==='analysis_error')return false;
+  if(p.stage==='fulfillment'&&p.blocks_approval===false)return false;
+  const code=inferReasonCode(p);
+  if(code==='validity'||code==='transcription')return false;
+  const probe=plainText([
+    p.description,p.why_unresolved,item.request?.title,item.request?.description,
+  ].filter(Boolean).join(' '));
+  return /\b(?:co1\.pccntr|co1\.bdos|co1\.ntc|secop|contrato|convenio|pedido|orden\s+de\s+compra|ascon|ednof|ceset|econ|licitacion|adicion|prorroga|liquidacion|contratista|upme)\b/.test(probe);
+}
+
 export function pendingAction(row,p){
   const target=documentTarget(row,p);
   return target&&p.reason_code==='provenance'?'provenance_reviewed':target&&p.reason_code==='issued_version'?'document_choice':'resolved';

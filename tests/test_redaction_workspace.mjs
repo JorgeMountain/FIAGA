@@ -403,4 +403,22 @@ test('en FIAGA permite confirmar pendientes en un clic con barra compacta sobre 
   const onSame=redactionWorkspace(current,{status:'waiting_review'},{status:'ready',results:[{request_id:'P1',supports:[disc]}]},{},drafted,{fiaga:true,selectedRequest:'P1'});
   assert.match(onSame,/data-action="fiaga-confirm-pending" data-index="0" data-pending="p-fact">Confirmar/);
   assert.match(onSame,/Con nota/);
+
+  // Botón contextual "Buscar en SECOP" solo aparece en pendientes contractuales/SECOP, no en normas ni OCR.
+  const secopCase={...current,identification:{requests:[
+    {id:'P1',title:'Convenio CO1.PCCNTR.5104655',label:'1',description:'Confirmar objeto del convenio CO1.PCCNTR.5104655.'},
+    {id:'P2',title:'Ley 30 de 1992',label:'2',description:'Informar requisitos de Ley 30 de 1992.'},
+  ]}};
+  const secopReview={status:'editing',requests:[
+    {request_id:'P1',pre_draft:true,paragraphs:[],available_supports:[disc],pending:[
+      {id:'p-secop',kind:'fact',reason_code:'fact_confirmation',state:'confirmation_pending',blocks_approval:true,description:'Aclarar objeto del convenio CO1.PCCNTR.5104655.'},
+    ]},
+    {request_id:'P2',pre_draft:true,paragraphs:[],available_supports:[norm],pending:[
+      {id:'p-val',kind:'norm',reason_code:'validity',state:'confirmation_pending',blocks_approval:true,description:'Comprobar la vigencia aplicable de «Ley 30 de 1992».'},
+    ]},
+  ]};
+  const onContract=redactionWorkspace(secopCase,{status:'waiting_review'},{status:'ready',results:[{request_id:'P1',supports:[disc]},{request_id:'P2',supports:[norm]}]},{},secopReview,{fiaga:true,selectedRequest:'P1'});
+  assert.match(onContract,/data-action="fiaga-external-search" data-provider="secop_ii"[^>]*>Buscar en SECOP/);
+  const onNorm=redactionWorkspace(secopCase,{status:'waiting_review'},{status:'ready',results:[{request_id:'P1',supports:[disc]},{request_id:'P2',supports:[norm]}]},{},secopReview,{fiaga:true,selectedRequest:'P2'});
+  assert.doesNotMatch(onNorm,/data-action="fiaga-external-search"/);
 });

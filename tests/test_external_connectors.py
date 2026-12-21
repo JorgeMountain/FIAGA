@@ -1,0 +1,170 @@
+"""Pruebas del conector SECOP II y endpoints de verificación externa en FIAGA."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import pymupdf
+from fastapi.testclient import TestClient
+
+from pqrs_claro.app import create_app
+from pqrs_claro.config import Settings
+from pqrs_claro.external_connectors import SecopIIConnector, extract_suggested_secop_query
+from pqrs_claro.extraction import PDFExtractor
+from pqrs_claro.models import Identification, Request, SourceRef, source_quote
+
+_SAMPLE_SECOP_ROW = {
+    "id_contrato": "CO1.PCCNTR.5104655",
+    "referencia_del_contrato": "CO1.PCCNTR.5104655",
+    "proceso_de_compra": "CO1.BDOS.4590682",
+    "nombre_entidad": "UPME",
+    "nit_entidad": "830000282",
+    "proveedor_adjudicado": "UNIVERSIDAD DE ANTIOQUIA",
+    "documento_proveedor": "890980040",
+    "estado_contrato": "terminado",
+    "tipo_de_contrato": "Otro",
+    "modalidad_de_contratacion": "Contratación régimen especial",
+    "objeto_del_contrato": "Aunar esfuerzos técnicos para factores de emisión FECOC+.",
+    "duraci_n_del_contrato": "190 Dia(s)",
+    "valor_del_contrato": "1090387588",
+    "fecha_de_firma": "2023-06-21T16:46:09.296",
+    "fecha_de_inicio_del_contrato": "2023-07-11T08:00:00.000",
+    "fecha_de_fin_del_contrato": "2023-12-31T17:00:00.000",
+    "fecha_fin_liquidacion": "2024-11-22T17:00:00.000",
+    "ultima_actualizacion": "2025-08-12T16:43:15.109",
+    "urlproceso": {"url": "https://community.secop.gov.co/Public/Tendering/OpportunityDetail/Index?noticeUID=CO1.NTC.4600344"},
+    # Cédulas personales que jamás deben aparecer en la evidencia generada:
+    "n_mero_de_documento_supervisor": "93385859",
+    "n_mero_de_documento_ordenador_del_gasto": "18520058",
+    "nombre_supervisor": "Persona Natural Prueba",
+}
+
+
+def _petition_pdf() -> bytes:
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        page.insert_text(
+            (50, 70),
+            "Solicito confirmar el objeto oficial y estado del convenio CO1.PCCNTR.5104655.",
+            fontsize=10,
+        )
+        return doc.tobytes()
+
+
+class _SecopTestIdentifier:
+    def identify(self, pages):
+        q = source_quote(pages, 1, 1, 1)
+        return Identification(
+            subject="Consulta convenio CO1.PCCNTR.5104655",
+            requests=[
+                Request(
+                    id="P1",
+                    label="1",
+                    title="Convenio CO1.PCCNTR.5104655",
+                    description=(
+                        "Confirmar objeto oficial y estado del convenio CO1.PCCNTR.5104655."
+                    ),
+                    source_refs=[SourceRef(page=1, line_start=1, line_end=1, quote=q)],
+                )
+            ],
+        )
+
+
+def test_extract_suggested_secop_query_prioritizes_secop_and_contract_codes():
+    assert (
+        extract_suggested_secop_query("Aclarar convenio CO1.PCCNTR.5104655 de 2023 en UPME")
+        == "CO1.PCCNTR.5104655"
+    )
+    assert (
+        extract_suggested_secop_query("Revisar informe del proyecto ASCON25-726") == "ASCON25-726"
+    )
+    assert (
+        extract_suggested_secop_query("Acta de cierre convenio 21340003-0007-2022")
+        == "21340003-0007-2022"
+    )
+
+
+def test_secop_connector_normalizes_public_fields_and_strips_personal_ids():
+    seen_params: list[dict] = []
+
+    def fake_get(url, *, params, headers, timeout):
+        seen_params.append(params)
+        return SimpleNamespace(status_code=200, json=lambda: [_SAMPLE_SECOP_ROW])
+
+    conn = SecopIIConnector(http_get=fake_get)
+    results = conn.search("CO1.PCCNTR.5104655")
+    assert len(results) == 1
+    assert seen_params[0]["id_contrato"] == "CO1.PCCNTR.5104655"
+
+    item = results[0]
+    assert item["external_id"] == "CO1.PCCNTR.5104655"
+    assert item["fields"]["entity"] == "UPME"
+    assert item["fields"]["value"] == "$1.090.387.588 COP"
+    assert item["fields"]["start_at"] == "2023-07-11"
+    assert "93385859" not in item["evidence_text"]
+    assert "18520058" not in item["evidence_text"]
+    assert "Persona Natural Prueba" not in item["evidence_text"]
+    assert "FECOC+" in item["evidence_text"]
+
+
+def test_external_api_search_and_import_respects_fiaga_access_and_saves_evidence(tmp_path: Path):
+    def fake_get(url, *, params, headers, timeout):
+        return SimpleNamespace(status_code=200, json=lambda: [_SAMPLE_SECOP_ROW])
+
+    connector = SecopIIConnector(http_get=fake_get)
+    app = create_app(
+        Settings(data_dir=tmp_path / "data", api_key=""),
+        extractor=PDFExtractor(),
+        identifier=_SecopTestIdentifier(),
+        external_connectors={"secop_ii": connector},
+    )
+
+    with TestClient(app) as client:
+        providers = client.get("/api/external/providers")
+        assert providers.status_code == 200
+        assert providers.json()["providers"][0]["id"] == "secop_ii"
+
+        admin = {"X-Fiaga-Actor": "admin"}
+        case = client.post(
+            "/api/cases",
+            data={"workflow": "fiaga"},
+            files={"file": ("peticion.pdf", _petition_pdf(), "application/pdf")},
+        ).json()
+        cid = case["id"]
+        app.state.service.run(cid)
+
+        # Sin X-Fiaga-Actor: admin debe bloquearse en etapa admin_review de FIAGA.
+        denied = client.post(
+            f"/api/cases/{cid}/external/search",
+            json={"provider": "secop_ii", "request_id": "P1"},
+        )
+        assert denied.status_code == 409
+
+        # Con perfil admin extrae automáticamente CO1.PCCNTR.5104655 de la petición.
+        found = client.post(
+            f"/api/cases/{cid}/external/search",
+            headers=admin,
+            json={"provider": "secop_ii", "request_id": "P1"},
+        )
+        assert found.status_code == 200, found.text
+        body = found.json()
+        assert body["query_used"] == "CO1.PCCNTR.5104655"
+        assert len(body["results"]) == 1
+        assert "evidence_text" not in body["results"][0]
+
+        # Importar guarda el respaldo trazable del expediente en SourceLibrary.
+        imp = client.post(
+            f"/api/cases/{cid}/external/import",
+            headers=admin,
+            json={"provider": "secop_ii", "external_id": "CO1.PCCNTR.5104655", "reprepare": False},
+        )
+        assert imp.status_code == 201, imp.text
+        imported = imp.json()
+        assert imported["external_id"] == "CO1.PCCNTR.5104655"
+        detail = app.state.library.get(imported["source_id"], cid)
+        assert detail["source"]["category"] == "case_evidence"
+        assert detail["source"]["case_id"] == cid
+        page_text = detail["pages"][0]["text"]
+        assert "CO1.PCCNTR.5104655" in page_text
+        assert "93385859" not in page_text

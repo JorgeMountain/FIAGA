@@ -1,8 +1,8 @@
 import {esc} from './views.js';
 import {icon} from './inbox-icons.js';
 import {expedienteHeading} from './expediente-workspace.js?v=stage-progress1';
-import {pendingCards,isLater,isOpen} from './live-pending-view.js?v=quick-confirm1';
-import {pendingBadgeLabel,pendingGuidance,quickConfirmSupport} from './pending-guidance.js?v=quick-confirm1';
+import {pendingCards,isLater,isOpen} from './live-pending-view.js?v=secop-ext1';
+import {pendingBadgeLabel,pendingGuidance,quickConfirmSupport,suggestsExternalSecop} from './pending-guidance.js?v=secop-ext1';
 import {analysisErrorDetail,failedDrafts,failedRequests,hasCompleteMapping,retryFailedAction,secondaryChecksNote,preparationErrorNotice,queueRetryPayload} from './source-analysis-feedback.js';
 import {stageProgress} from './stage-progress.js?v=stage-progress1';
 import {responseReading} from './response-reading.js?v=reading-confirmation1';
@@ -132,18 +132,21 @@ function poolPending(item,queueRetry,selectedChunk=null){
     const guide=pendingGuidance(p);
     const spec=quickConfirmSupport(item.row,item.finding,p,selectedChunk);
     if(spec&&spec.mode!=='issued_version')quickItems.push(p.id);
+    const secopBtn=suggestsExternalSecop(item,p)
+      ?`<button type="button" class="fiaga-confirm-btn fiaga-external-btn" data-action="fiaga-external-search" data-provider="secop_ii" data-index="${item.index}" data-pending="${esc(p.id)}">Buscar en SECOP</button>`
+      :'';
     let actionHtml='';
     if(p.state==='analysis_error'){
       actionHtml=!item.stale&&!queueRetry?'<button type="button" class="fiaga-confirm-btn" data-action="live-resume">Reintentar</button>':'';
     }else if(isLater(p)){
       actionHtml='<span class="fiaga-pending-tag">Actuación posterior · Pool</span>';
     }else if(spec?.mode==='issued_version'){
-      actionHtml=`<span class="fiaga-pending-actions">${spec.allowIssued?`<button type="button" class="fiaga-confirm-btn primary" data-action="fiaga-confirm-pending" data-index="${item.index}" data-pending="${esc(p.id)}" data-choice="issued">Versión expedida</button>`:''}<button type="button" class="fiaga-confirm-btn" data-action="fiaga-confirm-pending" data-index="${item.index}" data-pending="${esc(p.id)}" data-choice="draft">Borrador</button></span>`;
+      actionHtml=`<span class="fiaga-pending-actions">${spec.allowIssued?`<button type="button" class="fiaga-confirm-btn primary" data-action="fiaga-confirm-pending" data-index="${item.index}" data-pending="${esc(p.id)}" data-choice="issued">Versión expedida</button>`:''}<button type="button" class="fiaga-confirm-btn" data-action="fiaga-confirm-pending" data-index="${item.index}" data-pending="${esc(p.id)}" data-choice="draft">Borrador</button>${secopBtn}</span>`;
     }else if(spec){
       const noteToggle=guide.allowNote?`<details class="fiaga-note-box" data-redaction-disclosure="note-${esc(p.id)}"><summary>Con nota</summary><div class="fiaga-note-row"><input type="text" maxlength="2000" data-fiaga-note="${esc(p.id)}" placeholder="Aclaración opcional antes de confirmar"><button type="button" class="fiaga-confirm-btn primary" data-action="fiaga-confirm-pending" data-index="${item.index}" data-pending="${esc(p.id)}" data-with-note="true">Confirmar</button></div></details>`:'';
-      actionHtml=`<button type="button" class="fiaga-confirm-btn primary" data-action="fiaga-confirm-pending" data-index="${item.index}" data-pending="${esc(p.id)}">${esc(guide.actionLabel||'Confirmar')}</button>${noteToggle}`;
+      actionHtml=`<span class="fiaga-pending-actions">${secopBtn}<button type="button" class="fiaga-confirm-btn primary" data-action="fiaga-confirm-pending" data-index="${item.index}" data-pending="${esc(p.id)}">${esc(guide.actionLabel||'Confirmar')}</button></span>${noteToggle}`;
     }else{
-      actionHtml='<span class="fiaga-pending-tag">Sin soporte · Pool</span>';
+      actionHtml=`<span class="fiaga-pending-actions">${secopBtn}<span class="fiaga-pending-tag">Sin soporte · Pool</span></span>`;
     }
     const why=p.why_unresolved?`<details class="fiaga-why-toggle" data-redaction-disclosure="why-${esc(p.id)}"><summary>Ver motivo</summary><p>${esc(p.why_unresolved)}</p></details>`:'';
     return `<li class="fiaga-pending-row"><div class="fiaga-pending-copy"><strong>${esc(p.description)}</strong>${why}</div><div class="fiaga-pending-controls">${actionHtml}</div></li>`;

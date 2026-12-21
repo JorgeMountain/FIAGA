@@ -7,11 +7,11 @@ import {esc} from './views.js';
 import {watchPreparation} from './library-progress.js';
 import {renderCaseNavigation} from './live-case-navigation.js?v=phase2';
 import {createProposalPanel} from './live-proposal.js?v=20260919-supports';
-import {createPendingActions} from './live-pending.js?v=quick-confirm1';
+import {createPendingActions} from './live-pending.js?v=secop-ext1';
 import {createResponseEditor} from './live-edit.js?v=20260919-supports';
-import {identification,responses,supports} from './live-views.js?v=quick-confirm1';
-import {captureRedactionView,restoreRedactionView} from './redaction-workspace.js?v=quick-confirm1';
-import {pendingGuidance,quickConfirmSupport} from './pending-guidance.js?v=quick-confirm1';
+import {identification,responses,supports} from './live-views.js?v=secop-ext1';
+import {captureRedactionView,restoreRedactionView} from './redaction-workspace.js?v=secop-ext1';
+import {pendingGuidance,quickConfirmSupport} from './pending-guidance.js?v=secop-ext1';
 import {createIdentificationActions} from './identification-actions.js';
 import {bindOriginal,focusOriginal} from './original-viewer.js?v=20260911-scroll';
 import {bindSplitPane,focusRequest} from './split-pane.js?v=20260911-scroll';
@@ -240,6 +240,75 @@ export function createLive({open,close,notice,releaseDemo,showMail,onBrowse,onPr
     if(current?.id!==row.case_id)return;
     await savedResponse(row);
   }});
+  async function openExternalSearch(requestId,provider='secop_ii'){
+    const caseId=current?.id;
+    if(!caseId||!requestId)return;
+    open('Verificación externa · SECOP II',`<div class="external-search-panel">
+      <p class="external-search-help">Consulta contratos oficiales en SECOP II (datos.gov.co) e incorpora el registro como respaldo trazable del expediente.</p>
+      <form id="external-search-form" class="external-search-bar">
+        <input id="external-search-query" type="search" maxlength="240" placeholder="Código SECOP (ej. CO1.PCCNTR.5104655), contrato o palabra clave" aria-label="Término de búsqueda en SECOP II">
+        <button type="submit" class="primary">Buscar</button>
+      </form>
+      <div id="external-search-results" role="status" aria-live="polite"><span class="source-loading"><span class="source-spinner" aria-hidden="true"></span>Consultando SECOP II…</span></div>
+    </div>`,{eyebrow:'FUENTE EXTERNA OFICIAL'});
+    const form=document.querySelector('#external-search-form');
+    const input=document.querySelector('#external-search-query');
+    const resultsBox=document.querySelector('#external-search-results');
+    const runSearch=async queryText=>{
+      if(!resultsBox?.isConnected||current?.id!==caseId)return;
+      resultsBox.innerHTML='<span class="source-loading"><span class="source-spinner" aria-hidden="true"></span>Consultando SECOP II…</span>';
+      try{
+        const data=await api(`/api/cases/${encodeURIComponent(caseId)}/external/search`,{
+          provider,query:queryText,request_id:requestId,limit:5,
+        });
+        if(!resultsBox.isConnected||current?.id!==caseId)return;
+        if(!input.value&&data.query_used)input.value=data.query_used;
+        if(!data.results?.length){
+          resultsBox.innerHTML=`<p class="external-empty">No se encontraron contratos en SECOP II para «${esc(data.query_used||queryText)}». Prueba con el código <code>CO1.PCCNTR...</code> o el número exacto del convenio.</p>`;
+          return;
+        }
+        resultsBox.innerHTML=data.results.map(item=>`<article class="external-result-card">
+          <div class="external-result-head"><strong>${esc(item.external_id)}</strong><span class="external-status">${esc(item.fields?.status||'Registrado')}</span></div>
+          <p class="external-result-entity">${esc(item.fields?.entity||'')} ↔ ${esc(item.fields?.contractor||'')}</p>
+          <dl class="external-meta">
+            <div><dt>Valor</dt><dd>${esc(item.fields?.value||'No reportado')}</dd></div>
+            <div><dt>Plazo</dt><dd>${esc(item.fields?.start_at||'')} a ${esc(item.fields?.end_at||'')}</dd></div>
+            <div><dt>Firma</dt><dd>${esc(item.fields?.signed_at||'')}</dd></div>
+            <div><dt>Liquidación</dt><dd>${esc(item.fields?.liquidation_end||'')}</dd></div>
+          </dl>
+          <p class="external-object">${esc(item.fields?.object||'')}</p>
+          <div class="external-result-actions">
+            <button type="button" class="primary" data-external-import="${esc(item.external_id)}">Incorporar como respaldo</button>
+            <a href="${esc(item.url)}" target="_blank" rel="noopener">Abrir en SECOP II ↗</a>
+          </div>
+        </article>`).join('');
+        resultsBox.querySelectorAll('[data-external-import]').forEach(btn=>{
+          btn.onclick=async()=>{
+            const extId=btn.dataset.externalImport;
+            btn.disabled=true;btn.textContent='Incorporando…';
+            try{
+              const imported=await api(`/api/cases/${encodeURIComponent(caseId)}/external/import`,{
+                provider,external_id:extId,request_id:requestId,reprepare:true,
+              });
+              if(current?.id!==caseId)return;
+              close();
+              notice(imported.preparation_started
+                ?'Respaldo oficial de SECOP II incorporado. Actualizando respuesta…'
+                :'Respaldo oficial de SECOP II incorporado al expediente.');
+              await refresh();
+            }catch(err){
+              btn.disabled=false;btn.textContent='Incorporar como respaldo';
+              notice(err.message);
+            }
+          };
+        });
+      }catch(err){
+        if(resultsBox.isConnected)resultsBox.innerHTML=`<p role="alert">${esc(err.message)}</p>`;
+      }
+    };
+    form.onsubmit=event=>{event.preventDefault();void runSearch(input.value.trim());};
+    await runSearch('');
+  }
   async function confirmFiagaPending(requestId,pendingIds,{reopen=false,choice='',note=''}={}){
     const caseId=current?.id;
     if(!caseId||!requestId)return;
@@ -838,6 +907,7 @@ else if(step===2){view.innerHTML=workspace()?responses(current,job.status?job:{s
       }
       case 'fiaga-confirm-all-pending':await confirmFiagaPending(data.requests[index].id,'all');break;
       case 'fiaga-reopen-pending':await confirmFiagaPending(data.requests[index].id,[b.dataset.pending],{reopen:true});break;
+      case 'fiaga-external-search':await openExternalSearch(data.requests[index].id,b.dataset.provider||'secop_ii');break;
       case 'live-pending-history':await pendingActions.history(data.requests[index].id);break;
       case 'live-proposal':await proposals.show(data.requests[index].id);break;
       case 'live-edit':await editor.edit(data.requests[index].id);break;
