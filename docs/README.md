@@ -27,6 +27,8 @@ para colaborar están en [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 ## Fuentes e integraciones
 
+- [Olas 7A y 7B, arquitectura y comparación de 73 consultas](OLA_7.md).
+- [Reconstruir el corpus de la ola 6 en una copia independiente](reconstruccion-corpus.md).
 - [Consultas de Excel, subtotales y cruce con SECOP II](CONSULTAS_TABULARES.md).
 
 - [Correcciones del RAG integradas, alcance y validación](INTEGRACION_CORRECCIONES_RAG_20261117.md).
