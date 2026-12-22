@@ -247,10 +247,18 @@ class DocumentClassification:
     extract_status: str
 
 
+_NON_ASCII = re.compile(r"[^\x00-\x7f]+")
+
+
+def _without_marks(match: re.Match[str]) -> str:
+    return "".join(ch for ch in match[0] if not unicodedata.combining(ch))
+
+
 def fold_ascii(text: str) -> str:
     """Elimina tildes para matching determinístico sin alterar el texto original."""
     nfkd = unicodedata.normalize("NFKD", text or "")
-    return "".join(ch for ch in nfkd if not unicodedata.combining(ch))
+    # Evitar recorrer en Python cada carácter de las filas extensas de Excel.
+    return nfkd if nfkd.isascii() else _NON_ASCII.sub(_without_marks, nfkd)
 
 
 def normalize_ext(ext: str | None, filename: str = "") -> str:

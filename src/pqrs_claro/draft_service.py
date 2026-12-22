@@ -376,6 +376,10 @@ class DraftService:
                     extra = {"reason": support.get("reason", ""), "role": support.get("role")}
                     if support.get("tabular_query") and chunk.get("lane") == "tabular":
                         extra["tabular_query"] = support["tabular_query"]
+                    if support.get("sap_citation") and chunk.get("lane") == "tabular":
+                        extra["sap_citation"] = support["sap_citation"]
+                    if support.get("dossier_citation") and chunk.get("lane") == "documental":
+                        extra["dossier_citation"] = support["dossier_citation"]
                     if support.get("ocr_vision_verified") and support.get("ocr_verification"):
                         extra["needs_review"] = False
                         extra["ocr_vision_verified"] = True

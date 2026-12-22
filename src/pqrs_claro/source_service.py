@@ -60,9 +60,9 @@ from .source_semantic import (
 from .source_validity import effective_case_reference_date
 from .storage import Conflict, now
 
-SOURCE_ANALYSIS_VERSION = 37
+SOURCE_ANALYSIS_VERSION = 38
 # Version the prompt, schema and validation policy used by a reader checkpoint.
-SOURCE_READER_POLICY_VERSION = 16
+SOURCE_READER_POLICY_VERSION = 17
 # Only searches whose catalog includes a bounded edition depend on this policy.
 VALIDITY_PERIOD_POLICY_VERSION = 2
 INTERACTIVE_SEMANTIC_BUDGET_SECONDS = 15
@@ -109,12 +109,12 @@ def _matches_reader(run, policy, *, viewing_saved=False):
             return True
         # Older terminal runs keep their original evidence and open checks.
         # Only an exact policy match can supply a checkpoint for a new search.
-        if (viewing_saved and policy["reader_version"] == 16
+        if (viewing_saved and policy["reader_version"] == 17
                 and run.get("status") in {"ready", "error"}):
             if saved == {**{k: v for k, v in policy.items() if k != "independent_ocr_read"},
                          "reader_version": 10}:
                 return True
-            return any(saved == {**policy, "reader_version": v} for v in (12, 14, 15))
+            return any(saved == {**policy, "reader_version": v} for v in (12, 14, 15, 16))
         return False
     # A previously completed result remains available under the original reader
     # policy. It cannot supply a raw reading for a new catalog snapshot.
@@ -1434,11 +1434,16 @@ class SourceService:
                     )
                     prior_config = (_request_checkpoint(case["id"], request, *prior_read)
                                     if prior_read else None)
+                    from .tabular_answers import FieldPreparation
+
+                    fields = FieldPreparation(
+                        self.library, secop, received_date, case.get("sha256"))
                     graph = build_source_graph(
                         lambda req, chunks: enriched(req, batch.get(req, chunks)),
                         assessor, saver, prior_config=prior_config,
                         followup=lambda req, query: enriched(req, batch.followup(req, query)),
-                        review_external=secop.review,
+                        review_external=secop.review, field_preview=fields.preview,
+                        field_filter=fields.filter_followup,
                         check_scope=check_scope,
                         independent_ocr_read=run["reader_policy"]["independent_ocr_read"])
                     try:
@@ -1459,12 +1464,7 @@ class SourceService:
                         )
                         finding = apply_evidence_contract(scoped_request, finding,
                                                           applications=applications)
-                        from .tabular_answers import attach_tables
-
-                        finding = attach_tables(
-                            self.library, {**request, "secop_received_date": received_date},
-                            finding, input_sha=case.get("sha256"), staged=secop.staged,
-                        )
+                        finding = fields.finish(request, finding)
                         check_scope()
                         if self.verifications:
                             records = []

@@ -78,8 +78,9 @@ def norm(value):
 
 def _schema(fields):
     result = {}
+    normalized = [(field, norm(field)) for field in fields]
     for key, labels in ALIASES.items():
-        matches = [f for f in fields if norm(f) in labels]
+        matches = [field for field, label in normalized if label in labels]
         if len(matches) == 1:
             result[key] = matches[0]
     return result
@@ -95,6 +96,10 @@ def choose_sheet(engine, scope, *, interadmin):
         ids = _allowed_ids(
             master, allowed, scope["case_id"], scope["input_sha"], ("tabular",), allow_norms=False
         )
+        # Un extracto de filas admisibles nunca representa el inventario completo.
+        ids = set(ids).difference(row[0] for row in master.execute(
+            "SELECT doc_id FROM documents WHERE doc_family='financial_extract'"
+        ))
         if not ids:
             return None
         candidates = []

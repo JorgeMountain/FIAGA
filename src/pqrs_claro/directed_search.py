@@ -25,7 +25,34 @@ def _keys(text):
     )
 
 
-def followup_query(request, finding):
+def followup_query(request, finding, *, feedback=None):
+    if feedback:
+        # Un vínculo documental ya descubierto prima sobre las pistas genéricas por campo.
+        previous = followup_query(request, finding)
+        if previous and not feedback.get("matrix"):
+            return previous
+        from .field_review import field_followup
+
+        raw = request_text(request)
+        anchors = list(dict.fromkeys([*contract_ids(raw), *_references(raw)]))
+        if not anchors:
+            # Solo admitir claves de un soporte inequívoco, nunca de filas de muestra.
+            sources = [
+                s
+                for s in finding.get("supports", [])
+                if not s.get("needs_review")
+                and s.get("category") not in {"historical_petition", "historical_response"}
+                and not s.get("tabular_query")
+                and not s.get("sheet_name")
+                and not (s.get("retrieval_metadata") or {}).get("row_example")
+            ]
+            if not feedback.get("matrix"):
+                keys = {k for s in sources for k in _keys(s.get("quote", ""))}
+                if len(keys) == 1:
+                    anchors = list(keys)
+        if query := field_followup(request, finding, feedback, anchors):
+            return query
+        return None if feedback.get("matrix") else previous
     if finding.get("status") == "error" or not finding.get("supports"):
         return None
     sufficiency = finding.get("sufficiency") or {}
@@ -86,7 +113,7 @@ def supplement(request, first, candidates, query, retrieve, assess, check_scope,
         new = [r for key, r in by_chunk.items() if key not in old]
         if not new:
             return retained
-        protected = {r["chunk_id"] for r in first["supports"]}
+        protected = {r["chunk_id"] for r in first.get("supports", [])}
         keep = [r for r in candidates if r["chunk_id"] in protected]
         rest = [r for r in candidates if r["chunk_id"] not in protected]
         merged = (keep + new + rest)[:24]

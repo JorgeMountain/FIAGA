@@ -185,7 +185,8 @@ def _authorized_sheet(engine, master, table, sheet_id, collections, case_id, inp
     # Mismos predicados que unified_vector_candidates._allowed_ids, restringidos a un
     # libro y su ubicación autorizada. Un duplicado podría tener otro nombre privado.
     meta = master.execute(
-        """SELECT l.collection_id, l.original_filename, d.extract_status
+        """SELECT l.collection_id, l.original_filename, d.extract_status,
+                  d.doc_id, d.sha256, d.doc_family, d.needs_review
            FROM documents d JOIN document_locations l ON l.doc_id=d.doc_id AND l.is_active=1
            JOIN collections c ON c.collection_id=l.collection_id
            WHERE d.doc_id=? AND d.sha256=? AND d.lane='tabular'
@@ -200,7 +201,9 @@ def _authorized_sheet(engine, master, table, sheet_id, collections, case_id, inp
         (sheet["doc_id"], sheet["sha256"], case_id or None, input_sha, input_sha),
     )
     location = next((row for row in meta if row["collection_id"] in scope), None)
-    if location is None:
+    from .financial_access import in_scope
+
+    if location is None or not in_scope(master, location, input_sha):
         raise PermissionError("Hoja fuera del alcance autorizado o versión desactualizada.")
     schema = hashlib.sha256(sheet["columns_json"].encode("utf-8")).hexdigest()[:24]
     if schema != sheet["schema_fingerprint"]:
@@ -341,8 +344,10 @@ def query_sheet(
         if scanned != sheet["row_count"]:
             raise ValueError("El número de filas no coincide con la versión indexada.")
         truncated = bool(sheet["truncated"])
+        excerpt = location["doc_family"] == "financial_extract"
         source_complete = not (
-            truncated or location["extract_status"] == "partial" or date_missing or date_invalid
+            truncated or excerpt or location["extract_status"] == "partial"
+            or date_missing or date_invalid
         )
         legacy = total.sums.get(sum_column)
         result = dict(
@@ -351,6 +356,7 @@ def query_sheet(
             sha256=sheet["sha256"],
             collection_id=location["collection_id"],
             extract_status=location["extract_status"],
+            **({"partial_extract": True, "needs_review": True} if excerpt else {}),
             filename=location["original_filename"],
             sheet_name=sheet["sheet_name"],
             sheet_index=sheet["sheet_index"],

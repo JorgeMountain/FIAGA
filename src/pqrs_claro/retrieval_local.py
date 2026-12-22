@@ -56,8 +56,28 @@ _EFFECTIVE = re.compile(
     r"\b(?:fecha de efectos?|fecha efectiva|(?:surte )?efectos? desde|rige desde|vigente desde|"
     r"entra en (?:vigencia|vigor)|(?:rige|efectos?) a partir del?)\s*:?\s*(?:el\s+)?(" + _DATE + ")"
 )
-_SECOP = re.compile(r"(?<![a-z0-9])CO1\.PCCNTR\.\d+(?![a-z0-9])", re.I)
+_SECOP = re.compile(r"(?<![a-z0-9])CO1(?:\.PCCNTR\.|_PCCNTR_)\d+(?![a-z0-9]|[._]\d)", re.I)
 _ID_TYPES = {"order_no", "contract_no", "project_code"}
+_PAYMENTS = re.compile(
+    r"\b(?:pago\w*|pagad\w*|giro\w*|girad\w*|egreso\w*|desembolso\w*|"
+    r"transferencia\w*|ejecucion financiera)\b"
+)
+_FINANCIAL = (
+    ("orden_pago", re.compile(r"\b(?:orden|solicitud|autorizacion) (?:de )?pago\b")),
+    (
+        "comprobante_egreso",
+        re.compile(
+            r"\b(?:comprobante|soporte|constancia) (?:de )?(?:egreso|pago|giro|transferencia|"
+            r"desembolso)\b|\begreso (?:n\w* )?\d+"
+        ),
+    ),
+    ("factura", re.compile(r"\b(?:factura\w*|cuenta de cobro)\b")),
+    ("crp_cdp", re.compile(r"\b(?:crp|cdp|disponibilidad presupuestal|registro presupuestal)\b")),
+    (
+        "ejecucion_financiera",
+        re.compile(r"\b(?:ejecucion (?:financiera|presupuestal)|informe financiero)\b"),
+    ),
+)
 
 
 def _iso(value: str | None) -> str | None:
@@ -70,25 +90,61 @@ def _labelled_date(pattern: re.Pattern[str], folded: str) -> str | None:
     return _iso(match.group(1)) if match else None
 
 
+def _secop_ids(text: str) -> set[str]:
+    """Extraer únicamente los códigos oficiales en los cotejos de expedientes."""
+    if "CO1" not in text.upper():
+        return set()
+    return {m.group().upper().replace("_", ".") for m in _SECOP.finditer(text)}
+
+
 def _identifiers(text: str) -> dict[str, set[str]]:
     """Reutiliza los patrones del catálogo sin construir dossiers por cada pasaje."""
     out: dict[str, set[str]] = defaultdict(set)
+    if official := _secop_ids(text):
+        out["secop_id"] = official
+        # El sufijo del identificador oficial nunca es por sí solo un pedido SAP.
+        text = _SECOP.sub(" ", text)
     for prefix, pattern in (("ASCON", _RE_ASCON), ("BUPPE", _RE_BUPPE), ("ALF", _RE_ALF)):
         for a, b in pattern.findall(text):
             out["project_code"].add(f"{prefix}-{a}-{b}")
+    for year, number in re.findall(
+        r"(?<![a-z0-9])EDNOF[ _-]?(\d{2,4})[ _-](\d{2,7})(?![a-z0-9]|[._-]\d)", text, re.I
+    ):
+        out["project_code"].add(f"EDNOF{year}-{number}")
     for order in _RE_ORDER_SAP.findall(text):
         out["order_no"].add(order)
     for pattern in (_RE_UDEA_CONTRACT, _RE_CONTRACT_SIMPLE):
         for number in pattern.findall(text):
             if len(number) >= 4:
                 out["contract_no"].add(number.replace("_", "-").replace("/", "-"))
-    for match in _SECOP.finditer(text):
-        out["secop_id"].add(match.group().upper())
     return dict(out)
+
+
+def tabular_identifiers(dossier):
+    """Las partes de un código no son búsquedas independientes de contratos."""
+    if not dossier:
+        return []
+    terms = []
+    for kind in ("secop_id", "order_no", "contract_no", "project_code"):
+        for code in sorted(dossier.ids.get(kind, ())):
+            terms.append(code)
+            if kind == "project_code":
+                compact = re.sub(r"^([A-Z]+)-(?=\d)", r"\1", code)
+                if compact != code:
+                    terms.append(compact)
+    return list(dict.fromkeys(terms))[:12]
 
 
 def _roles(query: str) -> tuple[str, ...]:
     roles: list[str] = []
+    if _PAYMENTS.search(query):
+        roles.extend(("comprobante_egreso", "ejecucion_financiera", "liquidacion"))
+    if re.search(r"\b(?:facturas?|cuentas? de cobro)\b", query):
+        roles.append("factura")
+    if "orden de pago" in query:
+        roles.append("orden_pago")
+    if re.search(r"\b(?:inicio|iniciacion)\b", query):
+        roles.append("acta_inicio")
     if _EXTENSION.search(query) or re.search(r"\b(?:plazo|vencimiento|terminacion)\b", query):
         roles.extend(("prorroga", "acta_inicio", "suspension", "reinicio", "adicion_otrosi"))
     if _CHANGE.search(query) or re.search(r"\b(?:valor|monto|importe|cuantia)\b", query):
@@ -96,12 +152,30 @@ def _roles(query: str) -> tuple[str, ...]:
     if re.search(r"\b(?:liquida\w*|recibo|terminacion|ejecucion|informe\w*|supervision)\b", query):
         roles.extend(("liquidacion", "informe", "acta_recibo", "acta_terminacion"))
     if not roles:
-        roles.extend(("minuta", "adicion_otrosi", "prorroga", "informe", "liquidacion"))
+        roles.extend(
+            (
+                "minuta",
+                "acta_inicio",
+                "adicion_otrosi",
+                "prorroga",
+                "informe",
+                "comprobante_egreso",
+                "factura",
+                "liquidacion",
+            )
+        )
     return tuple(dict.fromkeys([*roles, "minuta"]))
 
 
 def _role(filename: str, fallback: str = "") -> str:
-    folded = fold_ascii(filename).lower().replace("_", " ")
+    folded = re.sub(r"[^a-z0-9]+", " ", fold_ascii(filename).lower())
+    for role, pattern in _FINANCIAL:
+        if pattern.search(folded):
+            return role
+    if re.search(r"\b(?:orden|acta) (?:de )?(?:inicio|iniciacion)\b", folded):
+        return "acta_inicio"
+    if re.search(r"\b(?:acta (?:de )?)?liquidacion\b", folded):
+        return "liquidacion"
     if _RESUME.search(folded):
         return "reinicio"
     if re.search(r"\b(?:recibo|recepcion)\b", folded):
@@ -113,6 +187,13 @@ def _role(filename: str, fallback: str = "") -> str:
     if _CHANGE.search(folded):
         return "adicion_otrosi"
     detected = detect_role_in_dossier("", filename)
+    if detected in {"factura_pago", "acta", "soporte"} and fallback not in {
+        "",
+        "soporte",
+        "factura_pago",
+        "acta",
+    }:
+        return fallback
     if detected != "soporte":
         return detected
     if fallback and fallback != "soporte":
@@ -139,11 +220,14 @@ class DossierQuery:
             ids = _identifiers(query)
         else:
             ids = defaultdict(set)
+            lexical = _identifiers(query)
             for kind, value in exact_entities:
                 if kind in _ID_TYPES:
+                    if kind == "order_no" and value not in lexical.get(kind, ()):
+                        continue
                     ids[kind].add(value)
-            for match in _SECOP.finditer(query):
-                ids["secop_id"].add(match.group().upper())
+            if lexical.get("secop_id"):
+                ids["secop_id"] = lexical["secop_id"]
         if not ids:
             return None
         folded = fold_ascii(query).lower()
@@ -175,12 +259,16 @@ class DossierQuery:
                 if kind != "project_code":
                     references.update(values)
                 if kind in self.ids:
-                    if not values.intersection(self.ids[kind]):
+                    if not values.issubset(self.ids[kind]):
                         return None
                     matches.add(kind)
         if matches - {"project_code"}:
             link = "exact"
         elif "project_code" in matches:
+            if references and set(self.ids) != {"project_code"}:
+                # El proyecto compartido no prueba que un código de otro sistema
+                # sea la identidad contractual consultada.
+                return None
             link = "project_only"
         else:
             link = "unverified"
@@ -204,7 +292,9 @@ class DossierQuery:
 
     def priority(self, details: dict[str, Any]) -> tuple[int, int, int]:
         """Mejor vínculo, tipo solicitado y fecha de efecto más reciente admisible."""
-        link = {"exact": 0, "project_only": 1, "unverified": 2}[details["contract_match"]]
+        link = {"exact": 0, "linked": 1, "project_only": 2, "unverified": 3}[
+            details["contract_match"]
+        ]
         role = details["dossier_role"]
         rank = self.roles.index(role) if role in self.roles else len(self.roles)
         when = details["effective_date"] or details["signed_date"] or details["document_date"]
@@ -220,4 +310,9 @@ class DossierQuery:
             key = item["contract_match"], item["dossier_role"], tuple(item["contract_refs"])
             (rest if key in seen else first).append(did)
             seen.add(key)
-        return sorted(first + rest, key=lambda did: self.priority(docs[did])[0])
+        # Un soporte con vínculo literal indirecto complementa al contrato antes de
+        # repetir diez informes idénticos del mismo expediente.
+        return sorted(
+            first + rest,
+            key=lambda did: max(1, self.priority(docs[did])[0]),
+        )

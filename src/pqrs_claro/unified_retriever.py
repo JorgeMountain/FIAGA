@@ -15,15 +15,18 @@ Invariantes obligatorios:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
 import re
 import sqlite3
 import time
-from collections import Counter, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Iterable
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
+from threading import Lock
 from typing import Any, Literal
 
 from openai import OpenAI, OpenAIError
@@ -33,12 +36,13 @@ from .corpus_entities import extract_entities_and_dossiers, fold_ascii
 from .corpus_master import open_corpus_master
 from .corpus_tabular import open_tabular_store
 from .corpus_text import open_corpus_text
+from .field_routing import route, suggested_rows
 from .models import StrictModel
 from .retrieval_local import DossierQuery, synonym_query
 from .source_scope import _STOPWORDS as SCOPE_STOPWORDS
 from .unified_vector_candidates import augment_candidates
 
-UNIFIED_RETRIEVER_VERSION = "unified_v2.3"
+UNIFIED_RETRIEVER_VERSION = "unified_v3.2"
 
 _EXTRA_STOPWORDS = frozenset(
     {
@@ -288,6 +292,23 @@ def sanitize_fts_query(raw_text: str, *, operator: str = "OR", max_terms: int = 
     return f" {operator} ".join(safe_terms)
 
 
+_GENERIC_TABLE_TERMS = frozenset(
+    "entregue indique adjunte cuales tienen listado completo tabla columnas numero "
+    "contrato contratos convenio convenios bloque bloques periodo valor total mayor "
+    "menor entidad fecha fueron durante dentro no si estan cada personas".split()
+)
+
+
+def documentary_expression(raw, op, *, matrix):
+    """Preserva la búsqueda conjunta y los códigos. Acota la expansión de listados."""
+    if matrix and op == "OR":
+        terms = extract_query_tokens(raw)
+        focused = [t for t in terms if t not in _GENERIC_TABLE_TERMS]
+        if len(terms) >= 4 and sum(len(t) >= 4 for t in focused) >= 2:
+            raw = " ".join(focused)
+    return sanitize_fts_query(raw, operator=op)
+
+
 def build_deterministic_plan(
     query_text: str,
     *,
@@ -311,10 +332,15 @@ def build_deterministic_plan(
     else:
         has_tabular = bool(
             _RE_TABULAR_INTENT.search(folded)
+            or route(query_text).matrix
             or any(et in {"order_no", "project_code", "contract_no"} for et, _ in exact_entities)
         )
+        from .article_context import academic_topics
+        from .norm_topics import topics
         has_normative = bool(
             _RE_NORMATIVE_INTENT.search(folded)
+            or (dynamic_caps and academic_topics(folded))
+            or (dynamic_caps and topics(query_text))
             or (dynamic_caps and _RE_ARTICLE_REF.search(query_text))
             or any(et in {"agreement_no", "law_no", "resolution_no"} for et, _ in exact_entities)
         )
@@ -560,7 +586,7 @@ def _map_doc_to_fiaga_category(lane: str, doc_family: str, title: str, logical_p
         if re.search(r"\b(?:ley|decreto|constituci[oó]n)\b", probe, re.I):
             return "national_norm"
         return "institutional_norm"
-    if doc_family in {"letter_pqrs", "ticket_article"}:
+    if doc_family in {"letter_pqrs", "ticket_article", "historical_reply"}:
         return "historical_response"
     return "historical_attachment"
 
@@ -577,6 +603,40 @@ def _channel_code(lane: str, doc_family: str, has_case_id: bool) -> str:
     if doc_family == "resolution":
         return "P_v2"
     return "H_v2"
+
+
+def _stable_files(*paths):
+    """Identificar índices publicados. No reutilizar si SQLite mantiene cambios pendientes."""
+    stamps = []
+    try:
+        for path in paths:
+            st = path.stat()
+            # Windows puede conservar tamaño y fecha durante un checkpoint. Incluir
+            # la cabecera de SQLite y la del índice WAL, sin usar sus datos como
+            # permisos. Evitar abrir por fuera de SQLite un fichero bloqueado en POSIX.
+            headers = []
+            if os.name == "nt":
+                with path.open("rb", buffering=0) as db_file:
+                    headers.append(db_file.read(100))
+                try:
+                    with Path(str(path) + "-shm").open("rb", buffering=0) as shm:
+                        headers.append(shm.read(48))
+                except FileNotFoundError:
+                    pass
+            journals = []
+            for suffix in ("-wal", "-journal"):
+                try:
+                    journal = Path(str(path) + suffix).stat()
+                    if journal.st_size:
+                        return None
+                    journals.append((suffix, journal.st_ino, journal.st_mtime_ns))
+                except FileNotFoundError:
+                    pass
+            stamps.append((path, st.st_dev, st.st_ino, st.st_ctime_ns, st.st_mtime_ns,
+                           st.st_size, tuple(headers), tuple(journals)))
+    except OSError:
+        return None
+    return tuple(stamps)
 
 
 class UnifiedRetriever:
@@ -616,11 +676,17 @@ class UnifiedRetriever:
         self.use_vectors = use_vectors
         self.vector_search = vector_search
         self.vector_cache_dir = vector_cache_dir
+        self._fts_hits = OrderedDict()
+        self._vector_scopes = OrderedDict()
+        self._fts_lock = Lock()
 
         if not self.master_db.is_file():
             raise FileNotFoundError(f"No se encontró corpus_master.sqlite en {self.master_db}")
 
     def close(self) -> None:
+        with self._fts_lock:
+            self._fts_hits.clear()
+            self._vector_scopes.clear()
         if self.planner is not None:
             self.planner.close()
         if self.reranker is not None:
@@ -672,6 +738,14 @@ class UnifiedRetriever:
         # Divide en lotes seguros para el límite de variables SQLite (<999).
         chunk_size = 400
         col_ph = ",".join("?" for _ in col_list)
+        # Con un catálogo grande, comprobar los alias de los candidatos en vez de
+        # recorrer todas las ubicaciones de cada colección para unos pocos pasajes.
+        aliases = "JOIN document_locations l"
+        if master_conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='index' AND tbl_name='document_locations' "
+            "AND name='idx_locations_doc_id'"
+        ).fetchone():
+            aliases = "CROSS JOIN document_locations l INDEXED BY idx_locations_doc_id"
         for start in range(0, len(id_list), chunk_size):
             batch_ids = id_list[start : start + chunk_size]
             id_ph = ",".join("?" for _ in batch_ids)
@@ -698,7 +772,7 @@ class UnifiedRetriever:
                        d.needs_review,
                        l.collection_id, l.logical_path, l.original_filename
                 FROM documents d
-                JOIN document_locations l
+                {aliases}
                   ON l.doc_id = d.doc_id AND l.is_active = 1
                 WHERE d.doc_id IN ({id_ph})
                   AND l.collection_id IN ({col_ph})
@@ -715,6 +789,10 @@ class UnifiedRetriever:
                 if did not in authorized:
                     authorized[did] = dict(row)
 
+        from .financial_access import in_scope
+
+        authorized = {doc: entry for doc, entry in authorized.items()
+                      if in_scope(master_conn, entry, input_sha)}
         if authorized:
             # Adjunta dossiers a cada documento autorizado para contexto del reranker/lector.
             auth_ids = sorted(authorized.keys())
@@ -802,7 +880,14 @@ class UnifiedRetriever:
                     allowed_collections=allowed_cols,
                     case_id=case_id,
                     input_sha=input_sha,
+                    reference_date=reference_date,
                 )
+                if dossier:
+                    from .act_evidence import acts
+
+                    lane_candidates["documental"][:0] = acts(
+                        self, master_conn, dossier, query, allowed_cols, case_id, input_sha
+                    )
                 lane_timings["documental_ms"] = round((time.perf_counter() - tl0) * 1000, 2)
 
             if "normative" in plan.lanes and self.norm_db.is_file():
@@ -814,6 +899,19 @@ class UnifiedRetriever:
                     case_id=case_id,
                     input_sha=input_sha,
                 )
+                if self.dynamic_caps and self.text_db.is_file() and "documental" in plan.lanes:
+                    extra = self._literal_norm_blocks(
+                        master_conn, query, lane_candidates["normative"],
+                        allowed_cols, case_id, input_sha,
+                    )
+                    lane_candidates["normative"].extend(extra)
+                    if not dossier and not _extract_requested_articles([query], lists=True):
+                        from .norm_topics import topic_passages
+
+                        topical = topic_passages(
+                            self, master_conn, query, allowed_cols, case_id, input_sha, reference_date
+                        )
+                        lane_candidates["documental"][:0] = topical
                 lane_timings["normative_ms"] = round((time.perf_counter() - tl0) * 1000, 2)
 
             if "tabular" in plan.lanes and self.tabular_db.is_file():
@@ -828,6 +926,9 @@ class UnifiedRetriever:
                 )
                 lane_timings["tabular_ms"] = round((time.perf_counter() - tl0) * 1000, 2)
 
+            from .field_routing import prioritize_supports
+
+            prioritize_supports(plan.raw_query, lane_candidates.get("documental", []))
             fused = self._fuse_and_cap_lanes(
                 lane_candidates,
                 plan=plan,
@@ -853,6 +954,16 @@ class UnifiedRetriever:
                 max_per_doc=max_per_doc,
             )
             lane_timings["vector_ms"] = round((time.perf_counter() - vector_start) * 1000, 2)
+            from .article_context import complete_articles
+            from .financial_access import prioritize_details
+
+            fused = prioritize_details(fused)
+            if dossier:
+                from .act_evidence import qualify
+
+                qualify(self.text_db, plan.raw_query, dossier, fused)
+            if self.dynamic_caps:
+                fused = complete_articles(self.text_db, fused, max_per_doc)
             t_rerank0 = time.perf_counter()
             ai_reranked = False
             if use_ai_reranker and self.reranker is not None and len(fused) > 1:
@@ -877,6 +988,7 @@ class UnifiedRetriever:
 
             diagnostics = {
                 "engine": UNIFIED_RETRIEVER_VERSION,
+                "field_sources": route(query).sources(),
                 "local_features": features,
                 "reference_date": dossier.cutoff if dossier else None,
                 "planner_used": plan.planner_used,
@@ -892,6 +1004,13 @@ class UnifiedRetriever:
                 "rerank_ms": round((t_rerank1 - t_rerank0) * 1000, 2),
                 "total_ms": round((time.perf_counter() - t0) * 1000, 2),
             }
+            if dossier and "documental" in plan.lanes:
+                from .archive_hints import dossier_keys, lookup
+
+                if hints := lookup(
+                    self.master_db.parent, allowed_cols, input_sha, dossier_keys(dossier)
+                ):
+                    diagnostics["archive_review"] = hints
             return RetrievalResult(
                 candidates=verified_candidates,
                 plan=plan,
@@ -899,6 +1018,50 @@ class UnifiedRetriever:
             )
         finally:
             master_conn.close()
+
+    def _vector_ids(self, db, scope, case_id, input_sha, lanes, *, allow_norms):
+        """Reutilizar la preselección solo dentro del mismo catálogo y expediente.
+
+        Cada acierto se autoriza otra vez antes de recuperar sus líneas.
+        """
+        from .unified_vector_candidates import _allowed_ids
+
+        stamp = _stable_files(self.master_db)
+        key = (stamp, frozenset(scope), case_id, input_sha, frozenset(lanes), allow_norms)
+        if stamp is not None:
+            with self._fts_lock:
+                cached = self._vector_scopes.get(key)
+                if cached is not None:
+                    self._vector_scopes.move_to_end(key)
+            if cached is not None and _stable_files(self.master_db) == stamp:
+                return cached
+        ids = frozenset(_allowed_ids(db, scope, case_id, input_sha, lanes, allow_norms=allow_norms))
+        if stamp is not None and _stable_files(self.master_db) == stamp:
+            with self._fts_lock:
+                self._vector_scopes[key] = ids
+                if len(self._vector_scopes) > 3:
+                    self._vector_scopes.popitem(last=False)
+        return ids
+
+    def _ranked_ids(self, db, stamp, context, sql, args):
+        """Solo identificadores FTS, sin documentos, citas, preguntas ni decisiones finales."""
+        if stamp is None:
+            return db.execute(sql, args).fetchall()
+        key = (stamp, context, sql, hashlib.sha256(json.dumps(args).encode()).digest())
+        with self._fts_lock:
+            cached = self._fts_hits.get(key)
+            if cached is not None:
+                self._fts_hits.move_to_end(key)
+        if cached is not None and _stable_files(self.master_db, self.text_db) == stamp:
+            return cached
+        # No mantener el bloqueo durante una lectura. Otra consulta puede avanzar.
+        hits = tuple(db.execute(sql, args).fetchall())
+        if _stable_files(self.master_db, self.text_db) == stamp:
+            with self._fts_lock:
+                self._fts_hits[key] = hits
+                if len(self._fts_hits) > 64:
+                    self._fts_hits.popitem(last=False)
+        return hits
 
     def _search_documental(
         self,
@@ -909,8 +1072,14 @@ class UnifiedRetriever:
         allowed_collections: frozenset[str],
         case_id: str | None,
         input_sha: str | None,
+        reference_date: str | None = None,
     ) -> list[dict[str, Any]]:
         """Búsqueda en 2 etapas: Entidades/Dossiers + docs_fts -> blocks_fts + páginas literales."""
+        stamp = _stable_files(self.master_db, self.text_db)
+        context = (
+            allowed_collections, case_id, input_sha, reference_date,
+            hashlib.sha256(repr(plan).encode()).digest(),
+        )
         text_conn = open_corpus_text(self.text_db, readonly=True)
         try:
             doc_scores: Counter[str] = Counter()
@@ -932,10 +1101,20 @@ class UnifiedRetriever:
                 sha_clause = " AND md.sha256 != ?"
                 auth_params.append(input_sha)
 
+            # Con una sola colección SQLite puede elegir el índice (colección, activa)
+            # y recorrer miles de ubicaciones por cada fragmento de FTS. Buscar por
+            # documento acota el trabajo a sus alias y mantiene todos los permisos.
+            location_index = ""
+            if text_conn.execute(
+                "SELECT 1 FROM master.sqlite_master WHERE type='index' "
+                "AND tbl_name='document_locations' AND name='idx_locations_doc_id'"
+            ).fetchone():
+                location_index = "INDEXED BY idx_locations_doc_id "
+
             def _auth_exists(doc_col: str) -> str:
                 return (
                     f"EXISTS (SELECT 1 FROM master.documents md "
-                    f"JOIN master.document_locations ml "
+                    f"JOIN master.document_locations ml {location_index}"
                     f"  ON ml.doc_id = md.doc_id AND ml.is_active = 1 "
                     f"WHERE md.doc_id = {doc_col} "
                     f"  AND ml.collection_id IN ({col_ph}) "
@@ -976,21 +1155,25 @@ class UnifiedRetriever:
                     doc_scores[dr["doc_id"]] += 10.0 + role_w
 
             # Etapa 1B: Búsqueda FTS5 a nivel documento (`docs_fts`), pre-filtrada por permisos.
+            # rank usa los mismos pesos BM25. FTS5 ordena internamente y aplica los
+            # permisos antes de LIMIT sin resolver cada ubicación del conjunto completo.
             docs_auth_sql = _auth_exists("docs_fts.doc_id")
+            matrix = "tabular" in plan.lanes and not dossier and route(plan.raw_query).matrix
             for q_idx, raw_q in enumerate(plan.lexical_queries):
                 for op, boost in (("AND", 2.0), ("OR", 1.0)):
-                    fts_expr = sanitize_fts_query(raw_q, operator=op)
+                    fts_expr = documentary_expression(raw_q, op, matrix=matrix)
                     if not fts_expr:
                         continue
                     try:
                         rows = text_conn.execute(
                             f"""
                             SELECT doc_id,
-                                   bm25(docs_fts, 0.0, 4.0, 2.0, 3.5, 3.5, 1.5, 2.5) AS score
+                                   rank AS score
                             FROM docs_fts
                             WHERE docs_fts MATCH ?
                               AND {docs_auth_sql}
-                            ORDER BY score
+                            AND rank MATCH 'bm25(0.0, 4.0, 2.0, 3.5, 3.5, 1.5, 2.5)'
+                            ORDER BY rank
                             LIMIT 30
                             """,
                             [fts_expr, *auth_params],
@@ -1024,9 +1207,10 @@ class UnifiedRetriever:
                     SELECT DISTINCT doc.doc_id, doc.title, doc.doc_date, dd.role_in_dossier,
                            ml.original_filename, ml.logical_path
                     FROM master.dossiers d
-                    JOIN master.document_dossiers dd ON dd.dossier_id = d.dossier_id
-                    JOIN master.documents doc ON doc.doc_id = dd.doc_id
-                    JOIN master.document_locations ml ON ml.doc_id = doc.doc_id
+                    CROSS JOIN master.document_dossiers dd ON dd.dossier_id = d.dossier_id
+                    CROSS JOIN master.documents doc ON doc.doc_id = dd.doc_id
+                    CROSS JOIN master.document_locations ml {location_index}
+                      ON ml.doc_id = doc.doc_id
                     WHERE d.dossier_key IN ({ph})
                       AND doc.lane = 'documental'
                       AND doc.extract_status IN ('ready', 'partial')
@@ -1050,15 +1234,20 @@ class UnifiedRetriever:
                 d_list = sorted(matched_dossier_ids)[:12]
                 ph = ",".join("?" for _ in d_list)
                 per_dos: dict[str, list[tuple[int, str]]] = defaultdict(list)
+                # Empezar por los 12 dossiers. El plan inverso evaluaba el permiso
+                # de cada documento del corpus. Conservar el orden del índice previo
+                # (carril, estado, fila) para los empates antes de most_common().
                 for r in text_conn.execute(
                     f"""
                     SELECT dd.dossier_id, dd.doc_id, dd.role_in_dossier
                     FROM master.document_dossiers dd
-                    JOIN master.documents doc ON doc.doc_id = dd.doc_id
+                    CROSS JOIN master.documents doc ON doc.doc_id = dd.doc_id
                     WHERE dd.dossier_id IN ({ph})
                       AND doc.lane IN ('documental', 'normative')
                       AND doc.extract_status IN ('ready', 'partial')
                       AND {_auth_exists("doc.doc_id")}
+                    ORDER BY doc.lane, doc.extract_status, doc.rowid,
+                             dd.dossier_id, dd.role_in_dossier
                     """,
                     [*d_list, *auth_params],
                 ):
@@ -1073,30 +1262,42 @@ class UnifiedRetriever:
             # Etapa 2: Búsqueda FTS5 a nivel bloque (`blocks_fts`), scoped + global.
             block_scores: Counter[str] = Counter()
             block_to_doc: dict[str, str] = {}
+            links = {}
+            if dossier:
+                from .wave3_dossiers import find_related
+
+                links = find_related(master_conn, text_conn, dossier, col_list, input_sha)
+                for did, link in links.items():
+                    bid = link["block"]
+                    block_to_doc[bid] = did
+                    block_scores[bid] += 0.4
+                    doc_scores[did] += 3.0
+                related = list(dict.fromkeys([*links, *related]))
             stage1_winners = [did for did, _ in doc_scores.most_common(40)]
             if related:
                 stage1_winners = list(dict.fromkeys(related + stage1_winners))[:40]
 
             for raw_q in plan.lexical_queries[:4]:
                 for op, boost in (("AND", 2.2), ("OR", 1.0)):
-                    fts_expr = sanitize_fts_query(raw_q, operator=op)
+                    fts_expr = documentary_expression(raw_q, op, matrix=matrix)
                     if not fts_expr:
                         continue
                     # 2A: Scoped a documentos ganadores de Etapa 1 (alta precisión en dossiers).
                     if stage1_winners:
                         ph = ",".join("?" for _ in stage1_winners)
                         try:
-                            scoped_rows = text_conn.execute(
+                            scoped_rows = self._ranked_ids(
+                                text_conn, stamp, context,
                                 f"""
-                                SELECT block_id, doc_id,
-                                       bm25(blocks_fts, 0.0, 0.0, 0.0, 2.5, 1.0) AS score
+                                SELECT block_id, doc_id
                                 FROM blocks_fts
                                 WHERE blocks_fts MATCH ? AND doc_id IN ({ph})
-                                ORDER BY score
+                                AND rank MATCH 'bm25(0.0, 0.0, 0.0, 2.5, 1.0)'
+                                ORDER BY rank
                                 LIMIT 45
                                 """,
                                 [fts_expr, *stage1_winners],
-                            ).fetchall()
+                            )
                         except sqlite3.OperationalError:
                             scoped_rows = []
                         for rank, row in enumerate(scoped_rows, 1):
@@ -1107,18 +1308,19 @@ class UnifiedRetriever:
                     # 2B: Búsqueda global en `blocks_fts` pre-filtrada por permisos.
                     blocks_auth_sql = _auth_exists("blocks_fts.doc_id")
                     try:
-                        global_rows = text_conn.execute(
+                        global_rows = self._ranked_ids(
+                            text_conn, stamp, context,
                             f"""
-                            SELECT block_id, doc_id,
-                                   bm25(blocks_fts, 0.0, 0.0, 0.0, 2.5, 1.0) AS score
+                            SELECT block_id, doc_id
                             FROM blocks_fts
                             WHERE blocks_fts MATCH ?
                               AND {blocks_auth_sql}
-                            ORDER BY score
+                            AND rank MATCH 'bm25(0.0, 0.0, 0.0, 2.5, 1.0)'
+                            ORDER BY rank
                             LIMIT 35
                             """,
                             [fts_expr, *auth_params],
-                        ).fetchall()
+                        )
                     except sqlite3.OperationalError:
                         global_rows = []
                     for rank, row in enumerate(global_rows, 1):
@@ -1147,6 +1349,25 @@ class UnifiedRetriever:
                     block_to_doc[bid] = did
                     block_scores[bid] += 0.04
 
+            # Una petición documental también puede precisar contexto normativo.
+            # Las disposiciones de referencia no acreditan la entrega del documento.
+            from .article_context import academic_topics
+
+            if (self.dynamic_caps and "normative" in plan.lanes
+                    and not _extract_requested_articles([plan.raw_query])):
+                for topic in academic_topics(fold_ascii(plan.raw_query).lower())[:2]:
+                    for bid, did in text_conn.execute(
+                        f"""
+                        SELECT b.block_id,b.doc_id FROM blocks_fts b
+                        CROSS JOIN master.documents md ON md.doc_id=b.doc_id
+                        WHERE blocks_fts MATCH ? AND md.lane='normative'
+                        AND md.case_id IS NULL AND {_auth_exists("b.doc_id")}
+                        AND (b.heading LIKE 'Art_culo %' OR b.heading LIKE 'Art.%')
+                        ORDER BY rank LIMIT 6
+                        """, [f'"{topic}"', *auth_params],
+                    ):
+                        block_to_doc[bid] = did
+                        block_scores[bid] += 5.5
             if not block_scores:
                 return []
 
@@ -1186,11 +1407,91 @@ class UnifiedRetriever:
             if not top_bids:
                 return []
 
+            for did, link in links.items():
+                if did in auth_docs:
+                    auth_docs[did]["dossier_link"] = link
             return self._materialize_blocks(
                 text_conn, top_bids, auth_docs, score_map, dossier, case_id
             )
         finally:
             text_conn.close()
+
+    def _literal_norm_blocks(self, master, query, structured, scope, case_id, input_sha):
+        """Buscar encabezados en copias autorizadas que carecen de unidades estructuradas."""
+        wanted = _articles_by_norm(query)
+        if not wanted:
+            return []
+        # Si ya hay una unidad validada de la misma copia y número, conservarla.
+        covered = {
+            (c["source_id"], str(c["retrieval_metadata"].get("article_number")))
+            for c in structured if c["retrieval_metadata"].get("explicit_article")
+        }
+        matches = {}
+        for did, title, year in master.execute(
+            """SELECT doc_id,title,year FROM documents WHERE lane='normative'
+               AND case_id IS NULL AND sensitivity!='restricted_pii' AND is_latest=1
+               AND extract_status IN ('ready','partial') ORDER BY doc_id"""
+        ):
+            title = re.sub(r"[_+./-]+", " ", title or "").strip()
+            refs = _extract_norm_title_refs([title])
+            if len(refs) != 1 or re.search(r"\b(modifica|adiciona|reglamenta)\w*", title, re.I):
+                continue
+            kind, number, edition = refs[0]
+            years = set(re.findall(r"\b(?:19|20)\d{2}\b", title))
+            if edition or year:
+                years.add(str(edition or year))
+            for key, articles in wanted.items():
+                k, num, y = key
+                if kind != k or number.lstrip("0") != num.lstrip("0") or (y and years != {y}):
+                    continue
+                for article in sorted(articles):
+                    if (did, article) not in covered:
+                        matches.setdefault(did, {})[article] = key
+        if not matches:
+            return []
+        authorized = self._authorize_doc_ids(
+            master, set(matches), allowed_collections=scope, case_id=case_id, input_sha=input_sha,
+        )
+        blocks = {}
+        seen = set()
+        with closing(open_corpus_text(self.text_db, readonly=True)) as text:
+            for did in sorted(authorized):
+                for bid, body in text.execute(
+                    """SELECT block_id,clean_text FROM document_blocks
+                       WHERE doc_id=? AND clean_text LIKE '%art%' ORDER BY seq""", (did,)
+                ):
+                    headings = _extract_requested_articles(
+                        line for line in body.splitlines()
+                        if re.match(r"^\s*art(?:[ií]culo\b|\.)", line, re.I)
+                    )
+                    for article in sorted(headings & matches[did].keys()):
+                        key = matches[did][article], article
+                        if key in seen or len(blocks) >= 24:
+                            continue
+                        blocks[bid] = article
+                        seen.add(key)
+            if not blocks:
+                return []
+            candidates = self._materialize_blocks(
+                text, list(blocks), authorized, dict.fromkeys(blocks, 4.0), None, case_id,
+            )
+        self.protect_literal_articles(query, candidates)
+        result = []
+        for c in candidates:
+            meta = c["retrieval_metadata"]
+            if not meta.get("explicit_article"):
+                continue
+            numbers = _extract_requested_articles(
+                line for line in c["quote"].splitlines()
+                if re.match(r"^\s*art(?:[ií]culo\b|\.)", line, re.I)
+            )
+            matched = numbers & matches[c["source_id"]].keys()
+            if not matched:
+                continue
+            meta["article_number"] = min(matched)
+            meta["direct_norm_match"] = True
+            result.append(c)
+        return result
 
     @staticmethod
     def protect_literal_articles(query, candidates):
@@ -1257,11 +1558,32 @@ class UnifiedRetriever:
                 continue
             evidence = {}
             if dossier and meta["lane"] == "documental":
+                link = meta.get("dossier_link")
+                if link and link["block"] != row["block_id"]:
+                    link = None
                 evidence = dossier.inspect(
                     meta,
                     literal_quote,
+                    fallback_role=link["match"]["dossier_role"] if link else "",
                     date_context=row["literal_text"] if dossier.cutoff else "",
                 )
+                if link and evidence:
+                    evidence["link_basis"] = "literal"
+                    if link["match"]["contract_match"] == "linked":
+                        evidence.update(
+                            contract_match="linked",
+                            link_source=link["match"]["link_source"],
+                            link_reference=link["match"]["link_reference"],
+                        )
+                if (
+                    evidence
+                    and evidence["contract_match"] == "unverified"
+                    and evidence["contract_refs"]
+                    and set(dossier.ids) != {"project_code"}
+                ):
+                    # Un expediente sin vínculo con la clave consultada no acredita
+                    # los hechos de otro contrato encontrado por similitud textual.
+                    continue
             if evidence is None:
                 continue
             other_case_antecedent = bool(meta.get("case_id") and meta["case_id"] != case_id)
@@ -1325,18 +1647,38 @@ class UnifiedRetriever:
             )
         candidates.sort(key=lambda c: (-c["retrieval_score"], c["chunk_id"]))
         if dossier:
+            # Un cruce indirecto solo resulta útil acompañado por la cita original.
+            # Si la segunda comprobación descartó su soporte, se retira también el cruce.
+            direct = {
+                c["chunk_id"] for c in candidates
+                if c["retrieval_metadata"].get("contract_match") == "exact"
+            }
+            candidates = [
+                c for c in candidates
+                if not c["retrieval_metadata"].get("link_source")
+                or c["retrieval_metadata"]["link_source"] in direct
+            ]
             # Prioriza un pasaje literal por tipo y contrato. Mantiene los demás
             # pasajes (incluidas versiones discrepantes) entre los candidatos.
             best = {}
             for cand in candidates:
                 info = cand["retrieval_metadata"]
-                if info.get("contract_match") in {"exact", "project_only"}:
+                if info.get("contract_match") in {"exact", "linked", "project_only"}:
                     best.setdefault(cand["source_id"], cand)
             order = dossier.diversify({did: c["retrieval_metadata"] for did, c in best.items()})[:8]
             picked = {best[did]["chunk_id"] for did in order}
             candidates = [best[did] for did in order] + [
                 c for c in candidates if c["chunk_id"] not in picked
             ]
+            proofs = {
+                c["retrieval_metadata"]["link_source"] for c in candidates
+                if c["retrieval_metadata"].get("link_source")
+            }
+            if proofs:
+                candidates.sort(key=lambda c: c["chunk_id"] not in proofs)
+                for c in candidates:
+                    if c["chunk_id"] in proofs:
+                        c["retrieval_metadata"]["coverage_priority"] = True
         return candidates
 
     def _search_normative(
@@ -1605,7 +1947,9 @@ class UnifiedRetriever:
                     score *= 0.45
 
             method_val = first["method"] if first["method"] in {"native", "ocr"} else "native"
-            needs_rev = bool(uinfo["any_segment_needs_review"] or first["needs_review"])
+            needs_rev = bool(
+                uinfo["any_segment_needs_review"] or first["needs_review"] or auth["needs_review"]
+            )
             # Prefiere copias digitales nativas sobre copias OCR cuando existan ambas.
             score *= 0.80 if (method_val == "ocr" or needs_rev) else 1.25
 
@@ -1706,6 +2050,23 @@ class UnifiedRetriever:
             row_scores: Counter[tuple[str, int]] = Counter()
             row_to_doc: dict[tuple[str, int], str] = {}
 
+            from .unified_vector_candidates import _allowed_ids
+
+            allowed = _allowed_ids(
+                master_conn, allowed_collections, case_id, input_sha,
+                ("tabular",), allow_norms=False,
+            )
+            if not allowed:
+                return []
+            execution = {}
+            suggested = (
+                suggested_rows(master_conn, tab_conn, plan.raw_query, allowed, execution=execution)
+                if not dossier else {}
+            )
+            for key, (did, score, _) in suggested.items():
+                row_to_doc[key] = did
+                row_scores[key] = 2.5 if key in execution else 0.45 + min(0.85, score / 85)
+
             queries = plan.tabular_queries or plan.lexical_queries
             # Paso 1: Identifica hojas relevantes por nombre/archivo/columnas (`sheets_fts`).
             sheet_to_doc: dict[str, str] = {}
@@ -1729,6 +2090,8 @@ class UnifiedRetriever:
                     except sqlite3.OperationalError:
                         continue
                     for rank, srow in enumerate(s_matches, 1):
+                        if srow["doc_id"] not in allowed:
+                            continue
                         sid = srow["sheet_id"]
                         sheet_to_doc[sid] = srow["doc_id"]
                         sheet_boost[sid] += boost / (15.0 + rank)
@@ -1736,10 +2099,15 @@ class UnifiedRetriever:
                         break
 
             # Paso 2: Busca filas exactas (`rows_fts`) por entidades exactas + consultas tabulares.
-            row_search_inputs = [val for _et, val in plan.exact_entities[:6]] + list(queries[:3])
+            from .retrieval_local import tabular_identifiers
+
+            identifiers = tabular_identifiers(dossier)
+            row_search_inputs = identifiers or (
+                [val for _et, val in plan.exact_entities[:6]] + list(queries[:3])
+            )
+            row_ops = (("AND", 2.2),) if identifiers else (("AND", 2.2), ("OR", 1.0))
             for idx, raw_q in enumerate(row_search_inputs):
-                op = "AND" if idx < len(plan.exact_entities) else "AND"
-                for try_op, boost in ((op, 2.2), ("OR", 1.0)):
+                for try_op, boost in row_ops:
                     fts_expr = sanitize_fts_query(raw_q, operator=try_op)
                     if not fts_expr:
                         continue
@@ -1757,6 +2125,8 @@ class UnifiedRetriever:
                     except sqlite3.OperationalError:
                         continue
                     for rank, mrow in enumerate(matches, 1):
+                        if mrow["doc_id"] not in allowed:
+                            continue
                         key = (mrow["sheet_id"], int(mrow["excel_row_num"]))
                         row_to_doc[key] = mrow["doc_id"]
                         row_scores[key] += (boost / (15.0 + rank)) * (
@@ -1817,7 +2187,17 @@ class UnifiedRetriever:
             ranked.sort(key=lambda x: (-x[0], x[1]))
             top_items = ranked[:35]
 
-            return self._materialize_rows(tab_conn, top_items, auth_docs, dossier)
+            candidates = self._materialize_rows(tab_conn, top_items, auth_docs, dossier)
+            for candidate in candidates:
+                meta = candidate["retrieval_metadata"]
+                suggestion = suggested.get((meta["sheet_id"], meta["excel_row_num"]))
+                if suggestion:
+                    meta["routed_fields"] = suggestion[2]
+                    meta["row_example"] = True
+                    key = meta["sheet_id"], meta["excel_row_num"]
+                    if key in execution:
+                        meta["execution_purpose"] = execution[key]
+            return candidates
         finally:
             tab_conn.close()
 
@@ -1829,8 +2209,7 @@ class UnifiedRetriever:
             r["sheet_id"]: dict(r)
             for r in tab_conn.execute(
                 f"""
-                SELECT sheet_id, doc_id, sheet_index, sheet_name, header_row_num,
-                       row_count, columns_json
+                SELECT sheet_id, doc_id, sheet_index, sheet_name, header_row_num, row_count
                 FROM workbook_sheets
                 WHERE sheet_id IN ({sh_ph})
                 """,
@@ -1838,22 +2217,31 @@ class UnifiedRetriever:
             )
         }
 
+        keys = [
+            (sid, num) for _, (sid, num) in top_items
+            if sid in sheet_info and sheet_info[sid]["doc_id"] in auth_docs
+        ]
+        if not keys:
+            return []
+        # Hasta 35 pares. Buscar por la clave compuesta para no recorrer la hoja.
+        values = ",".join("(?,?)" for _ in keys)
+        records = {
+            (r["sheet_id"], r["excel_row_num"]): r
+            for r in tab_conn.execute(
+                f"WITH wanted(sid, num) AS (VALUES {values}) "
+                "SELECT sheet_id, excel_row_num, row_json, row_text "
+                "FROM wanted CROSS JOIN sheet_rows ON sheet_id=sid AND excel_row_num=num",
+                [value for key in keys for value in key],
+            )
+        }
         candidates: list[dict[str, Any]] = []
         for sc, (sid, rnum) in top_items:
-            sinfo = sheet_info.get(sid)
-            if not sinfo:
-                continue
-            did = sinfo["doc_id"]
-            meta = auth_docs.get(did)
-            if not meta:
-                continue
-            row_rec = tab_conn.execute(
-                "SELECT row_json, row_text FROM sheet_rows "
-                "WHERE sheet_id = ? AND excel_row_num = ?",
-                (sid, rnum),
-            ).fetchone()
+            row_rec = records.get((sid, rnum))
             if not row_rec:
                 continue
+            sinfo = sheet_info[sid]
+            did = sinfo["doc_id"]
+            meta = auth_docs[did]
             evidence = dossier.inspect(meta, row_rec["row_text"]) if dossier else {}
             if evidence is None:
                 continue
@@ -1882,11 +2270,12 @@ class UnifiedRetriever:
                     "line_end": rnum,
                     "quote": quote,
                     "method": "native",
-                    "needs_review": False,
+                    "needs_review": bool(meta["needs_review"]),
                     "retrieval_channel": "T_v2",
                     "retrieval_score": round(sc, 5),
                     "retrieval_metadata": {
                         "lane": "tabular",
+                        "doc_family": meta.get("doc_family"),
                         **evidence,
                         "sheet_id": sid,
                         "sheet_name": sinfo["sheet_name"],
@@ -1978,7 +2367,7 @@ class UnifiedRetriever:
                 for did, nums in relevant.items():
                     useful = len(nums) if requested else min(len(nums), len(covered[did]))
                     caps[did] = min(8, max(3, useful))
-            if explicit and len(explicit) > 1:
+            if explicit:
                 # Asegurar otra fuente nombrada cuando el límite no permite todos los artículos.
                 first_id = explicit[0]["source_id"]
                 other = next((c for c in explicit if c["source_id"] != first_id), None)
@@ -1998,7 +2387,71 @@ class UnifiedRetriever:
                         break
                     add_candidate(cand, reserve=True)
 
+        for c in lane_candidates.get("documental", ()):
+            if len(selected) >= min(result_limit, pool_limit, 3):
+                break
+            if c["retrieval_metadata"].get("act_heading"):
+                add_candidate(c, reserve=True)
+
+        if self.dynamic_caps and not _extract_requested_articles([plan.raw_query]):
+            from .article_context import academic_topics
+
+            for topic in academic_topics(fold_ascii(plan.raw_query).lower())[:2]:
+                if len(selected) >= min(result_limit, pool_limit):
+                    break
+                for c in lane_candidates.get("documental", ()):
+                    info = c["retrieval_metadata"]
+                    if (info.get("lane") == "normative" and
+                            topic in fold_ascii(str(info.get("heading") or "")).lower()
+                            and add_candidate(c, reserve=True)):
+                        break
+            for c in lane_candidates.get("documental", ()):
+                if len(selected) >= min(result_limit, pool_limit, 4):
+                    break
+                if c["retrieval_metadata"].get("topic_support"):
+                    add_candidate(c, reserve=True)
+
         # Patrón de turnos ponderado: prioriza el primer carril y asegura presencia de los demás.
+        # Una petición compuesta puede requerir soportes y matrices distintas.
+        # Reservar una fila literal por libro, sin convertirla en un agregado.
+        if "tabular" in active_lanes and route(plan.raw_query).matrix:
+            books = set()
+            purposes = set()
+            supports = [c for c in lane_candidates["tabular"]
+                        if c["retrieval_metadata"].get("execution_purpose")]
+            coverage = defaultdict(set)
+            for cand in supports:
+                coverage[cand["source_id"]].add(cand["retrieval_metadata"]["execution_purpose"])
+            # Preferir esquemas complementarios del mismo libro. Cada fila conserva su identidad.
+            for cand in sorted(supports, key=lambda c: -len(coverage[c["source_id"]])):
+                purpose = cand["retrieval_metadata"].get("execution_purpose")
+                if not purpose or purpose in purposes:
+                    continue
+                if len(purposes) >= 3 or len(selected) >= max(1, result_limit // 3):
+                    break
+                if add_candidate(cand, reserve=True):
+                    purposes.add(purpose)
+                    books.add(cand["source_id"])
+            # Una misma fila en dos revisiones no debe desplazar otro esquema.
+            chosen = {" ".join(c["quote"].split()) for c in selected if c["source_id"] in books}
+            distinct, versions = [], []
+            for cand in supports:
+                body = " ".join(cand["quote"].split())
+                (versions if body in chosen else distinct).append(cand)
+                chosen.add(body)
+            # Conservar también las procedencias si ya se cubrieron las filas distintas.
+            examples = distinct + versions + [
+                c for c in lane_candidates["tabular"]
+                if not c["retrieval_metadata"].get("execution_purpose")
+            ]
+            for cand in examples:
+                meta = cand["retrieval_metadata"]
+                if not meta.get("row_example") or cand["source_id"] in books:
+                    continue
+                if len(books) >= 3 or len(selected) >= max(1, result_limit // 3):
+                    break
+                if add_candidate(cand, reserve=True):
+                    books.add(cand["source_id"])
         turn_cycle: list[str] = []
         for ln in active_lanes:
             weight = 3 if ln == "documental" else 2

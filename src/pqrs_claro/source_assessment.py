@@ -685,6 +685,12 @@ class OpenAISourceAssessor:
             raise DomainError("La evaluación admite hasta veinticuatro fragmentos candidatos.")
         if len({candidate["chunk_id"] for candidate in candidates}) != len(candidates):
             raise DomainError("Las fuentes candidatas contienen identificadores repetidos.")
+        # Las pistas que contradicen la carpeta del expediente sirven para cotejo
+        # interno. No enviarlas al redactor como soporte de una atribución.
+        candidates = [
+            c for c in candidates
+            if not (c.get("retrieval_metadata") or {}).get("review_only")
+        ]
         # Los alias solo simplifican la selección remota; las citas y referencias persistidas
         # siguen siendo las originales. No se buscan identificadores parecidos ni alternativas.
         candidates_by_alias = {
@@ -729,6 +735,33 @@ class OpenAISourceAssessor:
             "coverage_uses_by_role": COVERAGE_USES_BY_ROLE,
         }
         instructions = INSTRUCTIONS
+        if any((c.get("retrieval_metadata") or {}).get("row_example") for c in candidates):
+            instructions += (
+                "\nLas filas marcadas row_example son ejemplos individuales. Verifica el valor "
+                "de la celda y si corresponde al sentido de la pregunta. Una columna o una "
+                "muestra no acreditan un total, una ausencia ni un listado completo. Solo "
+                "relaciona hojas cuando se compruebe la identidad del registro."
+            )
+        if any((c.get("retrieval_metadata") or {}).get("object_scope") for c in candidates):
+            instructions += (
+                "\nDistingue el objeto inicial del objeto de una modificación o una adición. "
+                "Un código de proyecto, por sí solo, no identifica un contrato individual."
+            )
+        if any((c.get("retrieval_metadata") or {}).get("partial_extract") for c in candidates):
+            instructions += (
+                "\nLos extractos financieros son parciales y requieren cotejo. Una pista de "
+                "localización no demuestra un pago. No atribuyas giros por coincidencia de "
+                "entidad, fecha o importe. No infieras totales ni reconstruyas campos omitidos."
+            )
+        if reader_request.get("_field_review"):
+            instructions += (
+                "\nUsa _field_review como guía de campos solicitados y de vacíos de Excel y SECOP. "
+                "No es una fuente citable. Evalúa cada campo con los pasajes autorizados. "
+                "Una fila no acredita un total. Una factura u orden de pago no demuestra "
+                "un giro y una celda vacía no significa cero. Separa importes pactados, ejecutados "
+                "y girados. Mantén pendientes los campos incompletos y los conflictos "
+                "entre fuentes. Solo atribuye pagos al contrato inequívocamente identificado."
+            )
         if hypotheses:
             payload["hypotheses_to_verify"] = hypotheses
             instructions += (

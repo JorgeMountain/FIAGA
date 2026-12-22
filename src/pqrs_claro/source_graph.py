@@ -27,6 +27,7 @@ class SourceState(TypedDict, total=False):
     chunks: list[dict[str, Any]]
     candidates: list[dict[str, Any]]
     finding: dict[str, Any]
+    field_digest: str
 
 
 def build_source_graph(
@@ -35,6 +36,8 @@ def build_source_graph(
     independent_ocr_read: bool = True,
     followup=None,
     review_external=None,
+    field_preview=None,
+    field_filter=None,
 ):
     """El servicio fija un thread_id por solicitud y versión de sus entradas.
 
@@ -48,7 +51,11 @@ def build_source_graph(
     def retrieve_sources(state: SourceState) -> dict:
         return {"candidates": retriever(state["request"], state["chunks"])}
 
-    def read(request, candidates):
+    def read(request, candidates, *, context=None):
+        if context is None and field_preview:
+            context = field_preview(request, {"supports": []})
+        if context:
+            request = {**request, "_field_review": context}
         if independent_ocr_read:
             return assess_with_independent_support(
                 request, candidates, assessor.assess, check_scope=check_scope)
@@ -58,7 +65,10 @@ def build_source_graph(
         request, candidates = state["request"], state["candidates"]
         if check_scope is not None:
             check_scope()
-        if previous and all(source_in_scope(request, row) for row in candidates):
+        context = field_preview(request, {"supports": []}) if field_preview else {}
+        stamp = digest(context) if context else ""
+        if (previous and previous.get("field_digest", "") == stamp
+                and all(source_in_scope(request, row) for row in candidates)):
             finding = previous.get("finding") or {}
             if (finding.get("request_id") == request["id"] and not finding.get("error")
                     and "analysis_error" not in finding.get("evidence_states", [])
@@ -66,8 +76,8 @@ def build_source_graph(
                     and digest([previous.get("request"), previous.get("candidates")])
                     == digest([request, candidates])):
                 with operation("sources.read_reused"):
-                    return {"finding": finding}
-        return {"finding": read(request, candidates)}
+                    return {"finding": finding, "field_digest": stamp}
+        return {"finding": read(request, candidates, context=context), "field_digest": stamp}
 
     def check_sufficiency(state: SourceState) -> dict:
         request, finding = state["request"], state["finding"]
@@ -75,11 +85,17 @@ def build_source_graph(
             check_scope()
         external = review_external(request, finding) if review_external else []
         if not finding.get("second_search"):
-            query = followup_query(request, finding) if followup is not None else None
+            feedback = field_preview(request, finding) if field_preview else None
+            query = (followup_query(request, finding, feedback=feedback)
+                     if followup is not None else None)
             if query or external:
+                def directed(req, text):
+                    rows = followup(req, text)
+                    return field_filter(req, feedback, rows) if field_filter else rows
+
                 with operation("sources.second_search", request_id=request["id"]):
                     finding = supplement(
-                        request, finding, state["candidates"], query, followup, read,
+                        request, finding, state["candidates"], query, directed, read,
                         check_scope, external=external)
                 if review_external:
                     review_external(request, finding)

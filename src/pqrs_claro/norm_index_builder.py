@@ -1001,9 +1001,10 @@ def split_tracked_coords_cleanly(
 
 
 def parse_document_structure_v2(
-    doc_id: str, meta: dict, cleaned_pages: list[dict]
+    doc_id: str, meta: dict, cleaned_pages: list[dict], *, id_prefix: str | None = None
 ) -> tuple[list[dict], list[dict], list[dict], int]:
     """Parser estructural jurídico v2 con trazabilidad exacta de segmentos literales."""
+    prefix = id_prefix or doc_id
     nodes: list[dict] = []
     units: list[dict] = []
     all_segments: list[dict] = []
@@ -1034,7 +1035,7 @@ def parse_document_structure_v2(
     ) -> str:
         nonlocal node_seq
         node_seq += 1
-        nid = f"{doc_id[:10]}:n{node_seq:04d}"
+        nid = f"{prefix}:n{node_seq:04d}"
         parent_id = None
         for d in sorted(active_stack.keys(), reverse=True):
             if d < depth:
@@ -1093,7 +1094,7 @@ def parse_document_structure_v2(
 
         for idx, (_sp1, _sp2, sub_clean, coords) in enumerate(subchunks):
             unit_seq += 1
-            uid = f"{doc_id[:10]}:u{unit_seq:04d}"
+            uid = f"{prefix}:u{unit_seq:04d}"
             is_sub = 1 if len(subchunks) > 1 else 0
             if idx == 0 and is_sub:
                 parent_uid = uid
@@ -1829,6 +1830,16 @@ def select_normative_candidates(
     included_cols = set(config.include_collections)
     manifest_ids = set(config.manifest_source_ids)
 
+    # Solo el puente del corpus declara alias de colección. Dos ediciones de biblioteca
+    # con igual document_id o prefijo siguen siendo fuentes distintas.
+    aliases: dict[str, str] = {}
+    if src_conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='corpus_collection_aliases'"
+    ).fetchone():
+        aliases = dict(
+            src_conn.execute("SELECT alias_id, physical_id FROM corpus_collection_aliases")
+        )
+
     rows = src_conn.execute(
         "SELECT id, document_id, version, body, pages "
         "FROM sources "
@@ -1870,7 +1881,7 @@ def select_normative_candidates(
         cat = str(body.get("category") or "")
         full_text = "\n".join((pg.get("text") or "") for pg in pages)
         ns = inspect_noise(full_text)
-        ckey = canonical_key(sid, title, p1, cat)
+        ckey = canonical_key(aliases.get(sid, sid), title, p1, cat)
 
         if ocr_pages == 0:
             is_clean = (
@@ -2005,6 +2016,13 @@ def select_normative_candidates(
                 )
             )
 
+    # La mejor colección puede ser un alias. Se conserva el registro de cada edición,
+    # pero estructura, citas y segmentos siempre apuntan al ID físico del corpus.
+    for doc in selected_docs:
+        doc["id"] = aliases.get(doc["id"], doc["id"])
+    for edition in editions_registry:
+        winner_id = edition["canonical_doc_id"]
+        edition["canonical_doc_id"] = aliases.get(winner_id, winner_id)
     selected_docs.sort(key=lambda x: (x["text_origin"] != "native", x["collection_id"], x["id"]))
     return selected_docs, editions_registry, {
         "skipped": dict(skipped),
@@ -2306,6 +2324,9 @@ def build_normative_index(
     audit_cut_total = 0
     sig_cut_total = 0
     literal_verified = 0
+    # Conserva las claves históricas no ambiguas. Para documentos distintos con
+    # el mismo prefijo, el ID completo desambigua nodos, subunidades, segmentos y FTS.
+    prefix_count = Counter(cand["id"][:10] for cand in selected_docs)
 
     for cand in selected_docs:
         sid = cand["id"]
@@ -2317,7 +2338,10 @@ def build_normative_index(
         sig_cut_total += cut_stats["signature_lines_cut"]
 
         meta = extract_metadata_v2(sid, body, cleaned_pages, issuers.get(sid))
-        nodes, units, segments, conc_cnt = parse_document_structure_v2(sid, meta, cleaned_pages)
+        prefix = sid[:10] if prefix_count[sid[:10]] == 1 else sid
+        nodes, units, segments, conc_cnt = parse_document_structure_v2(
+            sid, meta, cleaned_pages, id_prefix=prefix
+        )
 
         orig_pages_map = {
             int(p.get("number") or (i + 1)): (p.get("text") or "").splitlines(True)

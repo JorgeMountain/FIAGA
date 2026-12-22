@@ -60,6 +60,10 @@ def export_normative_staging_db(
                 source_id TEXT PRIMARY KEY,
                 issuer TEXT
             );
+            CREATE TABLE corpus_collection_aliases (
+                alias_id TEXT PRIMARY KEY REFERENCES sources(id),
+                physical_id TEXT NOT NULL REFERENCES sources(id)
+            );
             """
         )
 
@@ -88,6 +92,7 @@ def export_normative_staging_db(
         ).fetchall()
 
         pages_cache: dict[str, list[dict]] = {}
+        categories: dict[str, str] = {}
         seen_doc_col: set[tuple[str, str]] = set()
         seen_doc_count: dict[str, int] = {}
         exported_sources = 0
@@ -128,7 +133,12 @@ def export_normative_staging_db(
             seen_doc_count[doc_id] = occurrence
             sid = doc_id if occurrence == 1 else f"{doc_id}__col_{occurrence}"
             p1_text = pages[0]["text"]
-            category = _infer_norm_category(row["title"], row["logical_path"], p1_text)
+            # Una ruta secundaria no puede cambiar la identidad jurídica del mismo archivo.
+            if doc_id not in categories:
+                categories[doc_id] = _infer_norm_category(
+                    row["title"], row["logical_path"], p1_text
+                )
+            category = categories[doc_id]
 
             body = {
                 "id": sid,
@@ -156,6 +166,10 @@ def export_normative_staging_db(
                     json.dumps(pages, ensure_ascii=False),
                 ),
             )
+            if sid != doc_id:
+                stage_conn.execute(
+                    "INSERT INTO corpus_collection_aliases VALUES (?, ?)", (sid, doc_id)
+                )
             if row["unit_or_issuer"]:
                 stage_conn.execute(
                     "INSERT OR REPLACE INTO source_sector_labels (source_id, issuer) VALUES (?, ?)",

@@ -70,6 +70,7 @@ class UnifiedCorpusBridge:
             ("text", self.text_db),
             ("tabular", self.tabular_db),
             ("norm", self.norm_db),
+            ("sap", self.corpus_dir / "sap_links.sqlite"),
         ):
             if path.is_file():
                 st = path.stat()
@@ -290,7 +291,9 @@ class UnifiedCorpusBridge:
             if not cols:
                 return None
             col_ph = ",".join("?" for _ in cols)
-            col_clause = f"AND l.collection_id IN ({col_ph})"
+            # Buscar los alias del documento antes de filtrar la colección. Con una
+            # sola colección el índice por colección recorre todo el Archivo general.
+            col_clause = f"AND +l.collection_id IN ({col_ph})"
             params.extend(cols)
         case_clause = "AND d.sensitivity != 'case_private'"
         if case_id is not None:
@@ -324,7 +327,9 @@ class UnifiedCorpusBridge:
             """,
             params,
         ).fetchone()
-        return dict(row) if row else None
+        from .financial_access import in_scope
+
+        return dict(row) if row and in_scope(m_conn, row) else None
 
     @staticmethod
     def _to_source_body(
@@ -459,7 +464,7 @@ class UnifiedCorpusBridge:
                             "number": int(sh["sheet_index"]),
                             "text": "\n".join(row_lines),
                             "method": "native",
-                            "needs_review": False,
+                            "needs_review": source["needs_review"],
                         }
                     )
             finally:
@@ -482,7 +487,7 @@ class UnifiedCorpusBridge:
                             "number": int(p["page_no"]),
                             "text": p["literal_text"],
                             "method": p["method"] if p["method"] in {"native", "ocr"} else "native",
-                            "needs_review": bool(p["needs_review"]),
+                            "needs_review": bool(p["needs_review"] or source["needs_review"]),
                         }
                     )
             finally:
@@ -737,7 +742,7 @@ class UnifiedCorpusBridge:
                                     "line_end": r_num,
                                     "quote": quote,
                                     "method": "native",
-                                    "needs_review": False,
+                                    "needs_review": src["needs_review"],
                                 }
                             )
                     else:
@@ -767,7 +772,7 @@ class UnifiedCorpusBridge:
                                         "line_end": r_num,
                                         "quote": quote,
                                         "method": "native",
-                                        "needs_review": False,
+                                        "needs_review": src["needs_review"],
                                     }
                                 )
             finally:

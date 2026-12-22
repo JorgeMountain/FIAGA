@@ -182,13 +182,112 @@ def _encode_batch(encoder, texts):
     return np.array(result, dtype="<f4")
 
 
-def build_index(corpus_dir, cache_dir=None, *, encoder=None, progress=None):
+def _embedding_input(title, body):
+    return f"{title[:180]}\n{body}".strip()
+
+
+class _Reuse:
+    """Lee en orden la generación anterior y contrasta su índice con sus bases."""
+
+    def __init__(self, folder, cache_dir):
+        self.folder = Path(folder)
+        self.cache_dir = cache_dir
+        self.source = _current(self.folder, cache_dir)
+        status, _, signature = self.source
+        if status != "ready" or signature is None:
+            raise ValueError("El índice anterior está incompleto o desactualizado.")
+        model = _model_dir(cache_dir)
+        if any(_digest(model / name) != digest for name, digest in ARTIFACTS.items()):
+            raise ValueError("La huella del modelo vectorial no coincide.")
+        # Revalidar los tres archivos aunque la búsqueda ya los haya abierto.
+        self.matrix, self.keys, self.groups, _ = _read_maps(*signature[:4])
+        self.docs = _documents(self.folder)
+        self.reused = 0
+
+    def validate(self):
+        if _current(self.folder, self.cache_dir) != self.source:
+            raise ValueError("Cambió el corpus o el índice anterior durante la reutilización.")
+
+    def _previous(self, lane):
+        groups = iter(g for g in self.groups if g[1] == lane)
+        remaining = 0
+        for did, key, body in _units(self.folder, lane):
+            if did not in self.docs or not body or not body.strip():
+                continue
+            if not remaining:
+                group = next(groups, None)
+                if group is None:
+                    raise ValueError("Faltan pasajes en el índice anterior.")
+                owner, _, sha, offset, remaining = group
+            encoded = str(key).encode("utf-8")
+            if owner != did or sha != self.docs[did][0] or bytes(self.keys[offset]) != encoded:
+                raise ValueError("El índice anterior no corresponde a los pasajes originales.")
+            yield did, encoded, body, offset
+            remaining -= 1
+            offset += 1
+        if remaining or next(groups, None) is not None:
+            raise ValueError("Sobran pasajes en el índice anterior.")
+
+    def begin(self, lane):
+        self.lane = lane
+        self.rows = self._previous(lane)
+        self.row = next(self.rows, None)
+
+    def end(self):
+        # Completar también la validación de documentos eliminados o restringidos.
+        for _ in self.rows:
+            pass
+
+    def _order(self, key):
+        return tuple(map(int, key.split(b":"))) if self.lane == "tabular" else key
+
+    def match(self, did, doc, encoded, text):
+        # En los tres carriles se ordena por doc_id. Dentro de una tabla o una
+        # norma también podemos resincronizar filas añadidas o eliminadas por clave.
+        while self.row is not None:
+            old_id, old_key, body, offset = self.row
+            if old_id > did:
+                return None
+            if old_id == did:
+                if old_key != encoded and self.lane != "documental":
+                    if self._order(old_key) > self._order(encoded):
+                        return None
+                else:
+                    self.row = next(self.rows, None)
+                    if (
+                        old_key == encoded
+                        and self.docs[did] == doc
+                        and _embedding_input(doc[1], body) == text
+                    ):
+                        return offset
+                    return None
+            self.row = next(self.rows, None)
+        return None
+
+    def batch(self, encoder, texts, offsets):
+        reused = [i for i, offset in enumerate(offsets) if offset is not None]
+        if not reused:
+            return _encode_batch(encoder, texts)
+        matrix = np.empty((len(texts), DIM), dtype="<f4")
+        matrix[reused] = self.matrix[[offsets[i] for i in reused]]
+        new = [i for i, offset in enumerate(offsets) if offset is None]
+        if new:
+            encoded = _encode_batch(encoder, [texts[i] for i in new])
+            if encoded.shape != (len(new), DIM):
+                raise ValueError("El codificador produjo un vector inválido.")
+            matrix[new] = encoded
+        self.reused += len(reused)
+        return matrix
+
+
+def build_index(corpus_dir, cache_dir=None, *, encoder=None, progress=None, reuse_from=None):
     folder = Path(corpus_dir)
     root = folder / "vector_index"
     start = time.monotonic()
     stamp = _stamp(folder)
     docs = _documents(folder)
     encoder = encoder or Encoder(cache_dir)
+    reuse = _Reuse(reuse_from, cache_dir) if reuse_from is not None else None
     generation = uuid.uuid4().hex
     work = root / generation
     work.mkdir(parents=True, exist_ok=False)
@@ -199,16 +298,22 @@ def build_index(corpus_dir, cache_dir=None, *, encoder=None, progress=None):
     with (work / "vectors.f32").open("xb") as vectors, (work / "keys.bin").open("xb") as keys:
         for lane in LANES:
             batch = []
+            offsets = []
+            if reuse:
+                reuse.begin(lane)
             chars = 0
 
             def flush():
                 if not batch:
                     return
-                matrix = _encode_batch(encoder, batch)
+                matrix = (
+                    reuse.batch(encoder, batch, offsets) if reuse else _encode_batch(encoder, batch)
+                )
                 if matrix.shape != (len(batch), DIM) or not np.isfinite(matrix).all():
                     raise ValueError("El codificador produjo un vector inválido.")
                 matrix.astype("<f4", copy=False).tofile(vectors)
                 batch.clear()
+                offsets.clear()
 
             for did, key, body in _units(folder, lane):
                 if did not in docs or not body or not body.strip():
@@ -222,7 +327,9 @@ def build_index(corpus_dir, cache_dir=None, *, encoder=None, progress=None):
                     groups.append([did, lane, sha, total, 0])
                 groups[-1][4] += 1
                 keys.write(encoded.ljust(KEY_BYTES, b"\x00"))
-                text = f"{title[:180]}\n{body}".strip()
+                text = _embedding_input(title, body)
+                if reuse:
+                    offsets.append(reuse.match(did, docs[did], encoded, text))
                 batch.append(text)
                 chars += len(text)
                 counts[lane] += 1
@@ -232,11 +339,25 @@ def build_index(corpus_dir, cache_dir=None, *, encoder=None, progress=None):
                     chars = 0
                 if progress and total % 10000 == 0:
                     progress(
-                        dict(lane=lane, total=total, seconds=round(time.monotonic() - start, 1))
+                        dict(
+                            lane=lane,
+                            total=total,
+                            seconds=round(time.monotonic() - start, 1),
+                            **({"reused": reuse.reused} if reuse else {}),
+                        )
                     )
             flush()
+            if reuse:
+                reuse.end()
             if progress:
-                progress(dict(lane=lane, total=total, seconds=round(time.monotonic() - start, 1)))
+                progress(
+                    dict(
+                        lane=lane,
+                        total=total,
+                        seconds=round(time.monotonic() - start, 1),
+                        **({"reused": reuse.reused} if reuse else {}),
+                    )
+                )
     if not total:
         raise ValueError("El corpus no contiene pasajes elegibles.")
     meta = dict(
@@ -255,8 +376,12 @@ def build_index(corpus_dir, cache_dir=None, *, encoder=None, progress=None):
     )
     (work / "groups.json").write_text(json.dumps(groups, separators=(",", ":")), encoding="utf-8")
     meta["files"]["groups.json"] = _digest(work / "groups.json")
+    if reuse:
+        meta.update(reused=reuse.reused, encoded=total - reuse.reused)
     pointer = root / f"{generation}.json"
     pointer.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    if reuse:
+        reuse.validate()
     if stamp != _stamp(folder):
         raise ValueError("El corpus cambió. Se conserva la generación publicada anteriormente.")
     os.replace(pointer, root / "current.json")
@@ -328,6 +453,10 @@ def _encoder(cache_dir, models):
 
 @lru_cache(maxsize=2)
 def _maps(folder, total, digests, stats):
+    return _read_maps(folder, total, digests, stats)
+
+
+def _read_maps(folder, total, digests, stats):
     if tuple(_digest(folder / name) for name in _FILES) != digests:
         raise ValueError("La huella del índice no coincide.")
     groups = json.loads((folder / "groups.json").read_text(encoding="utf-8"))
