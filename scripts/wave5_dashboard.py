@@ -69,9 +69,9 @@ def project(before, after, repeat=None):
 def render(before, after, repeat=None, *, wave=5):
     data = json.dumps(project(before, after, repeat), ensure_ascii=True, allow_nan=False)
     template = Path(__file__).with_suffix(".html").read_text(encoding="utf8")
-    if wave == 6:
-        template = template.replace("OLA 4 → OLA 5", "OLA 5 → OLA 6")
-        template = template.replace("Ola 4 y en la Ola 5", "Ola 5 y en la Ola 6")
+    if wave >= 6:
+        template = template.replace("OLA 4 → OLA 5", f"OLA {wave - 1} → OLA {wave}")
+        template = template.replace("Ola 4 y en la Ola 5", f"Ola {wave - 1} y en la Ola {wave}")
         template = template.replace(
             "</footer>",
             "<p>Las referencias con advertencia cuentan en la comparación literal. "
@@ -88,7 +88,7 @@ if __name__ == "__main__":
     cli.add_argument("after", type=Path)
     cli.add_argument("output", type=Path)
     cli.add_argument("--verify", type=Path, help="Repetición posterior con la versión final")
-    cli.add_argument("--wave", type=int, choices=(5, 6), default=5)
+    cli.add_argument("--wave", type=int, choices=(5, 6, 7), default=5)
     args = cli.parse_args()
     html = render(
         *(json.loads(path.read_text(encoding="utf8")) for path in (args.before, args.after)),

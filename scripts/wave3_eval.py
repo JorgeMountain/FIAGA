@@ -284,7 +284,10 @@ def _serial(samples, corpus):
 
 def _code():
     pkg = Path(inspect.getfile(UnifiedRetriever)).parent
-    return digest({p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in pkg.glob("*.py")})
+    return digest({
+        p.relative_to(pkg).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in pkg.rglob("*.py")
+    })
 
 
 def measure(path, corpus, serial=None, levels=()):

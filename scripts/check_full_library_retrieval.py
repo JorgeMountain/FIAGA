@@ -509,7 +509,7 @@ def main():
         save(seal, fixture_seal)
     if not args.run_api:
         code_seal = {
-            str(p.relative_to(ROOT)): sha(p) for p in (ROOT / "src/pqrs_claro").glob("*.py")
+            str(p.relative_to(ROOT)): sha(p) for p in (ROOT / "src/pqrs_claro").rglob("*.py")
         }
         previous = args.output / "code-seal.json"
         if previous.exists():

@@ -37,8 +37,13 @@ def write(path, obj):
 
 def _version():
     src = Path(inspect.getfile(wave.UnifiedRetriever)).parent
-    modules = [*src.glob("*.py"), Path(replay.__file__), Path(wave.__file__)]
-    return {m.name: hashlib.sha256(m.read_bytes()).hexdigest() for m in modules}
+    hashes = {
+        m.relative_to(src).as_posix(): hashlib.sha256(m.read_bytes()).hexdigest()
+        for m in src.rglob("*.py")
+    }
+    for m in (Path(replay.__file__), Path(wave.__file__)):
+        hashes[m.name] = hashlib.sha256(m.read_bytes()).hexdigest()
+    return hashes
 
 
 def sample(pilot):

@@ -154,6 +154,34 @@ def compare(old, new):
     )
 
 
+def check_parity(old, new):
+    """Exige evidencia idéntica al refactorizar sobre la misma generación."""
+    if not old.get("pair") or not old.get("query_seal") or old["vector"] != new["vector"]:
+        raise ValueError("Se requiere un par alternado sobre la misma generación y consultas.")
+    counters = ("external_calls", "llm_calls")
+    if any(report.get(key) != 0 for report in (old, new) for key in counters):
+        raise ValueError("Se requiere una medición exclusivamente local.")
+    comparison = compare(old, new)
+    timings = {"elapsed", "vec_ms"}
+    required = {"literal_hash", "result_hash", "support", "review", "ranks", "false_link"}
+    for i, (a, b) in enumerate(zip(old["rows"], new["rows"], strict=True), start=1):
+        for row in (a, b):
+            if (
+                not required.issubset(row)
+                or not isinstance(row["support"], list)
+                or len(row["support"]) != row["count"]
+            ):
+                raise ValueError(f"Falta la traza de evidencia de la consulta {i}. Use --trace.")
+        changed = sorted(
+            key for key in (a.keys() | b.keys()) - timings
+            if key not in a or key not in b or a[key] != b[key]
+        )
+        if changed:
+            raise ValueError(f"Cambió la consulta {i} en {', '.join(changed)}.")
+    comparison["identical_traces"] = len(old["rows"])
+    return comparison
+
+
 class Alternation:
     """Dos procesos independientes. Cada pareja alterna AB, BA para repartir el orden."""
 
@@ -286,12 +314,18 @@ def main():
     parser.add_argument("--trace", action="store_true")
     parser.add_argument("--side", choices=("a", "b"))
     parser.add_argument("--compare", type=Path, nargs=2, metavar=("BEFORE", "AFTER"))
+    parser.add_argument(
+        "--parity", action="store_true", help="Exigir las mismas citas, orden y revisión"
+    )
     args = parser.parse_args()
     if args.output.exists():
         parser.error("La salida ya existe.")
     if args.compare:
-        _save(args.output, compare(*(read(path) for path in args.compare)))
+        verify = check_parity if args.parity else compare
+        _save(args.output, verify(*(read(path) for path in args.compare)))
         return
+    if args.parity:
+        parser.error("--parity requiere --compare y dos mediciones con --trace.")
     if not args.corpus or not args.sample or bool(args.pair_dir) != bool(args.side):
         parser.error("Indique muestra y corpus. En pares indique también carpeta y lado.")
     for path in (args.output, args.pair_dir):

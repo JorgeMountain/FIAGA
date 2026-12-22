@@ -332,7 +332,7 @@ def compact_chunk(chunk):
 def execution_info(settings, reference, subset, ids):
     """Registra configuración no secreta y código disponible al iniciar este proceso."""
     paths = [Path(__file__).resolve(), ROOT / "pyproject.toml"]
-    paths.extend(sorted((ROOT / "src" / "pqrs_claro").glob("*.py")))
+    paths.extend(sorted((ROOT / "src" / "pqrs_claro").rglob("*.py")))
     hashes = {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
               for path in paths}
     dependencies = {}

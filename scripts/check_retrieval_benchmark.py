@@ -264,8 +264,10 @@ def batch(args):
     configuration = digest({
         "vectors": vector_config,
         "variant": args.variant, "corpus": fingerprint,
-        "package": {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
-                    for p in sorted(source_dir.glob("*.py"))},
+        "package": {
+            p.relative_to(source_dir).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in sorted(source_dir.rglob("*.py"))
+        },
         "manifest": manifest,
     })
     if args.frozen:
