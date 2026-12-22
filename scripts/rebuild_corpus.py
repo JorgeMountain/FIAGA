@@ -4,6 +4,7 @@ import argparse
 import json
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -162,7 +163,17 @@ def save(journal, state):
     tmp = journal.with_suffix(".tmp")
     with tmp.open("x", encoding="utf-8") as out:
         json.dump(state, out, indent=2, ensure_ascii=False)
-    tmp.replace(journal)
+    # En Windows un lector puede impedir momentáneamente el reemplazo atómico.
+    # Conservar el registro anterior si el bloqueo persiste.
+    for attempt in range(6):
+        try:
+            tmp.replace(journal)
+            return
+        except PermissionError:
+            if attempt == 5:
+                tmp.unlink(missing_ok=True)
+                raise
+            time.sleep(0.025 * 2**attempt)
 
 
 def pending(args, steps, journal, signature):

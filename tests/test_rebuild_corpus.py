@@ -12,6 +12,34 @@ from scripts import rebuild_corpus as rebuild
 from scripts.wave2 import snapshot
 
 
+@pytest.mark.parametrize("blocked", [1, 6])
+def test_atomic_save_retries_locked_journal(tmp_path, monkeypatch, blocked):
+    journal = tmp_path / "rebuild.json"
+    journal.write_text("{}", encoding="utf-8")
+    replace = Path.replace
+    tries = []
+
+    def locked(tmp, target):
+        assert json.loads(target.read_text(encoding="utf-8")) == {}
+        tries.append(tmp)
+        if len(tries) <= blocked:
+            raise PermissionError("registro ocupado")
+        return replace(tmp, target)
+
+    monkeypatch.setattr(Path, "replace", locked)
+    monkeypatch.setattr(rebuild.time, "sleep", lambda _: None)
+    if blocked == 1:
+        rebuild.save(journal, {"step": 1})
+        assert len(tries) == 2
+        assert json.loads(journal.read_text(encoding="utf-8")) == {"step": 1}
+    else:
+        with pytest.raises(PermissionError):
+            rebuild.save(journal, {"step": 1})
+        assert len(tries) == 6
+        assert json.loads(journal.read_text(encoding="utf-8")) == {}
+    assert not journal.with_suffix(".tmp").exists()
+
+
 @pytest.fixture
 def job(tmp_path, monkeypatch):
     source = tmp_path / "corte anterior" / "corpus"
