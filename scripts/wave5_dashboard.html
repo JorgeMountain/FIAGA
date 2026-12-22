@@ -35,6 +35,7 @@ footer{font-size:.85rem;margin:16px 0 6px;max-width:960px}
 <h1>Resultados por pregunta</h1>
 <p>51 preguntas de cinco escritos y 22 controles técnicos. Cada posición indica dónde apareció una referencia esperada. Una referencia puede cubrir solo una parte de la respuesta.</p></header>
 <form id="filters">
+<label hidden id="pairs">Medición<select id="session"><option value="avg">Media por pregunta</option><option value="first">Primera ronda</option><option value="second">Orden inverso</option></select></label>
 <label>Muestra<select id="sample"><option value="real">Preguntas reales</option><option value="control">Controles técnicos</option><option value="all">Todas</option></select></label>
 <label>Tema<select id="topic"><option value="">Todos los temas</option></select></label>
 <label>Qué revisar<select id="flag"><option value="">Sin filtro</option><option value="lost">Pérdidas en los 10 primeros</option><option value="gain">Nuevas referencias</option><option value="miss">Referencias pendientes</option><option value="caution">Con advertencia</option><option value="slow">Mayor demora</option><option value="fast">Menor demora</option><option value="negative">Códigos ausentes</option></select></label>
@@ -50,6 +51,17 @@ footer{font-size:.85rem;margin:16px 0 6px;max-width:960px}
 </main>
 <script>
 const data=__MEASUREMENTS__;
+const paired=data.length>0&&data.every(r=>Number.isFinite(r.a2)&&Number.isFinite(r.b2));
+const pairSelector=document.getElementById("pairs");
+if(paired){
+  pairSelector.hidden=false;
+  const sample=document.getElementById("sample");
+  for(const option of sample.options)option.defaultSelected=option.value==="all";
+  sample.value="all";
+  document.getElementById("detail").textContent+=" Cada consulta se midió dos veces por versión, invirtiendo el orden. La vista inicial calcula primero el promedio de ambas rondas para cada pregunta.";
+}else{
+  pairSelector.style.display="none";
+}
 const verified=data.length>0&&data.every(r=>Number.isFinite(r.repeat));
 if(verified){
   const heading=document.createElement("th");
@@ -76,7 +88,12 @@ function inSample(r){
 }
 function update(){
  let topic=el("topic").value,flag=el("flag").value,sort=el("sort").value;
- let rows=data.filter(r=>inSample(r)&&(!topic||topic===r.topic)&&(!flag||filters[flag](r)));
+ let session=el("session").value;
+ let rows=data.filter(r=>inSample(r)&&(!topic||topic===r.topic));
+ if(paired && session!=="first"){
+   rows=rows.map(r=>session==="second"?{...r,a:r.a2,b:r.b2}:{...r,a:(r.a+r.a2)/2,b:(r.b+r.b2)/2});
+ }
+ if(flag)rows=rows.filter(filters[flag]);
  rows.sort(sort==="time"?(r,s)=>delta(s)-delta(r):sort==="delay"?(r,s)=>s.b-r.b:(r,s)=>r.key.localeCompare(s.key,"es",{numeric:true}));
  const stats=el("stats"),table=el("body");stats.replaceChildren();table.replaceChildren();
  const count=key=>rows.reduce((n,r)=>n+hits(r[key]),0);

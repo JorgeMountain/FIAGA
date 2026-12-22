@@ -4,7 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
-from scripts.wave5_eval import compare
+from scripts.wave5_eval import check_parity, check_traces, compare
 
 
 def caution(row):
@@ -66,8 +66,24 @@ def project(before, after, repeat=None):
     return points
 
 
-def render(before, after, repeat=None, *, wave=5):
-    data = json.dumps(project(before, after, repeat), ensure_ascii=True, allow_nan=False)
+def render(before, after, repeat=None, *, wave=5, reverse=None):
+    points = project(before, after, repeat)
+    if reverse is not None:
+        if repeat is not None:
+            raise ValueError("Elija una repetición única o un segundo par invertido.")
+        previous, current = reverse
+        check_parity(before, after)
+        check_parity(current, previous)
+        if before["pair"] == previous["pair"]:
+            raise ValueError("El segundo par requiere otra sesión.")
+        for first, second in ((before, previous), (after, current)):
+            keys = ("code", "vector", "protocol", "query_seal", "seal")
+            if any(first[k] != second[k] for k in keys):
+                raise ValueError("Cambió el código, la generación o las consultas entre pares.")
+            check_traces(first, second)
+        for point, a, b in zip(points, previous["rows"], current["rows"], strict=True):
+            point.update(a2=a["elapsed"], b2=b["elapsed"])
+    data = json.dumps(points, ensure_ascii=True, allow_nan=False)
     template = Path(__file__).with_suffix(".html").read_text(encoding="utf8")
     if wave >= 6:
         template = template.replace("OLA 4 → OLA 5", f"OLA {wave - 1} → OLA {wave}")
@@ -88,11 +104,17 @@ if __name__ == "__main__":
     cli.add_argument("after", type=Path)
     cli.add_argument("output", type=Path)
     cli.add_argument("--verify", type=Path, help="Repetición posterior con la versión final")
+    cli.add_argument(
+        "--reverse", type=Path, nargs=2, metavar=("ANTERIOR", "NUEVA"),
+        help="Segunda medición, con el orden de ejecución invertido",
+    )
     cli.add_argument("--wave", type=int, choices=(5, 6, 7), default=5)
     args = cli.parse_args()
     html = render(
         *(json.loads(path.read_text(encoding="utf8")) for path in (args.before, args.after)),
         repeat=json.loads(args.verify.read_text(encoding="utf8")) if args.verify else None,
+        reverse=[json.loads(p.read_text(encoding="utf8")) for p in args.reverse]
+        if args.reverse else None,
         wave=args.wave,
     )
     with args.output.open("x", encoding="utf8") as f:

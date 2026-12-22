@@ -162,6 +162,13 @@ def check_parity(old, new):
     if any(report.get(key) != 0 for report in (old, new) for key in counters):
         raise ValueError("Se requiere una medición exclusivamente local.")
     comparison = compare(old, new)
+    check_traces(old, new)
+    comparison["identical_traces"] = len(old["rows"])
+    return comparison
+
+
+def check_traces(old, new):
+    """Comparar la misma evidencia en dos ejecuciones sin incluir tiempos."""
     timings = {"elapsed", "vec_ms"}
     required = {"literal_hash", "result_hash", "support", "review", "ranks", "false_link"}
     for i, (a, b) in enumerate(zip(old["rows"], new["rows"], strict=True), start=1):
@@ -178,8 +185,6 @@ def check_parity(old, new):
         )
         if changed:
             raise ValueError(f"Cambió la consulta {i} en {', '.join(changed)}.")
-    comparison["identical_traces"] = len(old["rows"])
-    return comparison
 
 
 class Alternation:

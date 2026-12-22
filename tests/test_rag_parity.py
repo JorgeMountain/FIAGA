@@ -6,6 +6,7 @@ from importlib import import_module
 import pytest
 
 from scripts import wave3_eval
+from scripts.wave5_dashboard import render
 from scripts.wave5_eval import check_parity
 
 
@@ -90,6 +91,32 @@ def test_equal_ranks_cannot_hide_changed_evidence(pair):
     b["rows"][0]["support"][0]["flags"]["review_only"] = True
     with pytest.raises(ValueError, match="support"):
         check_parity(a, b)
+
+
+def test_dashboard_uses_independent_reversed_measurements(pair):
+    a, b = pair
+    previous, current = deepcopy(pair)
+    previous.update(side="b", pair="segundo")
+    current.update(side="a", pair="segundo")
+    previous["rows"][0]["elapsed"] = 41
+    current["rows"][0]["elapsed"] = 53
+    html = render(a, b, wave=7, reverse=(previous, current))
+    assert "OLA 6 → OLA 7" in html and '"a2": 41' in html and '"b2": 53' in html
+    with pytest.raises(ValueError):
+        render(a, b, wave=7, reverse=(current, previous))
+    previous["code"] = "otra versión"
+    with pytest.raises(ValueError, match="código"):
+        render(a, b, wave=7, reverse=(previous, current))
+
+
+def test_dashboard_rejects_drift_between_rounds(pair):
+    previous, current = deepcopy(pair)
+    previous.update(side="b", pair="segundo")
+    current.update(side="a", pair="segundo")
+    for report in (previous, current):
+        report["rows"][0]["literal_hash"] = "otra cita"
+    with pytest.raises(ValueError, match="literal_hash"):
+        render(*pair, wave=7, reverse=(previous, current))
 
 
 @pytest.mark.parametrize("change", ["index", "calls", "trace", "unpaired"])
