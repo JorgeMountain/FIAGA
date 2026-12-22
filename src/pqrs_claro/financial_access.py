@@ -2,41 +2,35 @@
 
 import sqlite3
 
+from .financial_provenance import COLLECTION, verified_pair
+
 FAMILY = "financial_extract"
 ROOT = "finanzas_p4_extractos_v1"
-COLLECTION = "archivo-z-general"
 
 
 def in_scope(db, item, input_sha=None):
     if item["doc_family"] != FAMILY:
         return True
-    if item["collection_id"] != COLLECTION or not item["needs_review"]:
+    excluded = (input_sha or "").lower()
+    if (
+        item["collection_id"] != COLLECTION
+        or not item["needs_review"]
+        or item["sha256"] == excluded
+    ):
         return False
     try:
         # Comprobar tanto el derivado como el origen conservado en el catálogo. Una
         # segunda procedencia nunca puede hacer reaparecer el escrito de entrada.
         rows = db.execute(
-            """SELECT f.source_sha, d.sha256, d.is_latest, d.catalog_validity, d.case_id,
-                EXISTS(SELECT 1 FROM document_locations l
-                       WHERE l.doc_id=d.doc_id AND l.is_active=1 AND +l.collection_id=?
-                       AND json_extract(l.source_tags_json,'$.pilot')
-                           IN ('wave3_financial','expedientes_3b','archivo_4',
-                               'archivo_5','archivo_5_tablas'))
-               FROM financial_extracts f LEFT JOIN documents d ON d.doc_id=f.source_id
-               WHERE f.doc_id=? AND f.extract_sha=?""",
-            (COLLECTION, item["doc_id"], item["sha256"]),
+            f"""SELECT f.source_sha!=? AND f.extract_sha=? AND {verified_pair(db)}
+               FROM financial_extracts f LEFT JOIN documents o ON o.doc_id=f.source_id
+               LEFT JOIN documents d ON d.doc_id=f.doc_id
+               WHERE f.doc_id=?""",
+            (excluded, item["sha256"], COLLECTION, item["doc_id"]),
         ).fetchall()
     except sqlite3.OperationalError:
         return False
-    return bool(rows) and all(
-        source_sha == recorded
-        and source_sha != (input_sha or "").lower()
-        and latest
-        and validity != "superseded"
-        and case_id is None
-        and active
-        for source_sha, recorded, latest, validity, case_id, active in rows
-    )
+    return bool(rows) and all(allowed for (allowed,) in rows)
 
 
 def prioritize_details(candidates):
@@ -67,7 +61,7 @@ def reference_review(bridge, scope, payload, fingerprint):
     from contextlib import closing
 
     from .corpus_master import open_corpus_master
-    from .wave3_dossiers import _labelled_ids
+    from .dossier_links import LINK_TABLE, _labelled_ids
 
     if (
         COLLECTION not in scope["allowed_collection_ids"]
@@ -96,8 +90,8 @@ def reference_review(bridge, scope, payload, fingerprint):
             return {}
         hits = list(
             db.execute(
-                """
-            SELECT x.ref,d.doc_id,d.sha256 FROM wave3_links x JOIN documents d USING(doc_id)
+                f"""
+            SELECT x.ref,d.doc_id,d.sha256 FROM {LINK_TABLE} x JOIN documents d USING(doc_id)
             WHERE x.kind='contract_no' AND x.ref IN (SELECT value FROM json_each(?))
               AND d.doc_family=? AND d.sha256=x.sha256 AND d.needs_review=1
               AND d.is_latest=1 AND d.case_id IS NULL AND d.sensitivity='contractual_general'
