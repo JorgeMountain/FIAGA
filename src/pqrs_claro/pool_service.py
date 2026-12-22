@@ -10,6 +10,14 @@ from .extraction import PDFExtractor
 from .image_ocr import IMAGE_FORMATS
 from .office_models import xml_text
 from .office_word import pdf_capabilities
+from .pool_annexes import (
+    check_selection,
+    make_plan,
+    refresh_selection,
+    remember_citations,
+    saved_selection,
+    set_selection,
+)
 from .pool_document import office_layouts
 from .pool_text import reply_text
 from .source_library import MAX_SOURCE_BYTES, read_source
@@ -174,6 +182,7 @@ class PoolService:
         if scope is None:
             snapshot["scope_revoked"] = any(step in {"sources", "drafting"} for step, _ in outputs)
         else:
+            snapshot["allowed_collection_ids"] = scope
             snapshot["scope_revoked"] = bool(
                 scope and (self.library is None or self.library.scope_revoked(case_id, scope)))
         if snapshot["scope_revoked"]:
@@ -195,6 +204,8 @@ class PoolService:
                 snapshot = self._working_snapshot(db, case_id)
         if not state:
             return dict(**case, case_id=case_id, stage="legacy", revision=0, progress=None)
+        progress = json.loads(progress[0]) if progress else None
+        self._filter_secop(case_id, state["stage"], snapshot, progress)
         case["subject"] = case["subject"] or snapshot.get("subject", "")
         state.setdefault("review_imported", False)
         state.setdefault("previous_draft", "")
@@ -202,16 +213,43 @@ class PoolService:
         pdf = pdf_capabilities() if approved else {}
         return dict(**state, **case, draft=snapshot.get("text", ""),
                     office_layouts=office_layouts(snapshot, state, self.store.root),
-                    progress=json.loads(progress[0]) if progress else None,
+                    progress=progress,
                     requests=snapshot.get("requests", []), checks=snapshot.get("checks", {}),
                     reading=snapshot.get("reading", {}),
                     scope_revoked=snapshot.get("scope_revoked", False),
                     identification_warnings=snapshot.get("identification_warnings", []),
+                    document_zip_url=(f"/api/cases/{case_id}/pool/document.zip"
+                                      if approved and snapshot.get("annexes") else None),
                     document_url=(f"/api/cases/{case_id}/pool/document.docx"
                                   if approved else None),
                     document_pdf_url=(f"/api/cases/{case_id}/pool/document.pdf"
                                       if pdf.get("pdf_available") else None),
                     document_pdf_error=pdf.get("error"))
+
+    def _filter_secop(self, case_id, stage, snapshot, progress):
+        """Revalidar el alcance también al abrir un borrador importado al pool."""
+        rows = snapshot.get("requests", [])
+        steps = (progress or {}).get("requests", [])
+        if not (any("secop_lookups" in row for row in rows)
+                or any("secop_pending" in step for step in steps)):
+            return
+        scope = snapshot.get("allowed_collection_ids")
+        hidden = (snapshot.get("scope_revoked") or snapshot.get("stale") or scope is None
+                  or self.library is None or self.library.scope_revoked(case_id, scope))
+        ids = {e["source_id"] for row in rows for e in row.get("secop_lookups", [])
+               if e.get("source_id")}
+        if ids and not hidden and self.library.visible_source_ids(case_id, ids) != ids:
+            hidden = True
+        visible = set()
+        for row in rows:
+            if hidden or row.get("stale") or row.get("scope_reduced"):
+                row.pop("secop_lookups", None)
+            else:
+                visible.add(row["id"])
+        for step in steps:
+            if (stage != "preparing" or progress.get("status") != "running"
+                    or step.get("id") not in visible):
+                step.pop("secop_pending", None)
 
     def record_progress(self, case_id, stage, revision, worker, progress, *, begin, output=None):
         body = _dump(dict(**progress, updated_at=now()))
@@ -312,6 +350,18 @@ class PoolService:
             ids = [r["id"] for r in requests]
             if not (snapshot.get("text") or "").strip() or not ids or len(set(ids)) != len(ids):
                 raise ValueError("El borrador necesita texto y peticiones identificadas.")
+            if stage == "integration":
+                old = state["snapshot"]
+                for key in ("annexes", "annex_confirmation"):
+                    if key in old:
+                        snapshot[key] = old[key]
+                previous = {r["id"]: r for r in old["requests"]}
+                for row in requests:
+                    if row["id"] in previous and "paragraphs" not in row:
+                        prior = previous[row["id"]]
+                        remember_citations(prior)
+                        row["annex_citations"] = prior.get("annex_citations", [])
+            refresh_selection(self, case_id, snapshot, state["tasks"])
             if stage == "preparing":
                 state["initial_draft"] = snapshot["text"]
                 state["stage"] = "initial_review"
@@ -348,6 +398,7 @@ class PoolService:
                 db.execute("INSERT OR IGNORE INTO case_pool_previous_review VALUES (?,?)",
                            (case_id, _dump(state["snapshot"])))
                 state["previous_draft"] = state["snapshot"].get("text", "")
+            refresh_selection(self, case_id, snapshot, state["tasks"], importing=True)
             state.update(stage="initial_review", snapshot=snapshot, review_imported=True,
                          initial_draft=state["initial_draft"] or snapshot["text"], error=None)
             _event(state, "review_imported", actor)
@@ -381,10 +432,12 @@ class PoolService:
                 raise ValueError("Modifica la respuesta o sus faltantes antes de guardar.")
             if previous["answer"] != answer:
                 # The old paragraph spans describe the superseded wording.
+                remember_citations(row)
                 row.pop("paragraphs", None)
             row.update(**revised, gap="\n".join(gaps))
             row["human_review"] = dict(actor_id=actor, reason=reason, created_at=now())
             snapshot["text"] = reply_text(snapshot["requests"], snapshot.get("letter"))
+            refresh_selection(self, case_id, snapshot, state["tasks"])
             _event(state, "request_reviewed", actor, request_id=request_id,
                    before=previous, after=revised, reason=reason)
         return self.get(case_id)
@@ -537,6 +590,58 @@ class PoolService:
             raise KeyError("No se encontró el soporte en este expediente.")
         return row
 
+    def _annex_review(self, case_id, *, approved=False):
+        with self.store.connect() as db:
+            db.execute("BEGIN")
+            self._case(db, case_id)
+            state = self._stored(db, case_id)
+        if not state or state["stage"] not in ("initial_review", "final_review", "approved"):
+            raise Conflict("Los anexos estarán disponibles durante la revisión administrativa.")
+        if approved and state["stage"] != "approved":
+            raise Conflict("El paquete estará disponible después de la aprobación final.")
+        snapshot = state["snapshot"]
+        plan = make_plan(self, case_id, snapshot, state["tasks"])
+        if state["stage"] == "approved":
+            check_selection(snapshot, plan)
+        return state, plan
+
+    def annexes(self, case_id):
+        state, plan = self._annex_review(case_id)
+        snapshot = state["snapshot"]
+        ids, changed = saved_selection(snapshot, plan)
+        if changed:
+            plan.notice("", "Cambió un anexo. Revisa y guarda la selección.")
+        approved = state["stage"] == "approved"
+        return dict(stage=state["stage"], revision=state["revision"],
+                    attachment_options=plan.select(ids) if approved else plan.options,
+                    attachment_source_ids=ids, annex_notices=[] if approved else plan.notices,
+                    needs_confirmation=changed)
+
+    def preview_annex(self, case_id, source_id):
+        state, plan = self._annex_review(case_id)
+        if state["stage"] == "approved" and source_id not in saved_selection(
+            state["snapshot"], plan
+        )[0]:
+            raise KeyError("Este anexo no forma parte del oficio aprobado.")
+        content = plan.read(source_id)
+        return plan.select([source_id])[0]["filename"], content
+
+    def select_annexes(self, case_id, actor, revision, ids):
+        _admin(actor)
+        with self._change(case_id, revision, "initial_review", "final_review") as (_, state):
+            snapshot = state["snapshot"]
+            plan = make_plan(self, case_id, snapshot, state["tasks"])
+            set_selection(snapshot, plan, ids)
+            _event(state, "annexes_selected", actor, attachment_source_ids=ids)
+        return self.get(case_id)
+
+    def approved_package(self, case_id):
+        state, plan = self._annex_review(case_id, approved=True)
+        selected = check_selection(state["snapshot"], plan)
+        if not selected:
+            raise Conflict("El oficio aprobado no tiene anexos seleccionados.")
+        return self.get(case_id), selected, plan
+
     def approve(self, case_id, actor, revision):
         _admin(actor)
         with self._change(case_id, revision, "final_review") as (_, state):
@@ -544,7 +649,12 @@ class PoolService:
                 raise Conflict("Quedan faltantes en el borrador. Devuelve los puntos a la bolsa.")
             if any(not (r.get("answer") or "").strip() for r in state["snapshot"]["requests"]):
                 raise Conflict("Cada petición necesita una respuesta antes de aprobar el borrador.")
-            xml_text(state["snapshot"]["text"])
+            snapshot = state["snapshot"]
+            if snapshot.get("annexes") or snapshot.get("annex_confirmation"):
+                plan = make_plan(self, case_id, snapshot, state["tasks"])
+                for item in check_selection(snapshot, plan):
+                    plan.read(item["source_id"])
+            xml_text(snapshot["text"])
             state.update(stage="approved", approved_at=now())
             _event(state, "approved", actor)
         return self.get(case_id)

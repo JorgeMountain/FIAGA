@@ -7,6 +7,7 @@ import {analysisErrorDetail,failedDrafts,failedRequests,hasCompleteMapping,retry
 import {stageProgress} from './stage-progress.js?v=stage-progress1';
 import {responseReading} from './response-reading.js?v=reading-confirmation1';
 import {responseSourcePanel,responseSources} from './fiaga-response-sources.js';
+import {requestSecopPanel} from './secop-lookups.js';
 
 const draftingLabels={planificar:'Organizando la respuesta',redactar:'Redactando',comprobar:'Comprobando la respuesta',ajustar_citas:'Ajustando citas',recomprobar:'Comprobando ajustes'};
 
@@ -91,6 +92,8 @@ export function redactionRows(current,job={},mapping={},drafts={},review={},opti
     else if(job.status==='starting'){message='Recuperando el expediente y comprobando sus fuentes.';}
     else if(!['running','starting'].includes(job.status)){message='La respuesta aún no está disponible. Puedes continuar la preparación.';}
     const item={request,index,finding,row,draft,paragraphs,pending,stale,tone,label,message,draftActive,sourceActive,source,preview};
+    // La ficha vigente puede explicar por qué el borrador anterior quedó desactualizado.
+    item.hideSecop=Boolean(job.stale||savedRow?.stale||savedRow?.scope_reduced||review.stale||review.scope_revoked);
     if(options.fiaga)item.sources=responseSources(item);
     return item;
   });
@@ -139,7 +142,7 @@ function poolPending(item,queueRetry,selectedChunk=null){
     const guide=pendingGuidance(p);
     const spec=quickConfirmSupport(item.row,item.finding,p,selectedChunk);
     if(spec&&allowsBulkQuickConfirm(p))quickItems.push(p.id);
-    const secopBtn=suggestsExternalSecop(item,p)
+    const secopBtn=item.allowManualSecop&&suggestsExternalSecop(item,p)
       ?`<button type="button" class="fiaga-confirm-btn fiaga-external-btn" data-action="fiaga-external-search" data-provider="secop_ii" data-index="${item.index}" data-pending="${esc(p.id)}">Buscar en SECOP</button>`
       :'';
     let actionHtml='';
@@ -176,11 +179,14 @@ function contextPanel(current,item,mapping,options){
   const original=`/api/cases/${encodeURIComponent(current.id)}/original`;
   const returnButton=position=>`<button type="button" class="text-button redaction-return" data-action="live-response-return${position==='end'?'-end':''}" data-request-id="${esc(r.id)}" data-index="${i}" aria-controls="request-${i}">${icon('arrow-left')}Volver a la petición ${i+1}</button>`;
   const staleMessage=finding&&!mapping.stale&&!mapping.scope_revoked?'La respuesta guardada necesita actualizarse. Puedes consultar los respaldos de la búsqueda vigente.':'Las fuentes cambiaron. Estos resultados son anteriores y necesitan actualizarse.';
-  const sourceFeedback=(stale?'':secondaryChecksNote(finding?.secondary_source_checks))+analysisErrorDetail(finding);
+  const hideSecop=item.hideSecop||mapping.stale||mapping.status==='stale'||mapping.scope_revoked||finding?.stale||finding?.scope_revoked;
+  const secop=requestSecopPanel(mapping,r.id,current.id,{stale:hideSecop,refineIndex:options.fiaga?i:null});
+  const sourceFeedback=(options.fiaga?'':secop)+(stale?'':secondaryChecksNote(finding?.secondary_source_checks))+analysisErrorDetail(finding);
   if(options.fiaga){
-    const pendingHtml=poolPending(item,options.queueRetry,options.selectedChunk);
+    const allowManualSecop=!stale&&!hideSecop&&!secop;
+    const pendingHtml=poolPending({...item,allowManualSecop},options.queueRetry,options.selectedChunk);
     const hasInlineSecop=pendingHtml.includes('data-action="fiaga-external-search"');
-    const secopLink=!hasInlineSecop&&suggestsExternalSecopForRequest(item)
+    const secopLink=allowManualSecop&&!hasInlineSecop&&suggestsExternalSecopForRequest(item)
       ?`<div class="fiaga-secop-shortcut"><button type="button" class="text-button" data-action="fiaga-external-search" data-provider="secop_ii" data-index="${i}">Consultar contrato en SECOP II</button></div>`
       :'';
     const panelRetry=item.tone==='error'&&options.canRetry&&options.retryAction&&!pendingHtml.includes('data-action="live-resume"')
@@ -189,7 +195,7 @@ function contextPanel(current,item,mapping,options){
       <div class="redaction-panel-heading"><h2 id="redaction-context-title" tabindex="-1" data-workflow-focus="source-context">Fuentes y pendientes</h2>${returnButton('start')}</div>
       <div class="redaction-context-body"><div class="redaction-context-request" role="status"><strong>Petición ${i+1} · ${esc(r.title)}</strong></div>
         ${stale?`<p class="redaction-pending-summary">${esc(staleMessage)}</p>`:''}
-        ${pendingHtml}${panelRetry}
+        ${secop}${pendingHtml}${panelRetry}
         ${responseSourcePanel(current.id,item,options.selectedChunk,sourceNotice)}
         ${secopLink}
         ${retrievalCoverage(mapping)}${sourceFeedback}

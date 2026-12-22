@@ -3,6 +3,7 @@
 import json
 import logging
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import APIRouter
@@ -41,6 +42,16 @@ class PreparationService:
             install_publication_notices(conn, "preparations")
 
     def get(self, case_id):
+        # No publicar el final intermedio de una corrida que todavía tiene un relevo.
+        with self.lock:
+            result = self._read(case_id)
+            if case_id in self.active and (
+                case_id in self.wake_requests or case_id in self.wake_requested
+            ):
+                return {**result, "status": "running", "queued_followup": True, "error": None}
+            return result
+
+    def _read(self, case_id):
         case = self.cases.get(case_id)
         with self.cases.connect() as conn:
             row = conn.execute(
@@ -95,6 +106,7 @@ class PreparationService:
         retry_failed_only=False,
         target_request_ids=None,
         force_redraft_targets=False,
+        external_targets=None,
     ):
         with self.lock:
             self.cases.assert_open(case_id)
@@ -108,6 +120,8 @@ class PreparationService:
             if targets:
                 valid_ids = {r["id"] for r in case["identification"]["requests"]}
                 targets = [rid for rid in targets if rid in valid_ids]
+                if not targets:
+                    raise Conflict("La petición seleccionada ya no existe.")
             if case_id in self.active:
                 # Si llega una actualización dirigida (p. ej. un segundo respaldo SECOP II)
                 # mientras otra preparación está activa, encolamos TANTO los destinos activos
@@ -119,6 +133,7 @@ class PreparationService:
                     if existing_wake is None:
                         self.wake_requests[case_id] = {
                             "targets": combined,
+                            "external": set(targets) if targets else None,
                             "force_redraft": bool(
                                 (force_redraft_targets and targets)
                                 or previous.get("force_redraft_targets")
@@ -130,6 +145,10 @@ class PreparationService:
                             existing_wake["targets"].update(combined)
                         else:
                             existing_wake["targets"] = None
+                        if existing_wake["external"] is not None and targets:
+                            existing_wake["external"].update(targets)
+                        else:
+                            existing_wake["external"] = None
                         existing_wake["force_redraft"] = bool(
                             existing_wake["force_redraft"]
                             or (force_redraft_targets and targets)
@@ -158,7 +177,8 @@ class PreparationService:
                 and not previous.get("draft_error_ids")
             ):
                 mapping = self.sources.get(case_id)
-                if mapping["status"] == "ready" and not mapping["stale"]:
+                if (mapping["status"] == "ready" and not mapping["stale"]
+                        and not self.sources.requires_external(case, mapping)):
                     return previous
             job = dict(
                 case_id=case_id,
@@ -170,6 +190,7 @@ class PreparationService:
                 retry_analysis=retry_analysis,
                 retry_failed_only=retry_failed_only,
                 target_request_ids=targets,
+                external_targets=external_targets,
                 force_redraft_targets=bool(force_redraft_targets and targets),
                 initial_review_revision=initial_revision,
             )
@@ -217,6 +238,7 @@ class PreparationService:
 
     @track_case("preparation", "job")
     def run(self, job):
+        started = time.monotonic()
         case_id, version = job["case_id"], job["version"]
         # ThreadPoolExecutor can queue the callback before failing to start a thread.
         # Wait for submit's outcome so a rejected attempt cannot overwrite a later retry.
@@ -238,6 +260,8 @@ class PreparationService:
                         retry_analysis=job.get("retry_analysis", False),
                         retry_failed_only=job.get("retry_failed_only", False),
                         target_request_ids=targets or None,
+                        **({"external_targets": job["external_targets"]}
+                           if job.get("external_targets") is not None else {}),
                     )
             mapping = self.wait(self.sources, job)
             if mapping.get("stale") or mapping["status"] not in {"ready", "error"}:
@@ -247,11 +271,25 @@ class PreparationService:
             draft_scope_targets = list(targets) if (targets and retained_scope) else []
             draft_scope_set = set(draft_scope_targets)
             force_redraft_set = set(targets) if (force_redraft and targets) else set()
+            changes = set(mapping.get("secop_changed_request_ids", []))
+            review_changed = set()
+            if changes or force_redraft_set:
+                # Capturar las ediciones antes de sincronizar el mapa. La sincronización
+                # puede invalidar una aprobación anterior sin autorizar reescribir el texto.
+                saved = {row["request_id"]: row for row in self.reviews.store.list(case_id)}
+                force_redraft_set.update(changes.intersection(saved))
+                protected = {
+                    rid for rid, old in saved.items()
+                    if old.get("edited_by") or old.get("status") == "approved"
+                }
+                review_changed = changes & protected
+                force_redraft_set.difference_update(protected)
+                force_redraft = bool(force_redraft_set)
             if draft_scope_targets and hasattr(self.drafts, "rebind_retained"):
                 self.drafts.rebind_retained(
                     case_id, version, target_request_ids=draft_scope_targets
                 )
-            self.save(job, stage="points")
+            self.save(job, stage="points", first_local_ms=mapping.get("first_local_ms"))
             # start ya proyecta la revisión con permisos y originales verificados.
             # drafts.start vuelve a validar las entradas antes de enviar nada.
             with operation("preparation.points"):
@@ -293,6 +331,11 @@ class PreparationService:
                         ),
                     )
                 draft = self.wait(self.drafts, job)
+                if "draft_ms" not in job and any(
+                    r.get("draft", {}).get("paragraphs") for r in draft.get("results", [])
+                    if r.get("draft")
+                ):
+                    job["draft_ms"] = round((time.monotonic() - started) * 1000)
                 if draft.get("stale"):
                     raise ValueError(
                         draft.get("error") or "La preparación cambió durante la redacción."
@@ -308,7 +351,10 @@ class PreparationService:
                         ),
                     )["requests"]
                 force_redraft = False
-            waiting = [r["request_id"] for r in rows if not r["paragraphs"]]
+            waiting = [r["request_id"] for r in rows if not r["paragraphs"]
+                       or r["request_id"] in review_changed
+                       or findings.get(r["request_id"], {}).get("secop_pending")
+                       or findings.get(r["request_id"], {}).get("tabular_result")]
             errors = [
                 r["request_id"] for r in mapping.get("results", []) if r.get("status") == "error"
             ]
@@ -345,10 +391,10 @@ class PreparationService:
             self.save(job, status="error", error=user_error(exc))
         finally:
             with self.lock:
-                self.active.discard(case_id)
                 wake = case_id in self.wake_requested
                 self.wake_requested.discard(case_id)
                 queued = self.wake_requests.pop(case_id, None)
+                self.active.discard(case_id)
                 if not self.stop.is_set():
                     if queued is not None:
                         q_targets = (
@@ -361,6 +407,9 @@ class PreparationService:
                             self.cases.get(case_id)["version"],
                             retry_analysis=queued["retry_analysis"],
                             target_request_ids=q_targets,
+                            external_targets=(
+                                sorted(queued["external"]) if queued["external"] else None
+                            ),
                             force_redraft_targets=queued["force_redraft"],
                         )
                     elif wake:

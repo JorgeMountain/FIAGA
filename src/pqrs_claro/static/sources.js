@@ -1,5 +1,6 @@
 import { el, button, dateLabel, textLines } from "./ui.js";
 import { createVerifications } from "./verifications.js";
+import { requestSecopPanel } from "./recorrido/secop-lookups.js";
 import { watchSourceScope, announceScopeReduction, syncLegacySelection } from "./source-scope.js";
 
 function driveUrl(value) {
@@ -633,6 +634,7 @@ export function createSources({
       ).length;
     const isRunning = mapping?.status === "running";
     const stale = mapping?.stale || mapping?.status === "stale";
+    const canSearch = searchableCount > 0 || Boolean(mapping?.secop_eligible);
     const requests = current.identification?.requests || [];
     const results = mapping?.results || [];
     const selected =
@@ -674,7 +676,9 @@ export function createSources({
           el(
             "strong",
             {},
-            `${searchableCount} ${searchableCount === 1 ? "fuente para consultar" : "fuentes para consultar"}`,
+            !searchableCount && mapping?.secop_eligible
+              ? "SECOP II disponible para consulta automática"
+              : `${searchableCount} ${searchableCount === 1 ? "fuente para consultar" : "fuentes para consultar"}`,
           ),
           " en este expediente. Los oficios de estilo y las fuentes reemplazadas se conservan en la biblioteca, pero no se usan como evidencia en esta búsqueda.",
         ),
@@ -693,7 +697,7 @@ export function createSources({
             "primary",
             {
               disabled:
-                state.busy || state.loading || isRunning || !searchableCount,
+                state.busy || state.loading || isRunning || !canSearch,
             },
           ),
           smallButton("Agregar fuente", () => uploadDialog(), "secondary", {
@@ -780,15 +784,15 @@ export function createSources({
           el(
             "h3",
             {},
-            searchableCount
+            canSearch
               ? "El siguiente paso es buscar"
               : "Primero, agrega los documentos de consulta",
           ),
           el(
             "p",
             {},
-            searchableCount
-              ? "La búsqueda recorrerá cada solicitud confirmada. Aquí verás los respaldos, las comprobaciones pendientes y los problemas de lectura."
+            canSearch
+              ? "La búsqueda recorrerá cada solicitud confirmada y consultará SECOP II automáticamente cuando corresponda."
               : "Carga normas o soportes del expediente y revisa su procedencia. Necesitas al menos una fuente de consulta que no esté marcada como reemplazada.",
           ),
           isDemo
@@ -800,7 +804,7 @@ export function createSources({
       );
       return panel;
     }
-    if (results.length) {
+    if (results.length || (isRunning && !stale && !mapping.scope_revoked && Object.keys(mapping.secop_pending || {}).length)) {
       panel.append(
         el(
           "div",
@@ -853,6 +857,9 @@ export function createSources({
       selector.value = selected?.id || "";
       panel.append(field("Solicitud que quieres comprobar", selector));
       const result = results.find((item) => item.request_id === selected?.id);
+      const secop = selected && requestSecopPanel(mapping, selected.id, current.id);
+      const activity = secop ? el("div") : null;
+      if (activity) activity.innerHTML = secop;
       if (selected)
         panel.append(
           el(
@@ -864,6 +871,7 @@ export function createSources({
               { className: "evidence-request-description" },
               selected.description,
             ),
+            activity,
             result
               ? resultView(result)
               : el(

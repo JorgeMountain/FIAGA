@@ -16,6 +16,7 @@ from .intake_drafting import drafting_context
 from .models import DomainError
 from .performance_metrics import operation, submit_context, track_case
 from .procedure_scope import PROCEDURE_SCOPE_POLICY_HASH
+from .secop_partial import partial_answer
 from .service import user_error
 from .source_context import build_source_requests
 from .source_library import SourceScopeError, digest
@@ -28,6 +29,57 @@ from .storage import Conflict, now
 
 DRAFT_VERSION = 30
 PILOT_DRAFT_VERSION = 31
+
+
+def _secop_partial_state(request, finding):
+    """Permitir un borrador parcial únicamente con citas verificadas de esta petición."""
+    logs = finding.get("secop_lookups", [])
+    if not request or not finding.get("supports") or finding.get("status") == "error":
+        return None
+    from .tabular_answers import table_paragraphs
+
+    tables = table_paragraphs(finding)
+    if not tables and (not logs or not (
+        finding.get("secop_pending") or any(t.get("incomplete") for t in logs)
+    )):
+        return None
+    draft = (
+        partial_answer(request, {**finding, "secop_pending": True}, with_matrix=True)
+        if tables else partial_answer(request, finding)
+    )
+    if tables:
+        draft = draft or {"paragraphs": [], "pending": list(finding.get("missing", [])),
+                          "status": "needs_evidence"}
+        draft["paragraphs"].extend(tables)
+    if draft is None:
+        return None
+    verified = {
+        entry["source_id"] for entry in logs
+        if entry.get("status") == "verified" and entry.get("source_id")
+    }
+    if tables:
+        verified.update(s["source_id"] for s in finding["supports"] if s.get("tabular_query"))
+    supports = {s["chunk_id"]: s["source_id"] for s in finding["supports"]}
+    if not draft.get("paragraphs"):
+        return None
+    for paragraph in draft["paragraphs"]:
+        cited = set(paragraph.get("cited_chunk_ids") or [])
+        if (not paragraph.get("text", "").strip() or not cited <= supports.keys()
+                or not any(supports[cid] in verified for cid in cited)):
+            return None
+    reason = next(
+        (p["description"] for p in draft.get("pending", []) if p.get("description")),
+        "Completar la verificación de SECOP II antes de aprobar la respuesta.",
+    )
+    return {
+        "draft": draft,
+        "checks": {
+            "status": "needs_changes",
+            "issues": [{"code": "tabular_pending" if tables else "secop_pending",
+                        "description": reason, "paragraph_index": None}],
+            "local_checks": [],
+        },
+    }
 
 
 class _InputsChanged(Exception):
@@ -93,6 +145,18 @@ class DraftService:
                 "initial_review_revision": initial["revision"],
                 "initial_review_status": initial["status"],
             }
+        # Una comprobación de la misma ficha en otra hora no cambia las citas.
+        # Los estados, versiones, pendientes y documentos siguen formando parte
+        # de la huella. El historial de envíos queda en el mapa de fuentes.
+        findings = []
+        for result in source_run.get("results", []):
+            if result.get("secop_lookups"):
+                result = {**result, "secop_lookups": [
+                    {k: v for k, v in trace.items() if k not in {
+                        "operation_id", "queried_at", "duration_ms", "attempts", "duplicate"
+                    }} for trace in result["secop_lookups"]
+                ]}
+            findings.append(result)
         return digest(
             {
                 **initial_inputs,
@@ -101,8 +165,10 @@ class DraftService:
                 "case_status": case["status"],
                 **({"corrected_reference_date": case["corrected_reference_date"]}
                    if "corrected_reference_date" in case else {}),
-                "source_run_id": source_run.get("id"),
-                "source_results": source_run.get("results", []),
+                "source_run_id": source_run.get("evidence_run_id", source_run.get("id")),
+                "source_results": findings,
+                **({"secop_partial_version": 2}
+                   if any(f.get("secop_pending") for f in findings) else {}),
                 "source_fingerprint": source_run.get("fingerprint"),
                 "model": self.settings.model,
                 "draft_version": (PILOT_DRAFT_VERSION
@@ -308,6 +374,8 @@ class DraftService:
                         )
                     seen.add(chunk_id)
                     extra = {"reason": support.get("reason", ""), "role": support.get("role")}
+                    if support.get("tabular_query") and chunk.get("lane") == "tabular":
+                        extra["tabular_query"] = support["tabular_query"]
                     if support.get("ocr_vision_verified") and support.get("ocr_verification"):
                         extra["needs_review"] = False
                         extra["ocr_vision_verified"] = True
@@ -383,6 +451,16 @@ class DraftService:
                     "supports": supports,
                     "candidate_documents": documents,
                 }
+                if finding.get("secop_lookups"):
+                    # Solo el generador local necesita identificar las fichas
+                    # verificadas. Los candidatos se conservan en el mapa original.
+                    reconciled[finding["request_id"]]["secop_lookups"] = [
+                        {k: entry[k] for k in ("source_id", "status", "query", "incomplete",
+                                              "listing") if k in entry}
+                        for entry in finding["secop_lookups"]
+                        if entry.get("status") == "verified"
+                        and entry.get("source_id") in selected_ids
+                    ]
             case["allowed_collection_ids"] = self.library.linked_collections(case_id)
             return case, source_run, reconciled, fingerprint, by_chunk
 
@@ -513,7 +591,10 @@ class DraftService:
                 review_snapshots = {rid: self._review_input(rows[rid]) for rid in findings}
                 if not findings:
                     return self.get(case_id)
-            if not self.settings.api_key and self.engine is None:
+            if not self.settings.api_key and self.engine is None and any(
+                _secop_partial_state(request, findings[request["id"]]) is None
+                for request in case["identification"]["requests"] if request["id"] in findings
+            ):
                 raise ValueError("Falta configurar OpenAI para preparar los borradores.")
             previous = self.store.latest(case_id)
             if (
@@ -614,7 +695,9 @@ class DraftService:
                 and item.get("kind") != "document"
             ):
                 continue
-            return False
+            # El pendiente sigue impidiendo aprobar. Solo el texto determinista
+            # con respaldos de la ficha oficial puede franquear este control.
+            return _secop_partial_state(row.get("request_snapshot"), finding) is not None
         return True
 
     @staticmethod
@@ -748,7 +831,7 @@ class DraftService:
             from .draft_graph import build_draft_graph
 
             engine = self.engine
-            if engine is None:
+            if engine is None and self.settings.api_key:
                 owned_engine = engine = OpenAIDraftEngine(
                     self.settings.api_key, self.settings.model,
                     procedure_scope_pilot=self.settings.procedure_scope_pilot,
@@ -799,6 +882,7 @@ class DraftService:
                 # Absent and empty decisions have identical meaning in both draft modes.
                 finding.setdefault("human_decisions", [])
                 state = {}
+                partial = None
 
                 def validate_inputs():
                     self._ensure_current(case["id"], run["fingerprint"], finding)
@@ -829,7 +913,7 @@ class DraftService:
                         request,
                         finding,
                         state,
-                        suppress_on_hard_pending=getattr(
+                        suppress_on_hard_pending=partial is None and getattr(
                             self.settings, "draft_with_advisory_checks", False
                         ),
                     )
@@ -843,6 +927,14 @@ class DraftService:
 
                 try:
                     check_inputs()
+                    partial = _secop_partial_state(request, finding)
+                    # Las coincidencias ambiguas solo pertenecen al seguimiento
+                    # de fuentes, nunca a las entradas del redactor ni a su caché.
+                    finding.pop("secop_lookups", None)
+                    if partial is not None:
+                        state = partial
+                        check_inputs()
+                        return result_with_timings()
                     with SqliteSaver.from_conn_string(
                         str(self.settings.data_dir / "draft_checkpoints.sqlite")
                     ) as saver:

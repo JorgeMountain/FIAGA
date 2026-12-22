@@ -1,3 +1,4 @@
+@import "./annexes.css";
 .document-workspace{max-width:1180px;margin:0 auto}
 .document-heading{display:flex;align-items:start;justify-content:space-between;gap:20px;margin-bottom:20px;padding:0;background:transparent;border:0}
 .document-heading h1{margin:6px 0;font-size:clamp(24px,2.4vw,34px)}

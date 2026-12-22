@@ -1,3 +1,4 @@
+@import "./secop-lookups.css";
 .breadcrumb svg {vertical-align: -.16em; margin-right: .15rem;}
 .exp-origin, .exp-stage, .reader-name, .reader-original, .reader-tools nav {
   display: inline-flex; align-items: center; gap: .4rem;

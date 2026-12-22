@@ -9,7 +9,7 @@ La generación no vuelve a consultar a la IA ni reescribe la respuesta. Tampoco 
 1. Terminar **6. Revisar y aprobar**: todas las respuestas deben tener una aprobación vigente. Los cambios y aportes locales pendientes deben guardarse y pasar por la revisión correspondiente, o descartarse expresamente.
 2. Pulsar **Continuar a generar oficio** o abrir **7. Generar oficio**. Si falta una aprobación, la pantalla indica qué solicitud requiere atención.
 3. Comprobar el **membrete activo** y completar ciudad, fecha del oficio, destinatario, asunto y nombre y cargo de quien suscribe. Con el membrete institucional configurado, institución y dependencia quedan fijadas como Universidad de Antioquia y Facultad de Ingeniería. El asunto y destinatario identificados se proponen para revisar; la fecha se inicia con el día local del equipo y puede corregirse. El contacto y los números de oficio y petición son opcionales. Los nombres de quienes preparan y suscriben quedan vacíos para diligenciarlos.
-4. Indicar quién prepara el documento y elegir los anexos que se incluirán. Solo se ofrecen originales citados por las respuestas aprobadas; no se adjunta automáticamente toda la biblioteca.
+4. Indicar quién prepara el documento y elegir los anexos que se incluirán. El [gestor de anexos](GESTOR_ANEXOS.md) ofrece originales y documentos preparados a partir de las fuentes de cada petición.
 5. Pulsar **Preparar vista previa** y comprobar los datos, las respuestas, sus referencias y los anexos elegidos.
 6. Pulsar **Generar Word y PDF**. El sistema crea el Word, lo convierte a PDF y comprueba el contenido antes de habilitar las descargas.
 7. Revisar las páginas del PDF y descargar Word, PDF o el paquete con ambos archivos y los anexos seleccionados.
@@ -38,7 +38,7 @@ La transcripción de lo solicitado seguida de «Respuesta» toma como referencia
 
 El oficio no incluye las discusiones internas sobre pendientes, los hallazgos del evaluador ni las notas de aprobación. La aplicación conserva esa trazabilidad y las huellas del contenido en el expediente local. Los nombres de archivos internos, rutas de este computador y códigos técnicos no se incorporan como citas del documento.
 
-Los anexos mantienen los bytes del original conservado. El paquete usa nombres seguros y evita sobrescribir dos archivos con nombres iguales. Preparar ese paquete no demuestra que se haya entregado al peticionario.
+Los originales conservan sus bytes. Los archivos generados se cotejan con la versión revisada. El paquete usa nombres seguros y evita sobrescribir dos archivos con nombres iguales. Preparar ese paquete no demuestra que se haya entregado al peticionario.
 
 ## Qué ocurre si cambia algo
 

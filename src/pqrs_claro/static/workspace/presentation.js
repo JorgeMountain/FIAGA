@@ -1,4 +1,5 @@
 import {el,button} from '../ui.js';
+import {requestSecopPanel} from '../recorrido/secop-lookups.js';
 const labels={support_found:'Respaldo encontrado',confirmation_pending:'Confirmación pendiente',document_missing:'Documento faltante',analysis_error:'Error de análisis'};
 const cachedPages=new Map();
 export function documentPanel(state,api,onPage){
@@ -61,6 +62,8 @@ export function responseCards(state,sources,drafts,reviews,actions){
     if(stale)card.append(el('p',{className:'warning-box'},'El texto guardado se conserva. Actualiza su respaldo antes de volver a comprobar y aprobar.'));
     if(finding?.status==='error'||draft?.error)card.append(el('p',{className:'warning-box',role:'alert'},finding?.status==='error'?finding.summary:draft.error));
     if(pending.length)card.append(el('div',{className:'answer-pending'},el('strong',{},`${pending.length} puntos por revisar`),el('ul',{},pending.slice(0,3).map(p=>el('li',{},p.description))),pending.length>3?el('p',{},'Consulta los demás en «Revisar respuesta».'):null));
+    const secop=requestSecopPanel(mapping,r.id,current.id,{stale:stale||row?.scope_reduced});
+    if(secop){const activity=el('div');activity.innerHTML=secop;card.append(activity);}
     const supports=finding?.supports||row?.available_supports||draft?.supports||[];
     const count=new Set(supports.map(s=>s.source_id)).size;
     card.append(el('div',{className:'card-footer'},button(`Ver respaldo · ${count} ${count===1?'documento':'documentos'}`,()=>actions.supports(r,supports),'quiet'),

@@ -1,9 +1,9 @@
 import { el, button, dateLabel } from "./ui.js";
 import { field, detail } from "./review-fields.js";
+import { annexMarkup, syncAnnexes, toggleAttachment } from "./recorrido/annexes.js";
 import {
   textPreview,
   generatedView,
-  sizeLabel,
   officeStatus,
   letterheadView,
 } from "./office-preview.js";
@@ -31,6 +31,23 @@ const fields = [
   ],
   ["subject", "Asunto", 500, true],
 ];
+function officeAnnexes(state, actions) {
+  const { form, data, caseId } = state;
+  const body = el("div");
+  body.innerHTML = annexMarkup(data, form.attachment_source_ids, { caseId, office: true });
+  const title = el("span", {}, "Anexos del paquete · ", el("span", { "data-annex-summary": "" }));
+  const panel = detail(title, body, "office-attachments", state);
+  const sync = () => syncAnnexes(panel, data, form.attachment_source_ids, state.busy);
+  body.onchange = (event) => {
+    if (!event.target.matches("[data-attachment]")) return;
+    form.attachment_source_ids = toggleAttachment(form.attachment_source_ids, event.target);
+    sync();
+    actions.change();
+  };
+  sync();
+  return panel;
+}
+
 function metadataForm(state, actions) {
   const form = state.form;
   const eligible = state.data?.eligible && !actions.hasReviewChanges();
@@ -145,88 +162,7 @@ function metadataForm(state, actions) {
           hint: "Queda en el registro de generación. No reemplaza el nombre que aparece al cierre del oficio.",
         },
       ),
-      detail(
-        `Anexos del paquete · ${form.attachment_source_ids.length} seleccionados`,
-        el(
-          "div",
-          {},
-          el(
-            "p",
-            { className: "small muted" },
-            "Puedes incluir documentos citados por las respuestas aprobadas. El paquete contiene el Word, su PDF y únicamente los archivos que selecciones aquí. Hasta 20 archivos y 200 MB de anexos.",
-          ),
-          (state.data.attachment_options || []).map((item) =>
-            el(
-              "label",
-              { className: "review-choice" },
-              el("input", {
-                type: "checkbox",
-                id: `office-attachment-${item.source_id}`,
-                checked: form.attachment_source_ids.includes(item.source_id),
-                disabled:
-                  disabled ||
-                  (!form.attachment_source_ids.includes(item.source_id) &&
-                    form.attachment_source_ids.length >= 20),
-                onChange: (event) => {
-                  if (event.target.checked)
-                    form.attachment_source_ids.push(item.source_id);
-                  else
-                    form.attachment_source_ids =
-                      form.attachment_source_ids.filter(
-                        (id) => id !== item.source_id,
-                      );
-                  actions.change(true);
-                },
-              }),
-              el(
-                "span",
-                {},
-                el("strong", {}, item.title),
-                el("small", {}, `${item.filename} · ${sizeLabel(item.size)}`),
-              ),
-            ),
-          ),
-          form.attachment_source_ids
-            .filter(
-              (id) =>
-                !(state.data.attachment_options || []).some(
-                  (item) => item.source_id === id,
-                ),
-            )
-            .map((id) =>
-              el(
-                "label",
-                { className: "review-choice" },
-                el("input", {
-                  type: "checkbox",
-                  checked: true,
-                  disabled,
-                  onChange: () => {
-                    form.attachment_source_ids =
-                      form.attachment_source_ids.filter(
-                        (value) => value !== id,
-                      );
-                    actions.change(true);
-                  },
-                }),
-                el(
-                  "span",
-                  {},
-                  "Archivo antes seleccionado que ya no está disponible. Desmárcalo y revisa los anexos vigentes.",
-                ),
-              ),
-            ),
-          !state.data.attachment_options?.length
-            ? el(
-                "p",
-                { className: "muted" },
-                "No hay documentos citados disponibles para adjuntar en este momento.",
-              )
-            : null,
-        ),
-        "office-attachments",
-        state,
-      ),
+      officeAnnexes(state, actions),
       el(
         "p",
         { id: "office-form-state", className: "small muted", role: "status" },

@@ -1,0 +1,50 @@
+.secop-activity {
+  margin: 12px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--color-divider, #ceded8);
+  border-radius: 6px;
+  color: var(--ink, #233a34);
+  background: var(--color-surface-soft, #f7f9f8);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.secop-activity h4 { margin: 0 0 4px; font-size: 13px; font-weight: 600; }
+.secop-lookup { padding: 4px 0; }
+.secop-lookup + .secop-lookup { border-top: 1px solid var(--color-divider, #ceded8); }
+.secop-lookup summary { cursor: pointer; color: var(--color-purple-ink, #52406e); }
+.secop-lookup.is-verified summary { color: var(--color-green, #215944); }
+.secop-activity p, .secop-activity ul { margin: 5px 0; }
+.secop-activity ul { padding-left: 18px; }
+.secop-activity li + li { margin-top: 5px; }
+.secop-activity .secop-meta { color: var(--muted, #52615b); font-size: 12px; }
+.secop-activity .secop-links { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.secop-activity a, .secop-activity .text-button { color: var(--color-blue-ink, #185783); font-size: 13px; }
+.secop-activity .text-button { padding: 4px 0; }
+.secop-coverage { margin: 8px 0; }
+.secop-classification {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border-left: 3px solid var(--color-purple-ink, #52406e);
+  background: var(--color-surface, #fff);
+  font-variant-numeric: tabular-nums;
+}
+.secop-classification strong { color: var(--color-purple-ink, #52406e); }
+.secop-classification p:last-child { margin-bottom: 0; }
+.secop-coverage table {
+  width: 100%;
+  max-width: 26rem;
+  border-collapse: collapse;
+  margin: 8px 0;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.secop-coverage th, .secop-coverage td {
+  padding: 4px 8px;
+  text-align: left;
+  border-bottom: 1px solid var(--color-divider, #ceded8);
+}
+.secop-coverage thead { background: var(--color-green-soft, #e3f1eb); }
+.secop-coverage tbody th { font-weight: 400; }
+.secop-coverage th[scope="col"]:last-child, .secop-coverage td { text-align: right; }
+.secop-coverage .secop-limits { padding-left: 8px; border-left: 3px solid var(--color-control-line, #9db4ab); }

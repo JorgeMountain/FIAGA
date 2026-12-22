@@ -50,14 +50,67 @@ def _table(conn):
     )
 
 
-def get_workspace(service, case_id):
-    case = service.cases.get(case_id)
+def workspace_state(service, case_id):
+    """Leer la selección previa sin inicializar ni editar el espacio de trabajo."""
     with service.reviews_service.store.connect() as conn:
-        _table(conn)
+        if not conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='office_workspace'"
+        ).fetchone():
+            return {"revision": 0}
         saved = conn.execute(
             "SELECT body FROM office_workspace WHERE case_id=?", (case_id,)
         ).fetchone()
-    state = json.loads(saved[0]) if saved else {"revision": 0}
+    return json.loads(saved[0]) if saved else {"revision": 0}
+
+
+def attachment_selection(plan, state):
+    """Una lista guardada vacía es una deselección explícita."""
+    allowed = {item["source_id"] for item in plan.options}
+    ids = state["attachment_source_ids"] if "attachment_source_ids" in state else plan.defaults
+    selected = [sid for sid in ids if sid in allowed]
+    if len(selected) != len(ids):
+        plan.notice("", "Un anexo guardado perdió su respaldo. Revisa la selección actual.")
+    return selected
+
+
+def _edited_attachments(previous, plan, ids):
+    """Solo el guardado que edita las respuestas puede renovar un archivo derivado."""
+
+    def same_point(options, item):
+        return [
+            option
+            for option in options
+            if option["kind"] == item["kind"] and option.get("request_ids") == item["request_ids"]
+        ]
+
+    selected, notices = [], []
+    available = {item["source_id"] for item in plan.options}
+    for item in previous.select(ids):
+        if item["source_id"] in available:
+            selected.append(item["source_id"])
+            continue
+        replacement = None
+        if item["kind"] in {"table", "report", "budget"} and item.get("request_ids"):
+            matches = same_point(plan.options, item)
+            if len(matches) == 1 and len(same_point(previous.options, item)) == 1:
+                replacement = matches[0]
+        if replacement:
+            selected.append(replacement["source_id"])
+            message = "Se actualizó un anexo con la respuesta editada. Revisa el nuevo archivo."
+        else:
+            message = "Se retiró un anexo que perdió su respaldo. Revisa la selección."
+        notices.append({"label": ", ".join(item["labels"]), "message": message})
+    return selected, notices
+
+
+def get_workspace(service, case_id):
+    with service.reviews_service.lock, service.library.lock:
+        return _get_workspace_locked(service, case_id)
+
+
+def _get_workspace_locked(service, case_id):
+    case = service.cases.get(case_id)
+    state = workspace_state(service, case_id)
     identification = case.get("identification") or {}
     metadata = WorkingMetadata.model_validate(
         state.get("metadata")
@@ -72,7 +125,8 @@ def get_workspace(service, case_id):
     letterhead = service._letterhead()
     if letterhead:
         service._letterhead_metadata(metadata, letterhead)
-    rows = service.reviews_service.get(case_id)["requests"]
+    review = service.reviews_service.get(case_id)
+    rows = review["requests"]
     # Las referencias internas permiten reunir el mismo contexto exactamente como
     # en el oficio; esta vista no certifica ni aprueba ese respaldo.
     requests, refs = [], {}
@@ -105,14 +159,14 @@ def get_workspace(service, case_id):
         "signer_role": "Cargo",
     }.items():
         display[key] = display[key] or f"[{label}]"
-    options = _attachment_options(service, case_id, rows)
-    selected = [sid for sid in state.get("attachment_source_ids", []) if sid in options]
+    plan = service.annex_plan(case_id, review)
+    selected = attachment_selection(plan, state)
     document = {
         "metadata": display,
         "petition_subject": identification.get("subject") or "",
         "requests": requests,
         "references": [{"number": n} for n in refs.values()],
-        "attachments": [options[sid] for sid in selected if sid in options],
+        "attachments": plan.select(selected),
     }
     if letterhead:
         document["letterhead"] = letterhead.public()
@@ -124,27 +178,10 @@ def get_workspace(service, case_id):
         "requests": rows,
         "blocks": blocks,
         "letterhead": letterhead.public() if letterhead else None,
-        "attachment_options": list(options.values()),
+        "attachment_options": plan.options,
         "attachment_source_ids": selected,
+        "annex_notices": [*plan.notices, *state.get("annex_notices", [])],
     }
-
-
-def _attachment_options(service, case_id, rows):
-    options = {}
-    for row in rows:
-        cited = {c for p in row["paragraphs"] for c in p.get("cited_chunk_ids", [])}
-        for support in row.get("available_supports", []):
-            if support["chunk_id"] in cited:
-                try:
-                    source = service.library.get(support["source_id"], case_id=case_id)["source"]
-                    options[source["id"]] = {
-                        **{k: source[k] for k in ("title", "filename", "sha256")},
-                        "source_id": source["id"],
-                        "size": service.library.original(source["id"], case_id).stat().st_size,
-                    }
-                except (KeyError, ValueError):
-                    continue
-    return options
 
 
 def save_workspace(service, case_id, body):
@@ -155,7 +192,8 @@ def save_workspace(service, case_id, body):
         ids = [r.request_id for r in body.requests]
         if len(ids) != len(set(ids)):
             raise ValueError("Hay solicitudes repetidas en el documento.")
-        current = reviews.get(case_id)["requests"]
+        review = reviews.get(case_id)
+        current = review["requests"]
         if set(ids) != {r["request_id"] for r in current}:
             raise Conflict("La composición del oficio cambió. Recarga el borrador.")
         if any((case_id, rid) in reviews.active for rid in ids):
@@ -181,16 +219,23 @@ def save_workspace(service, case_id, body):
             service._letterhead_metadata(metadata, letterhead)
         prepared_by_id = {row["request_id"]: row for row, _ in prepared}
         merged_rows = [prepared_by_id.get(row["request_id"], row) for row in current]
-        options = set(_attachment_options(service, case_id, merged_rows))
-        if (
-            len(set(body.attachment_source_ids)) != len(body.attachment_source_ids)
-            or not set(body.attachment_source_ids) <= options
-        ):
-            raise ValueError("Selecciona anexos disponibles entre las fuentes citadas.")
+        edited = {**review, "status": "editing", "requests": merged_rows} if prepared else review
+        plan = service.annex_plan(case_id, edited)
+        selected = body.attachment_source_ids
+        notices = []
+        previous = None
+        if "attachment_source_ids" not in body.model_fields_set:
+            previous = service.annex_plan(case_id, review) if prepared else plan
+            selected = attachment_selection(previous, workspace_state(service, case_id))
+        if prepared and not set(selected) <= {item["source_id"] for item in plan.options}:
+            previous = previous or service.annex_plan(case_id, review)
+            selected, notices = _edited_attachments(previous, plan, selected)
+        plan.select(selected)
         state = {
             "revision": body.revision + 1,
             "metadata": metadata,
-            "attachment_source_ids": body.attachment_source_ids,
+            "attachment_source_ids": selected,
+            "annex_notices": notices,
             "edited_by": body.edited_by,
             "updated_at": now(),
         }

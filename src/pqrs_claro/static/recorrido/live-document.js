@@ -6,6 +6,7 @@ import {deriveDraftReview,draftReviewMarkup} from './draft-review.js?v=draft-wor
 import {createDraftFragment} from './draft-fragment.js?v=draft-workspace1';
 import {icon} from './inbox-icons.js';
 import {draftSettings} from './draft-settings.js?v=draft-workspace1';
+import {syncAnnexes,toggleAttachment} from './annexes.js';
 import {draftProgress} from './stage-progress.js?v=approval-progress1';
 import {actor as managementActor} from './management-ui.js?v=phase2';
 
@@ -153,7 +154,11 @@ export function createFinal({getCase,hasChanges,notice,isVisible,back,onStateCha
     form.onsubmit=e=>{e.preventDefault();void act(s,()=>save(s));};
     s.node.querySelector('#office-actor').addEventListener('change',()=>{s.confirmation=null;status(s);});
     s.node.querySelector('[data-confirm-office]').onchange=e=>{const checked=e.target.checked;try{if(checked&&!onFiagaHandoff)actor(s);s.confirmation=checked?confirmationKey(s):null;s.error='';}catch(error){s.error=error.message;s.confirmation=null;}status(s);};
-    s.node.querySelectorAll('[data-attachment]').forEach(input=>input.onchange=()=>{s.tools.record();w.attachment_source_ids=[...s.node.querySelectorAll('[data-attachment]:checked')].map(e=>e.dataset.attachment);stamp(s);});
+    s.node.querySelectorAll('[data-attachment]').forEach(input=>input.onchange=()=>{
+      s.tools.record();
+      w.attachment_source_ids=toggleAttachment(w.attachment_source_ids,input);
+      stamp(s);
+    });
     s.node.querySelectorAll('[data-meta]').forEach(input=>input.oninput=()=>{
       s.tools.record('meta-'+input.dataset.meta);w.metadata[input.dataset.meta]=input.value;
       const kind={recipient:'recipient',subject:'subject',signer_name:'signer',signer_role:'signer_role'}[input.dataset.meta];
@@ -243,6 +248,7 @@ export function createFinal({getCase,hasChanges,notice,isVisible,back,onStateCha
     s.node.querySelectorAll('[data-command]').forEach(b=>b.disabled=s.busy||readOnly(s)||(b.dataset.command!=='cancel'&&checking>0)||(b.dataset.command==='generate'&&(generated||!canGenerate||!confirmed))||(b.dataset.command==='finalize'&&(!generated||!own)));
     s.node.querySelectorAll('[contenteditable]').forEach(e=>e.contentEditable=s.busy||readOnly(s)?'false':'plaintext-only');
     s.node.querySelectorAll('input:not([data-confirm-office])').forEach(e=>e.disabled=s.busy||readOnly(s));
+    if(s.node.querySelector('[data-attachment-details]'))syncAnnexes(s.node,s.work,s.work.attachment_source_ids,s.busy||readOnly(s));
     s.tools?.refresh();
     if(readOnly(s)){
       s.node.querySelectorAll('[data-tool="save"],[data-tool="add"],[data-tool="remove"],[data-tool="undo"],[data-tool="redo"],[data-tool="replace"],[data-tool="all"]').forEach(e=>e.disabled=true);

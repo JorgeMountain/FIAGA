@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from datetime import datetime
 from typing import Any
 
@@ -15,6 +14,7 @@ from .external_connectors import (
     default_connectors,
     extract_suggested_secop_query,
 )
+from .external_evidence import stage_record
 from .models import DomainError, StrictModel
 from .storage import Conflict
 
@@ -31,12 +31,6 @@ class ExternalImportInput(StrictModel):
     external_id: str = Field(min_length=1, max_length=120)
     request_id: str | None = Field(default=None, max_length=120)
     reprepare: bool = True
-
-
-def _safe_filename(provider_id: str, external_id: str) -> str:
-    prov = re.sub(r"[^A-Za-z0-9_-]+", "_", provider_id.strip()).strip("_-").upper() or "EXT"
-    slug = re.sub(r"[^A-Za-z0-9._-]+", "_", external_id.strip()).strip("._-") or "consulta"
-    return f"{prov}_{slug[:80]}.txt"
 
 
 def external_router(
@@ -128,29 +122,10 @@ def external_router(
             raise DomainError(
                 f"No se encontró el contrato «{body.external_id}» en {conn.label}."
             )
-        evidence_bytes = record["evidence_text"].encode("utf-8")
-        safe_name = _safe_filename(conn.provider_id, record["external_id"])
-        existing_same = [
-            s
-            for s in library.list(case_id)
-            if s.get("case_id") == case_id
-            and s.get("category") == "case_evidence"
-            and s.get("filename") == safe_name
-        ]
-        prior_latest = max(existing_same, key=lambda s: s["version"]) if existing_same else None
-        source = library.add(
-            safe_name,
-            evidence_bytes,
-            title=record["title"],
-            origin=(
-                f"{record['provider_label']} · {record['url']} · "
-                f"Consultado: {record['queried_at']}"
-            ),
-            category="case_evidence",
-            case_id=case_id,
-            document_id=prior_latest["document_id"] if prior_latest else None,
-        )
-        is_duplicate = bool(prior_latest and source["id"] == prior_latest["id"])
+        with library.lock:
+            item = stage_record(library, case_id, conn.provider_id, record)
+            library.store_batch([item])
+        source, is_duplicate = item.source, item.duplicate
         preparation_started = False
         preparation_queued = False
         target_ids = [body.request_id] if body.request_id else None

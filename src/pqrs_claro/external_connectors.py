@@ -7,26 +7,43 @@ para incorporarse como evidencia trazable del expediente en ``SourceLibrary``.
 
 from __future__ import annotations
 
+import os
 import re
+import threading
+import time
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any, Protocol
 
 import httpx
+from dotenv import dotenv_values
 
+from .config import ROOT
 from .models import DomainError
 
 BOGOTA_TZ = timezone(timedelta(hours=-5), "America/Bogota")
 UDEA_NIT = "890980040"
+NIT_FILTER = (
+    "(nit_entidad IN (890980040,8909800408) OR documento_proveedor IN "
+    "('890980040','8909800408','890980040-8','890.980.040-8','890.980.040'))"
+)
 SECOP_II_CONTRATOS_DATASET = "jbjy-vk9h"
 SECOP_II_CONTRATOS_URL = f"https://www.datos.gov.co/resource/{SECOP_II_CONTRATOS_DATASET}.json"
 SECOP_II_DATASET_WEB_URL = f"https://www.datos.gov.co/d/{SECOP_II_CONTRATOS_DATASET}"
+_TOKEN_ENV = "PQRS_CLARO_SOCRATA_APP_TOKEN"
 
 _RE_SECOP_CONTRACT = re.compile(r"\bCO1\.PCCNTR\.?(\d{5,12})\b", re.IGNORECASE)
 _RE_SECOP_PROCESS = re.compile(r"\b(CO1\.(?:BDOS|NTC|REQ)\.\d{5,12})\b", re.IGNORECASE)
 _RE_CONTRACT_CODE = re.compile(
-    r"\b((?:ASCON|EDNOF|CESET|ECON)[A-Z0-9-]{3,20}|\d{6,10}-\d{2,6}-\d{4}|45\d{8})\b",
+    r"\b((?:ASCON|EDNOF|CESET|ECON)(?=[A-Z-]*\d)[A-Z0-9-]{3,20}"
+    r"|\d{6,10}-\d{2,6}-\d{4}|45\d{8})\b",
     re.IGNORECASE,
 )
+
+
+def is_udea(raw):
+    return re.sub(r"[.\s-]", "", str(raw or "")) in (UDEA_NIT, UDEA_NIT + "8")
 
 
 def _format_cop(raw: Any) -> str:
@@ -64,8 +81,9 @@ def _extract_url(raw: Any) -> str:
 
 _RE_EMAIL = re.compile(r"\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b")
 _RE_PERSONAL_ID = re.compile(
-    r"\b(?:c\.?\s*c\.?|c[eé]dula(?:\s+de\s+ciudadan[ií]a)?|identificad[oa]\s+con)\s*"
-    r"(?:n[o°º.]?\s*)?[\d.,-]{5,15}\b",
+    r"\b(?:c\.?\s*[ce]\.?|c[eé]dula(?:\s+de\s+(?:ciudadan[ií]a|extranjer[ií]a))?"
+    r"|identificad[oa]\s+con)[\s:.,#-]*(?:n\.?\s*(?:ro|[uú]mero|[o°º])?[\s:.#-]*)?"
+    r"\d[\d.,-]{4,17}\b",
     re.IGNORECASE,
 )
 _RE_BOILERPLATE_CLAUSE = re.compile(
@@ -99,9 +117,22 @@ _SECOP_STOPWORDS = frozenset(
 )
 
 
+def _strip_contacts(text):
+    text = _RE_PERSONAL_ID.sub(" ", _RE_EMAIL.sub(" ", text))
+    return re.sub(
+        r"\b(?:tel(?:[eé]fono)?|cel(?:ular)?|m[oó]vil|whatsapp|contacto|identificaci[oó]n"
+        r"|documento(?:\s+de\s+(?:identidad|identificaci[oó]n))?|n\.?i\.?t\.?)"
+        r"(?:\s+es)?[\s:#+.()-]*(?:n\.?\s*(?:ro|[uú]mero|[o°º])?[\s:.#-]*)?"
+        r"\d[\d .()-]{5,18}",
+        " ",
+        text,
+        flags=re.I,
+    )
+
+
 def extract_suggested_secop_query(*texts: str) -> str:
     """Extrae el código contractual o términos clave de objeto, entidad y año para SECOP II."""
-    combined = "\n".join(str(t or "") for t in texts if t)
+    combined = _strip_contacts("\n".join(str(t or "") for t in texts if t))
     m_contract = _RE_SECOP_CONTRACT.search(combined)
     if m_contract:
         return f"CO1.PCCNTR.{m_contract.group(1)}"
@@ -112,9 +143,7 @@ def extract_suggested_secop_query(*texts: str) -> str:
 
     # Sin código contractual explícito: depura correos, cédulas y fórmulas de derecho de petición,
     # y prioriza cláusulas del texto completo que mencionen objeto, entidad o convenio + año.
-    sanitized = _RE_EMAIL.sub(" ", combined)
-    sanitized = _RE_PERSONAL_ID.sub(" ", sanitized)
-    sanitized = _RE_BOILERPLATE_CLAUSE.sub(" ", sanitized)
+    sanitized = _RE_BOILERPLATE_CLAUSE.sub(" ", combined)
     segments = [seg.strip() for seg in re.split(r"[\n.;]+", sanitized) if seg.strip()]
 
     ranked: list[tuple[int, int, str]] = []
@@ -168,6 +197,75 @@ class ExternalConnector(Protocol):
     def fetch_by_id(self, external_id: str) -> dict[str, Any] | None: ...
 
 
+@dataclass
+class SecopBudget:
+    """Plazo monotónico compartido por la cola, los filtros y los reintentos."""
+
+    deadline: float
+    attempts: int = 0
+    paused: bool = False
+    cancelled: threading.Event = field(default_factory=threading.Event)
+
+    def remaining(self) -> float:
+        return max(0.0, self.deadline - time.monotonic())
+
+    def timeout_status(self) -> str:
+        if self.attempts:
+            return "timeout"
+        return "circuit_open" if self.paused else "queue_timeout"
+
+
+def _retry_after(value: str | None) -> float:
+    """Retry-After admite segundos o una fecha HTTP en GMT."""
+    if not value:
+        return 0.0
+    try:
+        if value.strip().isdigit():
+            return float(value)
+        return max(0.0, parsedate_to_datetime(value).timestamp() - time.time())
+    except (ValueError, OverflowError, TypeError, OSError):
+        return 0.0
+
+
+class _SocrataGate:
+    """Cupo y pausa compartidos por consultas manuales y automáticas del proceso."""
+
+    def __init__(self) -> None:
+        self._condition = threading.Condition()
+        self._active = 0
+        self._failures = 0
+        self._pause_until = 0.0
+
+    def acquire(self, budget: SecopBudget) -> None:
+        with self._condition:
+            while True:
+                remaining = budget.remaining()
+                pause = self._pause_until - time.monotonic()
+                budget.paused = pause > 0
+                if not remaining or budget.cancelled.is_set():
+                    raise TimeoutError
+                if pause >= remaining:
+                    raise DomainError("SECOP II está en pausa temporal. Intenta más tarde.")
+                if not budget.paused and self._active < 2:
+                    self._active += 1
+                    return
+                self._condition.wait(pause if budget.paused else remaining)
+
+    def release(self, *, failed: bool, pause: float = 0.0) -> None:
+        with self._condition:
+            self._active -= 1
+            self._failures = self._failures + 1 if failed else 0
+            if self._failures >= 3:
+                pause = max(pause, 2.0)
+                self._failures = 0
+            if pause:
+                self._pause_until = max(self._pause_until, time.monotonic() + pause)
+            self._condition.notify_all()
+
+
+_SOCRATA = _SocrataGate()
+
+
 class SecopIIConnector:
     """Conector de solo lectura sobre SECOP II - Contratos Electrónicos (datos.gov.co)."""
 
@@ -181,47 +279,72 @@ class SecopIIConnector:
         endpoint: str = SECOP_II_CONTRATOS_URL,
         timeout: float = 15.0,
         http_get: Any = None,
+        app_token: str | None = None,
     ) -> None:
         self.endpoint = endpoint
         self.timeout = float(timeout)
         self._http_get = http_get
+        self._app_token = (os.getenv(_TOKEN_ENV, "") if app_token is None else app_token).strip()
 
-    def _get_json(self, params: dict[str, Any]) -> list[dict[str, Any]]:
+    def _get_json(
+        self, params: dict[str, Any], *, budget: SecopBudget | None = None
+    ) -> list[dict[str, Any]]:
+        budget = budget or SecopBudget(time.monotonic() + self.timeout)
         headers = {"Accept": "application/json", "User-Agent": "FIAGA-UdeA/1.0"}
-        try:
-            if self._http_get is not None:
-                response = self._http_get(
-                    self.endpoint, params=params, headers=headers, timeout=self.timeout
+        url = httpx.URL(self.endpoint)
+        if (
+            self._app_token
+            and url.scheme == "https"
+            and url.host in {"www.datos.gov.co", "datos.gov.co"}
+            and url.port in (None, 443)
+            and not url.userinfo
+        ):
+            headers["X-App-Token"] = self._app_token
+        for retry in (False, True):
+            try:
+                _SOCRATA.acquire(budget)
+            except TimeoutError:
+                raise DomainError("Se agotó la espera en la cola de SECOP II.") from None
+            failed = True
+            pause = 0.0
+            try:
+                timeout = min(self.timeout, budget.remaining())
+                if not timeout or budget.cancelled.is_set():
+                    failed = False
+                    raise DomainError("Se agotó la espera en la cola de SECOP II.")
+                budget.attempts += 1
+                response = (self._http_get or httpx.get)(
+                    self.endpoint, params=params, headers=headers, timeout=timeout
                 )
-            else:
-                response = httpx.get(
-                    self.endpoint, params=params, headers=headers, timeout=self.timeout
-                )
-        except httpx.TimeoutException as exc:
-            raise DomainError(
-                "La consulta a SECOP II (datos.gov.co) agotó el tiempo de espera. "
-                "Vuelve a intentarlo en unos segundos."
-            ) from exc
-        except httpx.HTTPError as exc:
-            raise DomainError(
-                "No se pudo conectar con SECOP II (datos.gov.co). "
-                "Verifica la conexión a internet e intenta de nuevo."
-            ) from exc
-        if response.status_code != 200:
-            raise DomainError(
-                f"SECOP II respondió con estado HTTP {response.status_code}. "
-                "Intenta de nuevo en unos momentos."
-            )
-        try:
-            data = response.json()
-        except ValueError as exc:
-            raise DomainError("SECOP II devolvió una respuesta ilegible.") from exc
-        return data if isinstance(data, list) else []
+                status = response.status_code
+                if status != 200:
+                    failed = status == 429 or status >= 500
+                    if failed:
+                        pause = _retry_after(getattr(response, "headers", {}).get("Retry-After"))
+                        if status == 429 and not pause:
+                            pause = 2.0
+                        if not retry and 0 < pause < budget.remaining():
+                            continue
+                    raise DomainError(f"SECOP II respondió con estado HTTP {status}.")
+                data = response.json()
+                if not isinstance(data, list) or any(not isinstance(r, dict) for r in data):
+                    raise DomainError("SECOP II devolvió una respuesta inesperada.")
+                failed = False
+                return data
+            except httpx.TimeoutException as exc:
+                raise DomainError("La consulta a SECOP II agotó el tiempo de espera.") from exc
+            except httpx.HTTPError as exc:
+                raise DomainError("No se pudo conectar con SECOP II (datos.gov.co).") from exc
+            except DomainError:
+                raise
+            except ValueError as exc:
+                raise DomainError("SECOP II devolvió una respuesta ilegible.") from exc
+            finally:
+                _SOCRATA.release(failed=failed, pause=pause)
+        raise DomainError("SECOP II no está disponible.")
 
     def _normalize(self, raw: dict[str, Any], *, queried_at: str) -> dict[str, Any]:
-        contract_id = str(
-            raw.get("id_contrato") or raw.get("referencia_del_contrato") or ""
-        ).strip()
+        contract_id = str(raw.get("id_contrato") or "").strip()
         reference = str(raw.get("referencia_del_contrato") or contract_id).strip()
         process_id = str(raw.get("proceso_de_compra") or "").strip()
         entity = str(raw.get("nombre_entidad") or "Entidad estatal no especificada").strip()
@@ -260,7 +383,7 @@ class SecopIIConnector:
             f"Conjunto de datos: {SECOP_II_CONTRATOS_DATASET} ({SECOP_II_DATASET_WEB_URL})",
             f"Enlace del proceso en SECOP II: {url}",
             "",
-            f"ID del contrato SECOP II: {contract_id}",
+            f"ID del contrato SECOP II: {contract_id or 'No registrado'}",
             f"Referencia del contrato: {reference}",
             f"Proceso de compra: {process_id or 'No registrado'}",
             f"Entidad contratante: {entity}" + (f" (NIT {entity_nit})" if entity_nit else ""),
@@ -285,7 +408,7 @@ class SecopIIConnector:
         return {
             "provider": self.provider_id,
             "provider_label": f"{self.label} (datos.gov.co)",
-            "external_id": contract_id or reference,
+            "external_id": contract_id,
             "reference": reference,
             "process_id": process_id,
             "title": title,
@@ -315,41 +438,59 @@ class SecopIIConnector:
         if not cleaned or len(cleaned) > 120:
             raise DomainError("Indica un identificador de contrato SECOP II válido.")
         queried_at = datetime.now(BOGOTA_TZ).strftime("%Y-%m-%d %H:%M:%S (America/Bogota)")
-        rows = self._get_json({"id_contrato": cleaned, "$limit": 3})
-        if not rows:
-            rows = self._get_json({"referencia_del_contrato": cleaned, "$limit": 3})
+        contract = _RE_SECOP_CONTRACT.fullmatch(cleaned)
+        if contract:
+            cleaned = f"CO1.PCCNTR.{contract.group(1)}"
+        key = "id_contrato" if contract else "referencia_del_contrato"
+        rows = self._get_json({key: cleaned, "$limit": 2})
         if not rows:
             return None
-        return self._normalize(rows[0], queried_at=queried_at)
+        if len(rows) != 1:
+            raise DomainError("Hay varias coincidencias. Identifica el contrato por su ID oficial.")
+        row = rows[0]
+        if (
+            str(row.get(key) or "").strip() != cleaned
+            or not _RE_SECOP_CONTRACT.fullmatch(str(row.get("id_contrato") or "").strip())
+        ):
+            raise DomainError("El contrato devuelto por SECOP II no confirma el ID solicitado.")
+        return self._normalize(row, queried_at=queried_at)
 
-    def search(self, query: str, *, limit: int = 5) -> list[dict[str, Any]]:
+    def search(
+        self, query: str, *, limit: int = 5, budget: SecopBudget | None = None,
+        public_terms: str = "", institutional: bool = False,
+    ) -> list[dict[str, Any]]:
         cleaned = " ".join((query or "").split())
         if not cleaned or len(cleaned) > 240:
             raise DomainError("Indica un número de contrato o término de búsqueda válido.")
         limit = max(1, min(10, int(limit)))
         queried_at = datetime.now(BOGOTA_TZ).strftime("%Y-%m-%d %H:%M:%S (America/Bogota)")
 
+        def get_rows(params: dict[str, Any]) -> list[dict[str, Any]]:
+            return self._get_json(params, budget=budget)
+
         raw_rows: list[dict[str, Any]] = []
         m_contract = _RE_SECOP_CONTRACT.search(cleaned)
         m_process = _RE_SECOP_PROCESS.search(cleaned)
 
+        institution = {"$where": NIT_FILTER} if institutional else {}
         if m_contract:
             cid = f"CO1.PCCNTR.{m_contract.group(1)}"
-            raw_rows = self._get_json({"id_contrato": cid, "$limit": limit})
-            if not raw_rows:
-                raw_rows = self._get_json({"referencia_del_contrato": cid, "$limit": limit})
+            raw_rows = get_rows({"id_contrato": cid, "$limit": limit})
         elif m_process:
             pid = m_process.group(1).upper()
-            raw_rows = self._get_json({"proceso_de_compra": pid, "$limit": limit})
+            raw_rows = get_rows({"proceso_de_compra": pid, "$limit": limit, **institution})
         else:
             # 1) Intenta coincidencia exacta por referencia del contrato.
-            raw_rows = self._get_json({"referencia_del_contrato": cleaned, "$limit": limit})
-            # 2) Búsqueda textual acotada a la Universidad de Antioquia (NIT 890980040).
-            where_udea = f"(documento_proveedor='{UDEA_NIT}' OR nit_entidad='{UDEA_NIT}')"
+            raw_rows = get_rows(
+                {"referencia_del_contrato": cleaned, "$limit": limit, **institution}
+            )
+            # 2) Si se conoce el contexto contractual, usar solo los términos
+            # públicos depurados. Sin contexto se conserva el filtro institucional.
+            where_udea = NIT_FILTER
             if not raw_rows:
-                raw_rows = self._get_json(
+                raw_rows = get_rows(
                     {
-                        "$q": cleaned,
+                        "$q": " ".join(dict.fromkeys((cleaned + " " + public_terms).split()))[:240],
                         "$where": where_udea,
                         "$order": "fecha_de_firma DESC",
                         "$limit": limit,
@@ -358,7 +499,7 @@ class SecopIIConnector:
             # 3) Coincidencia parcial acotada a la UdeA (evita full-scan de 10M filas).
             if not raw_rows and len(cleaned) >= 5:
                 safe = _safe_soql_literal(cleaned.upper())
-                raw_rows = self._get_json(
+                raw_rows = get_rows(
                     {
                         "$where": f"{where_udea} AND ("
                         f"upper(referencia_del_contrato) LIKE '%{safe}%' "
@@ -371,9 +512,14 @@ class SecopIIConnector:
         seen: set[str] = set()
         results: list[dict[str, Any]] = []
         for row in raw_rows:
+            if institutional and not m_contract and not (
+                is_udea(row.get("nit_entidad")) or is_udea(row.get("documento_proveedor"))
+            ):
+                continue
             norm = self._normalize(row, queried_at=queried_at)
-            key = norm["external_id"]
-            if key and key in seen:
+            # No ocultar registros contradictorios del mismo ID.
+            key = norm["evidence_text"]
+            if key in seen:
                 continue
             seen.add(key)
             results.append(norm)
@@ -381,5 +527,8 @@ class SecopIIConnector:
 
 
 def default_connectors() -> dict[str, ExternalConnector]:
-    secop = SecopIIConnector()
+    token = os.environ.get(_TOKEN_ENV)
+    if token is None:
+        token = dotenv_values(ROOT / ".env.local").get(_TOKEN_ENV)
+    secop = SecopIIConnector(app_token=token)
     return {secop.provider_id: secop}

@@ -1,0 +1,80 @@
+.annex-manager {
+  --annex-line: var(--color-divider, #d4e0da);
+  --annex-muted: var(--color-muted, #475f55);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--color-ink, #233a34);
+}
+.annex-manager p, .pool-annexes [data-annex-status] {
+  font-size: inherit;
+  margin: 8px 0;
+  color: var(--annex-muted, #475f55);
+}
+.pool-annexes [data-annex-status]:empty { display: none; }
+.pool-annexes summary { cursor: pointer; font-weight: 500; }
+.pool-annexes .actions { margin-top: 12px; flex-wrap: wrap; }
+.annex-manager [data-annex-total] { font-weight: 600; font-variant-numeric: tabular-nums; }
+.annex-manager ul.annex-list {
+  padding: 0;
+  margin: 10px 0;
+  list-style: none;
+  max-height: min(52vh, 28rem);
+  overflow-y: auto;
+}
+.annex-manager .annex-item {
+  border-top: 1px solid var(--annex-line);
+  padding: 10px 3px;
+  margin: 0;
+}
+.annex-manager .annex-item .annex-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  margin: 0;
+  padding: 0;
+  font-weight: 400;
+}
+.annex-manager label.annex-choice { cursor: pointer; }
+.annex-manager .annex-choice input[type="checkbox"] {
+  flex: 0 0 17px;
+  width: 17px;
+  height: 17px;
+  margin: 2px 0;
+  padding: 0;
+  accent-color: var(--color-green, #205742);
+}
+.annex-manager .annex-description { display: grid; gap: 4px; min-width: 0; }
+.annex-manager .annex-description strong { font-weight: 600; }
+.annex-manager [data-annex-number] { color: #006852; white-space: nowrap; }
+.annex-manager .annex-file { color: var(--annex-muted); font-size: 0.94em; }
+.annex-manager .annex-labels { display: flex; flex-wrap: wrap; gap: 4px; }
+.annex-manager .annex-labels > span {
+  font-size: 12px;
+  line-height: 1.5;
+  border-radius: 4px;
+  padding: 1px 6px;
+  color: #234f43;
+  background: #e7f2ed;
+}
+.annex-manager .annex-item a {
+  display: inline-block;
+  font-weight: 500;
+  font-size: 13px;
+  color: var(--color-blue-ink, #185783);
+  padding: 5px 0;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.annex-manager label + a { margin-left: 26px; }
+.annex-manager .annex-notices {
+  background: #fff6df;
+  color: #694600;
+  border-left: 3px solid #ac7c27;
+  padding: 8px 10px;
+}
+.annex-manager .annex-notices ul { margin: 4px 0 0; padding-left: 18px; }
+.annex-manager .annex-notices li + li { margin-top: 4px; }
+.annex-manager .annex-explainer { border-left: 3px solid var(--annex-line); padding-left: 8px; }
+.draft-workspace .document-attachments .annex-manager { font-size: 13px; }

@@ -159,6 +159,8 @@ def apply_contributions(engine, row, inputs):
     request = {**row, "gaps": open_gaps, "open_gaps": [
         {"id": key, "description": gap} for key, gap in gap_by_id.items()
     ]}
+    # El registro de consultas y sus candidatos sin incorporar son solo para la interfaz.
+    request.pop("secop_lookups", None)
     context = _model_inputs(aliases, request)
     try:
         value = IntegratedAnswer.model_validate(engine.integrate(request, context))

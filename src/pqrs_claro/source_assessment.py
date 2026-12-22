@@ -306,6 +306,14 @@ concreto con kind='fact', reason_code='fact_confirmation' (o 'source_identity') 
 basis='contradiction' o 'content_gap', explicando la incongruencia exacta para que se valide
 antes de redactar la respuesta al ciudadano.
 
+En las constancias SECOP II, el ID de contrato identifica el registro, no acredita por
+sí solo la ejecución ni la historia de cada modificación. Contrasta fechas de efecto,
+firma y fecha de corte. Evita sumar dos veces una adición ya incluida en el valor.
+Un mismo proceso o proyecto puede incluir contratos distintos. Si falta un dato,
+indica en missing el documento concreto que podría resolverlo y la referencia literal
+que lo vincula. Una segunda búsqueda puede usar esa pista. Conserva las citas válidas
+para otros incisos y describe explícitamente cualquier discrepancia pendiente.
+
 Selecciona solo chunk_id presentes en candidates, con reason que explique su utilidad
 concreta para esta solicitud y role: rule (regla), fact (hecho del caso actual),
 document (archivo concreto pedido), antecedent (contenido atribuido a un trámite
@@ -660,6 +668,11 @@ class OpenAISourceAssessor:
         close = getattr(self.client, "close", None)
         if callable(close):
             close()
+
+    def classify_secop(self, payload):
+        from .secop_classifier import model_batch
+
+        return model_batch(self, payload)
 
     def assess(self, request: dict[str, Any], candidates: list[dict[str, Any]]) -> dict:
         # Defensa previa a la llamada: una falla del filtro de recuperación no debe

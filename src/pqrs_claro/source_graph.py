@@ -8,6 +8,7 @@ from typing import Any, Protocol, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
+from .directed_search import followup_query, supplement
 from .independent_support import assess_with_independent_support
 from .performance_metrics import operation
 from .source_library import digest
@@ -32,6 +33,8 @@ def build_source_graph(
     retriever: Callable[..., list[dict]], assessor: SourceAssessor, checkpointer: Any,
     *, prior_config=None, check_scope: Callable[[], None] | None = None,
     independent_ocr_read: bool = True,
+    followup=None,
+    review_external=None,
 ):
     """El servicio fija un thread_id por solicitud y versión de sus entradas.
 
@@ -44,6 +47,12 @@ def build_source_graph(
 
     def retrieve_sources(state: SourceState) -> dict:
         return {"candidates": retriever(state["request"], state["chunks"])}
+
+    def read(request, candidates):
+        if independent_ocr_read:
+            return assess_with_independent_support(
+                request, candidates, assessor.assess, check_scope=check_scope)
+        return assessor.assess(request, candidates)
 
     def assess_sources(state: SourceState) -> dict:
         request, candidates = state["request"], state["candidates"]
@@ -58,17 +67,32 @@ def build_source_graph(
                     == digest([request, candidates])):
                 with operation("sources.read_reused"):
                     return {"finding": finding}
-        if independent_ocr_read:
-            return {"finding": assess_with_independent_support(
-                request, candidates, assessor.assess, check_scope=check_scope)}
-        return {"finding": assessor.assess(request, candidates)}
+        return {"finding": read(request, candidates)}
+
+    def check_sufficiency(state: SourceState) -> dict:
+        request, finding = state["request"], state["finding"]
+        if check_scope:
+            check_scope()
+        external = review_external(request, finding) if review_external else []
+        if not finding.get("second_search"):
+            query = followup_query(request, finding) if followup is not None else None
+            if query or external:
+                with operation("sources.second_search", request_id=request["id"]):
+                    finding = supplement(
+                        request, finding, state["candidates"], query, followup, read,
+                        check_scope, external=external)
+                if review_external:
+                    review_external(request, finding)
+        return {"finding": finding}
 
     graph = StateGraph(SourceState)
     graph.add_node("retrieve_sources", retrieve_sources)
     graph.add_node("assess_sources", assess_sources)
     graph.add_edge(START, "retrieve_sources")
     graph.add_edge("retrieve_sources", "assess_sources")
-    graph.add_edge("assess_sources", END)
+    graph.add_node("check_sufficiency", check_sufficiency)
+    graph.add_edge("assess_sources", "check_sufficiency")
+    graph.add_edge("check_sufficiency", END)
     compiled = graph.compile(checkpointer=checkpointer)
     previous = None
     if prior_config:

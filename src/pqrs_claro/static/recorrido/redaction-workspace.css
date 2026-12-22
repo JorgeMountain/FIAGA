@@ -1,3 +1,4 @@
+@import "./secop-lookups.css";
 /* Redacción: misma superficie del expediente, con fuentes contextuales. */
 .redaction-workspace{--draft-sage:var(--color-preanalysis);--draft-green:var(--color-green);--draft-blue:var(--color-blue);--draft-purple:var(--color-purple);padding:12px 22px 0}
 .redaction-workspace .expediente-heading{margin:0}

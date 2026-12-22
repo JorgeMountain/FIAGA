@@ -1,0 +1,118 @@
+"""Una sola ampliación guiada por un vacío y una pista de los originales."""
+
+import re
+
+from .secop_preparation import _references, contract_ids, request_text
+from .source_scope import _plain_lexical_text
+
+_DOCUMENT = re.compile(
+    r"\b(?:otrosi(?:es)?|adicion(?:es)?|modificacion(?:es)?|prorrogas?|"
+    r"acta (?:de )?(?:inicio|recibo|suspension|reinicio|liquidacion|terminacion)|"
+    r"informes? (?:de )?(?:supervision|interventoria)|minuta|liquidacion|"
+    r"articulo\s+\d{1,4})\b"
+)
+_NORM = re.compile(
+    r"\b(?:ley|acuerdo(?: superior)?|decreto|resolucion)\s+(?:no\.?\s*)?"
+    r"\d{1,6}(?:\s+de\s+\d{4})?\b"
+)
+
+
+def _keys(text):
+    return list(
+        dict.fromkeys(
+            [*contract_ids(text), *_references(text), *_NORM.findall(_plain_lexical_text(text))]
+        )
+    )
+
+
+def followup_query(request, finding):
+    if finding.get("status") == "error" or not finding.get("supports"):
+        return None
+    sufficiency = finding.get("sufficiency") or {}
+    gaps = [
+        item
+        for item in finding.get("missing", [])
+        if item.get("stage", "evidence") == "evidence"
+        and item.get("basis") != "metadata_only"
+        and item.get("reason_code")
+        not in {"transcription", "issued_version", "validity", "provenance", "applicability"}
+    ]
+    if not gaps and not any(
+        row.get("status") == "pending" for row in sufficiency.get("requirement_checks", [])
+    ):
+        return None
+    source = "\n".join(
+        row.get("quote", "")
+        for row in finding["supports"]
+        if not row.get("needs_review") and row.get("category") != "historical_petition"
+    )
+    anchors = _keys(source)
+    if not anchors:
+        return None
+    asked = set(_keys(request_text(request)))
+    linked = [key for key in anchors if key in asked]
+    if asked and not linked:
+        return None
+    new = [key for key in anchors if key not in asked]
+    if len(contract_ids(source)) > 1:
+        new = [key for key in new if not contract_ids(key)]
+    gap_text = " ".join(
+        str(g.get(k) or "")
+        for g in gaps
+        for k in ("description", "why_unresolved", "affected_claim")
+    )
+    wanted = list(dict.fromkeys(_DOCUMENT.findall(_plain_lexical_text(gap_text))))
+    if not new and not wanted:
+        return None
+    return " ".join([*linked[:3], *new[:2], *wanted[:3]])[:300]
+
+
+def _covered(finding):
+    return {
+        r["requirement_id"]
+        for r in (finding.get("sufficiency") or {}).get("requirement_checks", [])
+        if r.get("status") == "supported"
+    }
+
+
+def supplement(request, first, candidates, query, retrieve, assess, check_scope, *, external=()):
+    trace = {"status": "no_new_candidates", "added_candidates": 0, "added_supports": 0}
+    retained = {**first, "second_search": trace}
+    try:
+        extra = retrieve(request, query) if query else []
+        old = {r["chunk_id"] for r in candidates}
+        # La búsqueda local puede incluir la misma constancia que encontró el lector.
+        by_chunk = {r["chunk_id"]: r for r in [*(external or ()), *extra]}
+        new = [r for key, r in by_chunk.items() if key not in old]
+        if not new:
+            return retained
+        protected = {r["chunk_id"] for r in first["supports"]}
+        keep = [r for r in candidates if r["chunk_id"] in protected]
+        rest = [r for r in candidates if r["chunk_id"] not in protected]
+        merged = (keep + new + rest)[:24]
+        trace["added_candidates"] = sum(r["chunk_id"] not in old for r in merged)
+        if check_scope:
+            check_scope()
+        updated = assess(request, merged)
+        if check_scope:
+            check_scope()
+        chosen = {s["chunk_id"] for s in updated.get("supports", [])}
+        if (
+            updated.get("status") == "error"
+            or not _covered(first) <= _covered(updated)
+            or not protected <= chosen
+        ):
+            # Nunca trasladar índices de cobertura o citas entre dos evaluaciones.
+            trace["status"] = "retained"
+            return retained
+        trace.update(status="completed", added_supports=len(chosen - protected))
+        return {**updated, "second_search": trace}
+    except Exception:
+        if check_scope:
+            check_scope()  # Los cambios de permisos o de catálogo invalidan ambas rondas.
+        trace["status"] = "failed"
+        retained["warnings"] = [
+            *first.get("warnings", []),
+            "No se completó la búsqueda adicional. Se conservó la primera.",
+        ]
+        return retained

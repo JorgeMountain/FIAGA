@@ -1,9 +1,11 @@
 """Export the exact text released by the final administrative review."""
 
 import re
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import quote
+from zipfile import ZIP_DEFLATED, ZipFile
 
 from fastapi.responses import Response
 
@@ -130,4 +132,25 @@ def approved_document(state, data_dir=None, *, pdf=False):
         content,
         media_type=media_type,
         headers={"Content-Disposition": f"attachment; filename*=utf-8''{quote(filename, safe='')}"},
+    )
+
+
+def approved_package(state, selected, plan, data_dir):
+    from .office_service import attachment_name
+
+    target = BytesIO()
+    with ZipFile(target, "w", compression=ZIP_DEFLATED) as archive:
+        archive.writestr("Oficio.docx", approved_document(state, data_dir).body)
+        if state.get("document_pdf_url"):
+            archive.writestr("Oficio.pdf", approved_document(state, data_dir, pdf=True).body)
+        for number, item in enumerate(selected, 1):
+            name = attachment_name(number, item["filename"])
+            archive.writestr(name, plan.read(item["source_id"]))
+    filename = _download_name(state, ".zip")
+    return Response(
+        target.getvalue(), media_type="application/zip",
+        headers={
+            "Content-Disposition": f"attachment; filename*=utf-8''{quote(filename, safe='')}",
+            "Cache-Control": "private, no-store",
+        },
     )

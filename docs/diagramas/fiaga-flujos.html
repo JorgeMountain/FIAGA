@@ -1,0 +1,1334 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>FIAGA · Flujos y pseudocódigo</title>
+<link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box}
+:root{--ink:#f2f4f9;--muted:#a9b2bf;--dim:#8b95a4;--line:#ffffff1a;--mint:#8ef2d2;--mono:"Cascadia Mono",Consolas,monospace;--back:#0c0f15}
+body{margin:0;background:var(--back);color:var(--ink);font:14px/1.45 "Segoe UI Variable","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+button,input{font:inherit;color:inherit}
+button{position:relative;border:0;background:none;cursor:pointer;padding:0;display:inline-flex;align-items:center;justify-content:center;gap:8px;line-height:1.25;text-align:left}
+button:disabled{opacity:.35;cursor:default}
+button:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid var(--mint);outline-offset:3px}
+button,summary{touch-action:manipulation}
+svg,img{display:block;flex:none}
+h1,h2,h3,p{margin:0}
+[hidden]{display:none!important}
+a{color:var(--mint);text-underline-offset:3px}
+#app{height:100vh;height:100dvh;display:flex;flex-direction:column;isolation:isolate}
+header,footer{display:flex;align-items:center;flex:none;padding:0 clamp(16px,2.4vw,44px);gap:18px;z-index:5;background:#0e1117}
+header{height:63px;border-bottom:1px solid var(--line)}
+.brand{display:flex;align-items:center;gap:10px;font-weight:720;font-size:19px;letter-spacing:.055em}
+.brand svg{width:29px;color:var(--mint)}
+header h1{font-weight:500;font-size:14px;color:#d9dfe8;padding-left:18px;border-left:1px solid #ffffff30;white-space:nowrap}
+.flex{flex:1}
+.icon,.action,.neutral{height:35px;border-radius:7px;flex-shrink:0}
+.icon{width:34px;color:#b7c0ce}
+.icon:hover:enabled,.neutral:hover:enabled{color:white;background:#ffffff10}
+.action,.neutral{padding:0 13px;font-size:13px;font-weight:600;white-space:nowrap}
+.action{background:#e9f5f1;color:#131b1a}
+.action:hover{background:var(--mint)}
+.neutral{border:1px solid #ffffff2b}
+#searchBox{width:clamp(190px,23vw,355px);min-width:0;position:relative}
+#searchBox label{border:1px solid #ffffff1b;background:#ffffff06;display:flex;align-items:center;gap:9px;padding:0 10px;height:35px;border-radius:7px;color:#abb5c2}
+#searchBox label:focus-within{border-color:#79dbbe}
+#search{background:none;color:white;min-width:0;flex:auto;border:none;outline:0;padding:0;font-size:13px}
+#search::placeholder{color:#a1acba}
+kbd{font:12px var(--mono);color:#afbac9;border-radius:4px;padding:2px 5px;border:1px solid #ffffff24}
+#results{padding:5px;position:absolute;top:42px;right:0;max-height:min(60vh,440px);width:max(100%,325px);border:1px solid #ffffff26;background:#171c25;border-radius:10px;box-shadow:0 16px 48px #08090d9e;overflow:auto}
+#results button,#results p{padding:10px 11px;display:flex;justify-content:flex-start;gap:10px;font-weight:540;font-size:14px;border-radius:6px;width:100%}
+#results button:hover,#results button:focus{background:#ffffff10}
+#results small{margin-left:auto;color:var(--muted);font-size:11px;font-weight:450}
+main{flex:1;min-height:0;display:flex}
+#window{position:relative;flex:1;min-width:0;overflow:auto;scrollbar-color:#535967 #101319;scrollbar-width:thin;background:radial-gradient(ellipse at 50% 3%,#1c2532a6,transparent 69%),linear-gradient(170deg,#10141d 0%,#0e1119 61%,#0c0f16 100%)}
+#window.pan{cursor:grab}
+#window.dragging,#window.dragging *{cursor:grabbing!important;user-select:none}
+#paper{position:relative;container-type:inline-size;isolation:isolate;min-height:100%;width:100%}
+#sheet{--gap:clamp(23px,2.65cqw,68px);--edge:clamp(20px,3.15cqw,84px);--rail:clamp(36px,5.9vh,64px);position:relative;display:flex;flex-direction:column;gap:var(--rail);padding:clamp(16px,2.7vh,39px) var(--edge) clamp(18px,2.7vh,46px);min-height:var(--height,590px)}
+#wires,#signals{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none;z-index:-1}
+#signals{z-index:2}
+.trunk{fill:none;stroke:#cad5e2;stroke-width:1.2;stroke-linecap:round;opacity:.78}
+.beam{fill:none;stroke:#a3ffe4;stroke-width:2;stroke-linecap:round;stroke-dasharray:3 97;opacity:0;filter:drop-shadow(0 0 4px #7fffd6);animation:flow 5s infinite linear}
+@keyframes flow{0%{stroke-dashoffset:4;opacity:0}8%,49%{opacity:1}57%,100%{stroke-dashoffset:-99;opacity:0}}
+.conduit{fill:none;stroke:#8af3ce;stroke-width:1.5;stroke-linejoin:round;stroke-linecap:round}
+.conduit.option{stroke-dasharray:5 5}
+#systems,#flow{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));column-gap:var(--gap)}
+#systems{align-items:center}
+.band{text-align:center}
+.band h3{font-size:clamp(11px,.92cqw,14px);font-weight:570;letter-spacing:.092em;color:#c9d0dd;text-transform:uppercase;margin-bottom:9px}
+.icons{display:flex;align-items:center;justify-content:center;gap:clamp(6px,.62cqw,11px)}
+.mark{display:inline-flex;align-items:center;justify-content:center;flex:none;background:#f6f8fc;border-radius:23%;width:var(--sz,31px);height:var(--sz,31px);box-shadow:0 0 0 1px #ffffff14,0 3px 9px #05070e24;overflow:hidden;vertical-align:middle}
+.mark img{width:76%;height:76%;object-fit:contain;pointer-events:none}
+.mark.js{background:#f7df1e}
+.mark.js img{width:89%;height:89%}
+.mark.lg{background:#acf2d8}
+.mark.gov{background:#133762}
+.mark.gov img,.mark.zip img,.mark.word img,.mark.xls img,.mark.pdf img,.mark.html img,.mark.css img{width:89%;height:89%}
+.mark.api{background:#fff}
+.mark.api img{width:94%;height:94%}
+.logo{--sz:clamp(27px,2.6cqw,42px);border-radius:24%;transition:transform .17s,opacity .17s,box-shadow .17s}
+.logo:hover,.logo:focus-visible{transform:translateY(-3px)}
+.logo.isOn{box-shadow:0 0 0 3px #0f1b20,0 0 0 4px var(--mint),0 0 19px #70ffd942}
+#core{min-height:clamp(70px,5.9cqw,102px);width:100%;border:1px solid #e1e9f2b3;border-radius:9px;background:linear-gradient(120deg,#2535429d,#18242dcc);box-shadow:inset 0 0 20px #b2ffdd07,0 4px 20px #06070c25;gap:10px;white-space:nowrap;justify-content:center;color:white}
+#core .mark{--sz:clamp(28px,2.7cqw,46px)}
+#core b{display:block;font-size:clamp(14px,1.14cqw,20px);font-weight:670;letter-spacing:-.015em}
+#core small{display:block;margin-top:4px;font-size:clamp(11px,.87cqw,15px);color:#c1ccd5}
+#core:hover,#core.isOn{border-color:var(--mint);background:#173430}
+#flow{flex:1;align-items:stretch}
+.column{position:relative;min-width:0;display:grid;grid-template-rows:auto repeat(3,minmax(min-content,1fr));gap:clamp(13px,2.4vh,36px)}
+.heading{display:flex;align-items:center;justify-content:center;width:100%;flex-direction:column;gap:4px;margin-bottom:clamp(1px,.55vh,10px)}
+.heading .num{font:500 clamp(11px,.91cqw,15px) var(--mono);letter-spacing:.075em;color:var(--mint)}
+.heading h2{font-weight:670;letter-spacing:.055em;font-size:clamp(15px,1.4cqw,27px);text-transform:uppercase;white-space:nowrap}
+.heading h2:before,.heading h2:after{color:#8493a3;font-weight:470}
+.heading h2:before{content:'[ ';}.heading h2:after{content:' ]'}
+.heading:hover h2,.heading.isOn h2,.current .heading h2,.heading:hover h2:before,.heading:hover h2:after{color:var(--mint)}
+.block{display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start;gap:clamp(6px,1vh,13px);transition:opacity .19s;min-width:0;text-align:left}
+.title{display:flex;align-items:center;gap:5px;justify-content:space-between;padding:5px 9px;line-height:1.18;border:1px solid #abb6c89c;border-radius:5px;font-weight:600;color:#f3f5fa;font-size:clamp(13px,1.03cqw,19px);min-height:clamp(30px,2.5cqw,47px);background:#edf3fc03;transition:background .16s,border-color .16s}
+.title svg{color:#abb7c6;width:14px;height:14px}
+#app:not(:has(aside:not([hidden]))) .block:hover .title,.block.isOn .title,.current .title{border-color:#89f1d4;color:#b7ffe9;background:#1a3735}
+.block.near .title{border-color:#83d7c4;background:#1a2a2f;color:#b5efe2}
+.block.isOn .title{box-shadow:0 0 0 1px #76e8c55e,0 0 24px #6bfbc222}
+.block.isOn .title svg,.block:hover .title svg{color:var(--mint)}
+.logos{display:flex;align-items:center;gap:5px;padding-left:2px;--sz:clamp(19px,1.61cqw,28px)}
+.summary{display:block;color:#c0c8d4;font-size:clamp(12.5px,1.014cqw,18px);line-height:1.41;padding:0 2px;font-weight:405;text-wrap:pretty}
+.dim{opacity:.34}.block.dim:hover,.logo.dim:hover,.heading.dim:hover{opacity:.63}
+.logos .mark{transition:transform .16s}
+.logos .mark:hover{transform:translateY(-2px);box-shadow:0 0 0 1px #afffe7}
+#window{overflow-anchor:none}
+#app:has(aside:not([hidden])) .logo:not(.isOn):hover{transform:none}
+#tip{position:fixed;z-index:10;max-width:250px;pointer-events:none;padding:7px 11px;font-size:12px;border:1px solid #dce4fa36;border-radius:6px;background:#222a34;color:#fff;box-shadow:0 3px 12px #0005}
+footer{height:51px;border-top:1px solid var(--line);color:var(--muted);gap:10px}
+#hint{display:flex;align-items:center;gap:8px;font-size:12.5px}
+#hint .ring{width:7px;height:7px;background:#8ff2d1;box-shadow:0 0 9px #88fbd980;border-radius:50%}
+#zoom{display:flex;align-items:center;gap:2px}
+#zoom output{font:12px var(--mono);width:46px;text-align:center;color:#e5e9ef}
+#zoom .vline{height:16px;background:#ffffff21;width:1px;margin:0 8px}
+#zoom .fit{font-size:12px;width:auto;padding:0 7px}
+#mobileNav{display:none}
+
+aside{background:linear-gradient(159deg,#1c232f,#121720 60%);width:clamp(335px,26vw,405px);display:flex;flex-direction:column;border-left:1px solid #ffffff1f;z-index:3}
+.tools{padding:10px 14px;display:flex;align-items:center;gap:6px;border-bottom:1px solid var(--line)}
+.tools button span{font-size:12px;max-width:200px;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+#back{color:#c2d7d5;padding:6px;font-weight:490}
+#detail,dialog{scrollbar-width:thin;scrollbar-color:#404854 transparent;overflow:auto;overscroll-behavior:contain}
+#detail{padding:22px;flex:1}
+.kicker,.tag{display:block;font-size:11px;letter-spacing:.115em;font-weight:630;text-transform:uppercase;color:var(--mint)}
+.tag{color:#afbdce;letter-spacing:.08em}
+#detail h2,dialog h2{font-size:23px;font-weight:635;letter-spacing:-.025em;line-height:1.23;display:flex;gap:11px;align-items:center}
+#detail h2{margin:10px 0}
+#detail p,dialog p{font-size:14px;line-height:1.55;color:#d4dce6;margin:12px 0}
+#detail h3,dialog h3{font-size:12px;letter-spacing:.055em;color:#b8c4d3;text-transform:uppercase;font-weight:600;margin:21px 0 8px}
+#detail p.owner{color:#b4f5df;font-size:13px;font-weight:500}
+#detail dl{margin:18px 0;border-block:1px solid var(--line);padding:14px 0}
+#detail dt{color:#9ce5d0;font-size:13px;font-weight:550}
+#detail dd{margin:2px 0 0;color:#d9deea;font-size:14px}
+#detail dd+dt{margin-top:10px}
+.uses{display:flex;gap:6px;flex-wrap:wrap}
+.uses button{--sz:20px;background:#ffffff09;border:1px solid #ffffff16;border-radius:6px;padding:5px 8px;font-size:13px}
+.row{padding:10px 0;border-bottom:1px solid var(--line);width:100%;font-weight:530;font-size:13.5px;justify-content:space-between;line-height:1.35}
+.row .caption{display:block;flex:1;min-width:0}
+.row small{display:block;margin-top:3px;font-size:12.5px;font-weight:405;color:#abb8ca}
+.row:hover,.uses button:hover,#back:hover{color:var(--mint)}
+.row>svg{color:var(--mint)}
+details{margin-top:20px}
+summary{cursor:pointer;color:#ccd7e8;font-size:13px}
+.files{display:grid;gap:9px;margin-top:12px}
+.files a{font:12px var(--mono);overflow-wrap:anywhere}
+#guide{display:flex;align-items:center;padding:13px 17px;gap:8px;border-top:1px solid var(--line)}
+#guide .action{flex:1}
+.story{border-left:2px solid var(--mint);padding:9px 12px;background:#98eed00b;margin:15px 0}
+#detail .story p{margin:6px 0 0}
+dialog{border-radius:14px;border:1px solid #ffffff26;background:#191f2a;color:var(--ink);width:min(93vw,540px);max-height:84dvh;padding:23px;box-shadow:0 18px 66px #04050a66}
+dialog::backdrop{background:#04060ac4;backdrop-filter:blur(6px)}
+dialog h2{justify-content:space-between}
+dialog pre{white-space:pre-wrap;font-size:11px;color:#bcc6d5}
+@media(max-height:755px){
+ #sheet{padding-block:15px;--rail:38px}.column{gap:13px}
+ #core{min-height:67px}.heading{gap:3px;margin-bottom:2px}
+ .block{gap:6px}.summary{font-size:clamp(12.5px,1cqw,14.5px)}
+ .title{min-height:30px}
+}
+@media(max-height:660px){header{height:52px}footer{height:43px}#sheet{--rail:31px;padding-block:11px}.column{gap:10px}.block{gap:5px}.title{min-height:27px}.heading{margin:0;gap:1px}}
+@container (max-width:1110px){
+ #sheet{--gap:21px;--edge:20px}
+ #core{gap:6px;white-space:normal;padding:6px}
+ #core b{font-size:13.5px}.title{padding-inline:7px;font-size:12.75px}.title svg{width:12px}
+ .heading h2{font-size:15px}.summary{font-size:12.5px}
+}
+@container (max-width:960px){
+ #sheet{--gap:16px;--edge:16px}
+ .heading h2{font-size:13.5px}.title{font-size:12px;min-height:39px}.title svg{display:none}.summary{font-size:12px}
+ .logo{--sz:24px}.band h3{font-size:10px;letter-spacing:.04em}.icons{gap:5px}
+ #core{flex-direction:column;text-align:center}#core b{font-size:12px}#core small{display:none}
+}
+@container (max-width:800px){
+ #sheet{--gap:12px;--edge:13px}
+ .heading h2{font-size:12px;letter-spacing:.02em}.summary{font-size:11.7px}
+ .logo{--sz:22px}.band h3{font-size:9.7px}
+}
+@media(max-width:1099px){
+ header{gap:12px}header h1{font-size:13px;padding-left:13px}
+ aside{position:fixed;inset:auto 0 0 0;max-height:54dvh;width:100%;box-shadow:0 -10px 40px #0204096b;border:1px solid #ffffff22;border-bottom:0;border-radius:16px 16px 0 0}
+ .tools{padding:4px 11px}#detail{padding:15px 18px}#detail h2{font-size:20px}
+ #guide{padding:9px 13px}#app:has(aside:not([hidden])) footer{display:none}
+ #app:has(aside:not([hidden])) main{padding-bottom:min(54dvh,var(--panel-height,54dvh))}
+}
+@media(max-width:805px){header h1,header kbd{display:none}#searchBox{width:auto;flex:1}header .flex{display:none}#hint{font-size:11px}#full{display:none}}
+@media(max-width:735px){
+ header{height:55px;padding:0 12px;gap:9px}.brand{font-size:16px;gap:6px}.brand svg{width:24px}
+ #tour{padding:0 10px;font-size:12px;gap:5px}#tour span{display:none}
+ #results{position:fixed;left:10px;right:10px;top:51px;width:auto}#searchBox label{padding:0 7px;gap:5px}
+ #search{font-size:13px}#aboutBtn{width:28px}
+ #mobileNav{display:flex;overflow-x:auto;scrollbar-width:none;flex:none;padding:0 6px;gap:2px;justify-content:space-between;background:#121822;border-bottom:1px solid var(--line)}
+ #mobileNav button{font-size:clamp(10.5px,3.05vw,12px);color:#bdc7d4;height:39px;padding:0 clamp(2px,1vw,7px);flex:none;white-space:nowrap}
+ #mobileNav .on{color:var(--mint);box-shadow:inset 0 -2px var(--mint)}
+ #sheet{padding:19px 16px 36px;gap:24px}
+ #systems{grid-template-columns:1fr 1fr;gap:16px 8px}
+ #core{grid-column:1/-1;grid-row:1;min-height:63px;flex-direction:row;gap:11px;text-align:left}
+ #core b{font-size:16px}#core small{display:block}
+ .band h3{font-size:10.5px;margin-bottom:6px;letter-spacing:.07em}
+ .icons{gap:6px}.logo{--sz:clamp(23px,7.4vw,32px)}
+ #flow{display:flex;flex-direction:column;gap:28px}
+ .column{display:flex;flex-direction:column;gap:17px;padding-left:21px}
+ .heading{flex-direction:row;justify-content:flex-start;gap:10px;margin:0}
+ .heading h2{font-size:17px}.heading .num{font-size:13px}
+ .block{display:grid;grid-template-columns:1fr auto;gap:7px;align-items:center}
+ .title{grid-column:1/-1;font-size:14px;min-height:33px;padding-inline:10px}
+ .title svg{display:block}.logos{grid-column:2;grid-row:2;--sz:20px;gap:4px}
+ .summary{grid-column:1;grid-row:2;font-size:13px;text-wrap:wrap}
+ footer{height:41px;justify-content:center}#zoom,footer .flex{display:none}#hint{font-size:11.5px}
+ #app:has(aside:not([hidden])) main{padding-bottom:0}
+ aside{height:51dvh}
+ #window{padding-bottom:0}#app:has(aside:not([hidden])) #window{padding-bottom:51dvh}
+}
+@media(max-width:360px){.brand svg{display:none}.block .logos{--sz:17px}#sheet{padding-inline:11px}.icons{gap:4px}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+/* Lectura de los procedimientos y ejemplos */
+#views{display:flex;align-items:center;gap:3px;border:1px solid #ffffff18;padding:3px;border-radius:9px;background:#090d13}
+#views button{padding:6px 12px;border-radius:6px;font-size:13px;font-weight:525;color:#adb7c6;white-space:nowrap}
+#views button[aria-pressed=true]{background:#29313d;color:#f2f6fb;box-shadow:0 1px 4px #05090f42}
+#app.reading :is(main,footer,#mobileNav,#searchBox,#tour){display:none}
+#app.reading header h1{display:block}
+#reader{display:flex;flex-direction:column;min-height:0;flex:1;background:#0e121a}
+#chapters{display:flex;align-items:stretch;flex:none;height:49px;overflow-x:auto;scrollbar-width:none;border-bottom:1px solid #ffffff1c;background:#11161f;padding:0 clamp(10px,2vw,40px);gap:clamp(10px,1.8vw,45px)}
+#chapters button{flex:none;white-space:nowrap;font-weight:500;font-size:14px;color:#b8c1d1;padding:0 7px;gap:9px}
+#chapters b{font:12px var(--mono);color:#818ea1}
+#chapters button:hover,#chapters [aria-current=true],#chapters [aria-current=true] b{color:var(--mint)}
+#chapters [aria-current=true]{box-shadow:inset 0 -2px var(--mint)}
+#splitView{display:grid;grid-template-columns:minmax(0,1fr) clamp(350px,31vw,490px);flex:1;min-height:0}
+#scriptPane{display:flex;flex-direction:column;min-height:0;background:linear-gradient(156deg,#111823b0,transparent 75%)}
+#fileBar{display:flex;align-items:center;border-bottom:1px solid var(--line);height:53px;flex-shrink:0;gap:10px;padding:0 clamp(12px,2.2vw,48px)}
+#scriptTitle{font-size:clamp(14px,1.18vw,19px);font-weight:565;letter-spacing:-.01em}
+#upLevel{color:var(--mint);width:24px}
+.smallTool{font-size:12px;color:#c0c8d6;padding:7px;border-radius:5px;gap:6px}
+.smallTool:hover{background:#ffffff0e;color:white}
+#lines{--lh:clamp(24px,min(3.52vh,2.4vw),39px);flex:1;min-height:0;overflow:auto;scrollbar-color:#424b5c transparent;scrollbar-width:thin;padding:13px 0;overscroll-behavior:contain;outline:0}
+.codeRow{display:flex;position:relative;border-left:3px solid transparent;align-items:center;min-height:var(--lh);padding-right:15px}
+.codeRow:hover{background:#ffffff06}
+.codeRow.active{background:linear-gradient(90deg,#183332,#193431c4 78%,#18333272);border-color:var(--mint)}
+.codeRow.skip:not(.active){opacity:.43}
+.codeRow button.instruction{padding:0;justify-content:flex-start;align-items:stretch;font:clamp(13px,min(1.13vw,1.94vh),18px)/1.56 var(--mono);gap:0;color:#dde4ef;min-height:var(--lh);flex:1;min-width:0;user-select:text}
+.codeRow .ln{width:clamp(39px,4.55vw,87px);padding:0 13px 0 3px;flex-shrink:0;text-align:right;align-self:center;color:#758195;font-size:.88em;user-select:none}
+.codeRow .source{align-self:stretch;display:flex;align-items:center;min-width:0;padding:1px 0 1px 13px;border-left:1px solid #ffffff12}
+.codeRow .syntax{padding-left:calc(var(--depth)*2.35ch);position:relative;overflow-wrap:anywhere}
+.codeRow .indents{position:absolute;left:0;top:0;bottom:0;width:calc(var(--depth)*2.35ch);background:repeating-linear-gradient(90deg,#abbadd24 0,#abbadd24 1px,transparent 1px,transparent 2.35ch)}
+.codeRow .source{position:relative}
+.codeRow .indents{left:13px}
+.codeRow.active .ln,.codeRow .op{color:var(--mint)}
+.codeRow .kw{color:#8aebd0;font-weight:600}
+.codeRow .fn{color:#b0cefc}
+.codeRow .val{color:#e9c594}
+.codeRow .jump{font:17px var(--mono);color:var(--mint);padding:0 7px;border:1px solid #8fe9ce47;border-radius:5px;min-width:27px;align-self:center;line-height:1.2}
+.codeRow .jump:hover{background:#193730}
+#editorHint{display:flex;gap:20px;color:#9ba9bc;font-size:12.5px;padding:10px 2vw;align-items:center}
+#editorHint b{color:var(--mint);margin-right:4px}
+.spot{display:inline-block;width:6px;height:6px;background:var(--mint);border-radius:50%;margin-right:9px;vertical-align:2px}
+#notes{border-left:1px solid #ffffff20;background:linear-gradient(165deg,#1d2633,#131a24 85%);padding:clamp(20px,2vw,42px);overflow:auto;scrollbar-color:#495361 transparent;scrollbar-width:thin;overscroll-behavior:contain}
+#lineInfo h2{font-size:clamp(20px,1.72vw,28px);font-weight:635;line-height:1.21;margin:11px 0;letter-spacing:-.02em}
+#lineInfo p{font-size:clamp(14px,1.09vw,17px);line-height:1.55;color:#d7dfed}
+#lineInfo h3{font-size:11px;font-weight:600;letter-spacing:.1em;color:#a3b2c7;margin:19px 0 9px;text-transform:uppercase}
+#lineInfo .story{margin:19px 0 12px;padding:12px 13px}
+#lineInfo .story p{font-size:13.5px;color:#c3d7db;margin-top:5px}
+#lineInfo .goLink,#toCode{width:100%;justify-content:space-between;text-align:left;min-height:34px;margin:12px 0 3px;font-size:13px;color:#a5f3dc;line-height:1.3;border:1px solid #72e8c449;border-radius:6px;background:#28433f55;padding:9px 11px}
+#lineInfo .goLink:hover,#toCode:hover{background:#31514e}
+#lineInfo .files a{font-size:12.5px;color:#bbd4fc}
+#lineInfo .uses button{cursor:default}
+#lineInfo .uses .system{--sz:20px;display:inline-flex;align-items:center;gap:7px;font-size:13px;color:#dce1ec;margin:0 7px 4px 0}
+#lineInfo .sourceLinks{margin-top:16px;padding-top:12px;border-top:1px solid var(--line)}
+#lineInfo .sourceLinks h3{margin:0 0 8px}
+#lineInfo .files{display:flex;flex-wrap:wrap;gap:7px 12px}
+#runBar{display:flex;align-items:center;gap:20px;flex-shrink:0;background:#0f141d;border-top:1px solid var(--line);padding:12px 2vw;position:relative}
+#runBar label{display:flex;align-items:center;gap:9px;color:#bdc8d7;font-size:13px}
+#runBar select{font:inherit;background:#1b222e;border:1px solid #ffffff2b;color:#f2f4f7;border-radius:7px;min-height:34px;padding:5px 10px;cursor:pointer;max-width:100%}
+#runBar input{accent-color:var(--mint);width:15px;height:15px;cursor:pointer}
+#runBar #withCalls{gap:4px;cursor:pointer}
+#runner{display:flex;align-items:center;gap:5px}
+#playSteps{min-width:119px;justify-content:center}
+#progress{min-width:68px;text-align:right;color:#bbc7d7;font:13px var(--mono)}
+#track{position:absolute;top:-1px;left:0;right:0;height:2px}
+#track div{height:100%;background:var(--mint);transition:width .24s}
+#reader button:focus-visible{outline-offset:-2px}
+@media(max-height:760px){
+ #editorHint{display:none}#fileBar{height:44px}#chapters{height:42px}#runBar{padding-block:9px}
+ #lines{padding:9px 0;--lh:clamp(22px,calc((100vh - 226px)/19),27px)}
+}
+@media(max-width:1060px){
+ #splitView{grid-template-columns:minmax(0,1fr) 325px}
+ #chapters{gap:12px}#chapters button{font-size:13px;gap:6px}
+ #runBar{gap:10px}#runBar label{font-size:12px}#runBar label:first-child span{display:none}
+ #editorHint{display:none}#views button{padding-inline:8px}
+ #notes{padding:18px}#fileBar{padding-inline:12px;gap:4px}
+ .codeRow{padding-right:8px}.codeRow .ln{padding-right:9px;width:36px}
+ .smallTool span{display:none}
+}
+@media(max-width:880px){
+ #views button{font-size:12px}.brand svg{width:23px}
+ #app.reading header h1,header h1{display:none}
+ #splitView{grid-template-columns:100%;grid-template-rows:minmax(0,1fr) minmax(150px,30%)}
+ #notes{border-left:0;border-top:1px solid var(--line);padding:13px 18px}
+ #lineInfo h2{font-size:18px;margin:5px 0}
+ #lineInfo p{font-size:13px}#lineInfo .story{margin:9px 0}
+ #app.reading header .flex{display:block}
+ #lines{--lh:25px;padding-block:8px}#fileBar{height:41px}
+ #chapters{height:40px;gap:8px}#runBar{padding:7px 11px;gap:4px}#progress{font-size:11.5px;min-width:51px}
+ #chapters b{font-size:10px}#runner{gap:1px}
+}
+@media(max-width:700px){
+ #views button{font-size:11.8px;padding:6px 7px}#views{gap:1px;padding:2px}
+ #app:not(.reading) #views #viewMap,#app:not(.reading) .brand svg{display:none}
+ #app:not(.reading) #views{background:transparent;border:0}
+ #app:not(.reading) #views #viewCode{padding:5px 0;font-size:11.5px;color:var(--mint)}
+ #app:not(.reading) #searchBox{min-width:45px}
+ #runBar{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 6px;padding:6px 10px}
+ #runBar .flex{display:none}#runBar label:first-child{grid-column:1;min-width:0}
+ #runBar #withCalls{grid-column:2;justify-self:end;font-size:11.5px}
+ #runBar select{min-height:29px;font-size:12px;padding:3px 6px;width:100%}
+ #runner{grid-column:1/-1;justify-content:center;gap:6px}
+ #runner button{height:33px}
+ #scriptTitle{font-size:13px}#fileBar .smallTool{padding:6px}
+ .codeRow button.instruction{font-size:12px;line-height:1.52}
+ .codeRow .source{padding-left:8px}.codeRow .indents{left:8px}
+ .codeRow .ln{width:29px;font-size:10px;padding-right:6px}
+ #lines{--lh:28px}#aboutBtn{width:23px}
+ #app.reading header{gap:7px;padding:0 10px}
+}
+@media(max-width:380px){.brand svg{display:none}#views button{padding:6px 5px}#runBar #withCalls{font-size:10.5px}}
+@media(max-height:500px){#splitView{grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);grid-template-rows:100%}#reader #chapters{height:32px}#fileBar{height:34px}#notes{padding:10px}}
+
+@media(min-width:960px){
+ #app.reading header:after{content:"Selecciona una línea para ver qué hace";font-size:13px;color:#abb6c5}
+ #app.reading #aboutBtn{order:2}
+ #app.reading #editorHint span:first-child{display:none}
+}
+
+</style>
+</head>
+<body>
+<div id="app">
+<header>
+ <div class="brand"><svg viewBox="0 0 34 34" fill="none" aria-hidden="true"><path d="m3 9 14-7 14 7-14 7zm0 8 14 7 14-7M3 25l14 7 14-7" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>FIAGA</div>
+ <div id="views" role="group" aria-label="Vista"><button id="viewMap">Diagrama</button><button id="viewCode">Pseudocódigo</button></div>
+ <div class="flex"></div>
+ <div id="searchBox"><label><i data-icon="search"></i><input id="search" type="search" placeholder="Buscar sistema o función" aria-label="Buscar sistema o función" autocomplete="off" aria-controls="results"><kbd>/</kbd></label><div id="results" hidden></div></div>
+ <button class="icon" id="aboutBtn" title="Información del diagrama" aria-label="Información del diagrama" data-icon="info"></button>
+ <button class="action" id="tour"></button>
+</header>
+<section id="reader" aria-label="Pseudocódigo de FIAGA" hidden>
+ <nav id="chapters" aria-label="Flujos en pseudocódigo"></nav>
+ <div id="splitView">
+  <article id="scriptPane">
+   <div id="fileBar">
+    <button id="upLevel" class="icon" aria-label="Volver al proceso anterior" title="Volver al proceso anterior" hidden></button>
+    <h2 id="scriptTitle"></h2><span class="flex"></span>
+    <button class="smallTool" id="copySteps" title="Copiar este flujo"></button>
+    <button class="smallTool" id="saveSteps" title="Descargar todos los flujos como texto" aria-label="Descargar todos los flujos como texto"></button>
+   </div>
+   <div id="lines" role="group" aria-label="Instrucciones del flujo"></div>
+   <p id="editorHint"><span><i class="spot"></i>Selecciona una línea para entenderla</span><span><b>↗</b> Abrir subproceso</span></p>
+  </article>
+  <section id="notes" aria-label="Explicación de la instrucción">
+   <div id="lineInfo" aria-live="polite"></div>
+  </section>
+ </div>
+ <div id="runBar">
+   <label for="example"><span>Ejemplo</span><select id="example" aria-label="Elegir caso de ejemplo"></select></label>
+   <label id="withCalls"><input id="deep" type="checkbox" checked>Incluir subprocesos</label>
+   <span class="flex"></span>
+   <div id="runner">
+    <button class="icon" id="restart" aria-label="Reiniciar" title="Volver al principio"></button>
+    <button class="icon" id="previousStep" aria-label="Paso anterior" title="Paso anterior"></button>
+    <button class="action" id="playSteps"></button>
+    <button class="icon" id="nextStep" aria-label="Paso siguiente" title="Paso siguiente"></button>
+    <output id="progress"></output>
+   </div>
+   <div id="track"><div></div></div>
+ </div>
+</section>
+<dialog id="guideCode" aria-labelledby="guideTitle">
+ <h2 id="guideTitle">Leer el pseudocódigo<button id="dismissCode" class="icon" aria-label="Cerrar ayuda" data-icon="close"></button></h2>
+ <p>Lee cada flujo de arriba abajo. La flecha ← asigna un resultado. La sangría muestra qué instrucciones dependen de una condición o se repiten por petición. DEVOLVER cierra la función y entrega su resultado.</p>
+ <p>Pulsa una línea para ver qué hace y dónde está implementada. Las llamadas con ↗ abren otro flujo. Puedes volver con la flecha junto al título.</p>
+ <p>Elige un ejemplo y avanza con las flechas o pulsa Reproducir. Las líneas atenuadas se omiten en ese ejemplo. Con «Incluir subprocesos» se entra en las funciones y después se retoma la línea siguiente del flujo que las llamó.</p>
+ <p>La simulación recorre una petición representativa por caso. Presenta en orden tareas que pueden realizarse en paralelo y muestra una ronda de revisión. No ejecuta el código ni hace consultas externas.</p>
+ <p>Los nombres son descriptivos. Las rutas de archivos remiten al código local de FIAGA, con cambios sobre <code>6c27a95</code> y el recuperador <code>unified_v2.2</code>.</p>
+</dialog>
+<nav id="mobileNav" aria-label="Etapas"></nav>
+<main>
+ <div id="window" aria-label="Diagrama de sistemas de FIAGA">
+  <div id="paper">
+   <div id="sheet">
+    <svg id="wires" aria-hidden="true"></svg>
+    <section id="systems" aria-label="Tecnologías del proyecto"></section>
+    <section id="flow" aria-label="Flujo de una petición"></section>
+    <svg id="signals" aria-hidden="true"></svg>
+   </div>
+  </div>
+ </div>
+ <aside id="panel" aria-label="Detalle del diagrama" hidden>
+  <div class="tools"><button id="back"></button><span id="kind" class="tag"></span><span class="flex"></span><button id="close" class="icon" data-icon="close" aria-label="Cerrar detalle" title="Cerrar detalle"></button></div>
+  <section id="detail" aria-live="polite"></section>
+  <div id="guide" hidden><button class="icon" id="prev" data-icon="left" aria-label="Etapa anterior"></button><button class="neutral" id="auto"></button><button id="next" class="action"></button></div>
+ </aside>
+</main>
+<footer>
+ <div id="hint"><i class="ring"></i><span>Selecciona un logotipo para ver dónde se usa</span></div>
+ <div class="flex"></div>
+ <div id="zoom" role="group" aria-label="Controles del diagrama">
+  <button class="icon" id="minus" data-icon="minus" aria-label="Alejar"></button><output id="percent">100%</output>
+  <button class="icon" id="plus" data-icon="plus" aria-label="Acercar"></button>
+  <span class="vline"></span>
+  <button class="icon fit" id="fit"><i data-icon="fit"></i>Ajustar</button>
+  <button class="icon" id="full" title="Pantalla completa" aria-label="Pantalla completa" data-icon="full"></button>
+ </div>
+</footer>
+<div id="tip" role="tooltip" hidden></div>
+<dialog id="about" aria-labelledby="aboutTitle">
+ <h2 id="aboutTitle">Sistemas de FIAGA<button id="dismiss" class="icon" aria-label="Cerrar" data-icon="close"></button></h2>
+ <p>El mapa sigue una solicitud desde su llegada hasta la descarga del oficio. Cada columna agrupa tareas. Las flechas discontinuas indican pasos condicionales. Algunas se ejecutan en paralelo y otras solo se activan cuando hacen falta.</p>
+ <p>Selecciona un logotipo para localizar sus usos o un bloque para ver qué recibe, qué entrega y a qué archivos corresponde. Usa Esc para cerrar el detalle.</p>
+ <h3>Versión local</h3>
+ <p>FIAGA · pqrs-claro 0.1.0 · 22 de diciembre de 2026. Rama <code>feat/unified-corpus-rag</code> con cambios locales sobre <code>6c27a95</code>.</p>
+ <p>El recorrido ilustra un expediente ficticio. El diagrama funciona sin conexión y los enlaces al código se abren desde la carpeta del proyecto.</p>
+ <details><summary>Procedencia de los logotipos</summary>
+ <p>Los logotipos identifican productos y formatos. El símbolo de Excel representa archivos XLSX. Los colores se reservan para distinguir las marcas y destacar la selección.</p>
+ <p><a href="https://github.com/gilbarbara/logos" target="_blank" rel="noopener">SVG Logos</a> y <a href="https://simpleicons.org/" target="_blank" rel="noopener">Simple Icons</a> (CC0). <a href="https://www.colombiacompra.gov.co/secop/secop-ii" target="_blank" rel="noopener">SECOP II</a> de Colombia Compra Eficiente. Vectores de las colecciones de <a href="https://icon-sets.iconify.design/" target="_blank" rel="noopener">Iconify</a>.</p>
+ <p><a href="https://github.com/devicons/devicon" target="_blank" rel="noopener">Devicon</a> y <a href="https://github.com/vscode-icons/vscode-icons" target="_blank" rel="noopener">VSCode Icons</a> (MIT).</p>
+ <pre lang="en">The MIT License (MIT)
+
+Copyright (c) 2015 konpa
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+
+The MIT License (MIT)
+
+Copyright The vscode-icons Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+</pre>
+ </details>
+</dialog>
+</div>
+<script>
+'use strict';
+
+const marks={
+ "html": "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20256%20361%22%20color%3D%22%23111821%22%3E%3Cpath%20fill%3D%22%23e44d26%22%20d%3D%22m255.555%2070.766l-23.241%20260.36l-104.47%2028.962l-104.182-28.922L.445%2070.766z%22%2F%3E%3Cpath%20fill%3D%22%23f16529%22%20d%3D%22m128%20337.95l84.417-23.403l19.86-222.49H128z%22%2F%3E%3Cpath%20fill%3D%22%23ebebeb%22%20d%3D%22M82.82%20155.932H128v-31.937H47.917l.764%208.568l7.85%2088.01H128v-31.937H85.739zm7.198%2080.61h-32.06l4.474%2050.146l65.421%2018.16l.147-.04V271.58l-.14.037l-35.568-9.604z%22%2F%3E%3Cpath%20d%3D%22M24.18%200h16.23v16.035h14.847V0h16.231v48.558h-16.23v-16.26H40.411v16.26h-16.23V0M92.83%2016.103H78.544V0h44.814v16.103h-14.295v32.455h-16.23V16.103zM130.47%200h16.923l10.41%2017.062L168.203%200h16.93v48.558h-16.164V24.49l-11.166%2017.265h-.28L146.35%2024.49v24.068h-15.88zm62.74%200h16.235v32.508h22.824v16.05h-39.06z%22%2F%3E%3Cpath%20fill%3D%22%23fff%22%20d%3D%22M127.89%20220.573h39.327l-3.708%2041.42l-35.62%209.614v33.226l65.473-18.145l.48-5.396l7.506-84.08l.779-8.576H127.89zm0-64.719v.078h77.143l.64-7.178l1.456-16.191l.763-8.568H127.89z%22%2F%3E%3C%2Fsvg%3E",
+ "css": "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20256%20361%22%20color%3D%22%23111821%22%3E%3Cpath%20fill%3D%22%23264DE4%22%20d%3D%22M127.844%20360.088L23.662%20331.166L.445%2070.766h255.11l-23.241%20260.36z%22%2F%3E%3Cpath%20fill%3D%22%232965F1%22%20d%3D%22m212.417%20314.547l19.86-222.49H128V337.95z%22%2F%3E%3Cpath%20fill%3D%22%23EBEBEB%22%20d%3D%22m53.669%20188.636l2.862%2031.937H128v-31.937zm-5.752-64.641l2.903%2031.937H128v-31.937zM128%20271.58l-.14.037l-35.568-9.604l-2.274-25.471h-32.06l4.474%2050.146l65.421%2018.16l.147-.04z%22%2F%3E%3Cpath%20d%3D%22M60.484%200h38.68v16.176H76.66v16.176h22.506v16.175H60.484zm46.417%200h38.681v14.066h-22.505v2.813h22.505v32.352h-38.68V34.46h22.505v-2.813H106.9zm46.418%200H192v14.066h-22.505v2.813H192v32.352h-38.681V34.46h22.505v-2.813H153.32z%22%2F%3E%3Cpath%20fill%3D%22%23FFF%22%20d%3D%22m202.127%20188.636l5.765-64.641H127.89v31.937h45.002l-2.906%2032.704H127.89v31.937h39.327l-3.708%2041.42l-35.62%209.614v33.226l65.473-18.145l.48-5.396l7.506-84.08z%22%2F%3E%3C%2Fsvg%3E",
+ "js": "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20256%20256%22%20color%3D%22%23111821%22%3E%3Cpath%20fill%3D%22%23f7df1e%22%20d%3D%22M0%200h256v256H0z%22%2F%3E%3Cpath%20d%3D%22m67.312%20213.932l19.59-11.856c3.78%206.701%207.218%2012.371%2015.465%2012.371c7.905%200%2012.89-3.092%2012.89-15.12v-81.798h24.057v82.138c0%2024.917-14.606%2036.259-35.916%2036.259c-19.245%200-30.416-9.967-36.087-21.996m85.07-2.576l19.588-11.341c5.157%208.421%2011.859%2014.607%2023.715%2014.607c9.969%200%2016.325-4.984%2016.325-11.858c0-8.248-6.53-11.17-17.528-15.98l-6.013-2.58c-17.357-7.387-28.87-16.667-28.87-36.257c0-18.044%2013.747-31.792%2035.228-31.792c15.294%200%2026.292%205.328%2034.196%2019.247l-18.732%2012.03c-4.125-7.389-8.591-10.31-15.465-10.31c-7.046%200-11.514%204.468-11.514%2010.31c0%207.217%204.468%2010.14%2014.778%2014.608l6.014%202.577c20.45%208.765%2031.963%2017.7%2031.963%2037.804c0%2021.654-17.012%2033.51-39.867%2033.51c-22.339%200-36.774-10.654-43.819-24.574%22%2F%3E%3C%2Fsvg%3E",
+ "gmail": "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20256%20193%22%20color%3D%22%23111821%22%3E%3Cpath%20fill%3D%22%234285f4%22%20d%3D%22M58.182%20192.05V93.14L27.507%2065.077L0%2049.504v125.091c0%209.658%207.825%2017.455%2017.455%2017.455z%22%2F%3E%3Cpath%20fill%3D%22%2334a853%22%20d%3D%22M197.818%20192.05h40.727c9.659%200%2017.455-7.826%2017.455-17.455V49.505l-31.156%2017.837l-27.026%2025.798z%22%2F%3E%3Cpath%20fill%3D%22%23ea4335%22%20d%3D%22m58.182%2093.14l-4.174-38.647l4.174-36.989L128%2069.868l69.818-52.364l4.669%2034.992l-4.669%2040.644L128%20145.504z%22%2F%3E%3Cpath%20fill%3D%22%23fbbc04%22%20d%3D%22M197.818%2017.504V93.14L256%2049.504V26.231c0-21.585-24.64-33.89-41.89-20.945z%22%2F%3E%3Cpath%20fill%3D%22%23c5221f%22%20d%3D%22m0%2049.504l26.759%2020.07L58.182%2093.14V17.504L41.89%205.286C24.61-7.66%200%204.646%200%2026.23z%22%2F%3E%3C%2Fsvg%3E",
+ "win": "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20256%20256%22%20color%3D%22%23111821%22%3E%3Cpath%20fill%3D%22%230078d4%22%20d%3D%22M0%200h121.329v121.329H0zm134.671%200H256v121.329H134.671zM0%20134.671h121.329V256H0zm134.671%200H256V256H134.671z%22%2F%3E%3C%2Fsvg%3E",
+ "py": "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20256%20255%22%20color%3D%22%23111821%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22SVGg39WleeP%22%20x1%3D%2212.959%25%22%20x2%3D%2279.639%25%22%20y1%3D%2212.039%25%22%20y2%3D%2278.201%25%22%3E%3Cstop%20offset%3D%220%25%22%20stop-color%3D%22%23387eb8%22%2F%3E%3Cstop%20offset%3D%22100%25%22%20stop-color%3D%22%23366994%22%2F%3E%3C%2FlinearGradient%3E%3ClinearGradient%20id%3D%22SVGlXoRkc4T%22%20x1%3D%2219.128%25%22%20x2%3D%2290.742%25%22%20y1%3D%2220.579%25%22%20y2%3D%2288.429%25%22%3E%3Cstop%20offset%3D%220%25%22%20stop-color%3D%22%23ffe052%22%2F%3E%3Cstop%20offset%3D%22100%25%22%20stop-color%3D%22%23ffc331%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Cpath%20fill%3D%22url(%23SVGg39WleeP)%22%20d%3D%22M126.916.072c-64.832%200-60.784%2028.115-60.784%2028.115l.072%2029.128h61.868v8.745H41.631S.145%2061.355.145%20126.77c0%2065.417%2036.21%2063.097%2036.21%2063.097h21.61v-30.356s-1.165-36.21%2035.632-36.21h61.362s34.475.557%2034.475-33.319V33.97S194.67.072%20126.916.072M92.802%2019.66a11.12%2011.12%200%200%201%2011.13%2011.13a11.12%2011.12%200%200%201-11.13%2011.13a11.12%2011.12%200%200%201-11.13-11.13a11.12%2011.12%200%200%201%2011.13-11.13%22%2F%3E%3Cpath%20fill%3D%22url(%23SVGlXoRkc4T)%22%20d%3D%22M128.757%20254.126c64.832%200%2060.784-28.115%2060.784-28.115l-.072-29.127H127.6v-8.745h86.441s41.486%204.705%2041.486-60.712c0-65.416-36.21-63.096-36.21-63.096h-21.61v30.355s1.165%2036.21-35.632%2036.21h-61.362s-34.475-.557-34.475%2033.32v56.013s-5.235%2033.897%2062.518%2033.897m34.114-19.586a11.12%2011.12%200%200%201-11.13-11.13a11.12%2011.12%200%200%201%2011.13-11.131a11.12%2011.12%200%200%201%2011.13%2011.13a11.12%2011.12%200%200%201-11.13%2011.13%22%2F%3E%3C%2Fsvg%3E",
+ "api": "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20256%20256%22%20color%3D%22%23111821%22%3E%3Cpath%20fill%3D%22%23009688%22%20d%3D%22M128%200C57.33%200%200%2057.33%200%20128s57.33%20128%20128%20128s128-57.33%20128-128S198.67%200%20128%200m-6.67%20230.605v-80.288H76.699l64.128-124.922v80.288h42.966z%22%2F%3E%3C%2Fsvg%3E",
+ "pyd": "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20256%20222%22%20color%3D%22%23111821%22%3E%3Cpath%20fill%3D%22%23e520e9%22%20d%3D%22M254.148%20167.53L135.988%203.832c-3.72-5.11-12.295-5.11-15.977%200L1.85%20167.53A9.85%209.85%200%200%200%200%20173.277a9.88%209.88%200%200%200%206.752%209.36l118.163%2038.646h.018a9.85%209.85%200%200%200%206.106%200h.018l118.161-38.644a9.76%209.76%200%200%200%206.29-6.313a9.72%209.72%200%200%200-1.388-8.796zM128.004%2026.39l47.36%2065.617l-44.288-14.48c-.343-.112-.705-.094-1.046-.175a6.5%206.5%200%200%200-1.02-.167c-.34-.046-.665-.176-1.006-.176c-.342%200-.657.13-1%20.176a9%209%200%200%200-1.016.167c-.352.065-.714.065-1.027.174L80.94%2091.924l-.278.092l47.362-65.63h-.019zM61.09%20119.11l51.56-16.874l5.505-1.792v97.93l-92.449-30.243l35.382-49.022zm76.776%2079.246v-97.912l57.063%2018.665l35.383%2048.994l-92.456%2030.253z%22%2F%3E%3C%2Fsvg%3E",
+ "lg": "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20color%3D%22%23111821%22%3E%3Cpath%20fill%3D%22currentColor%22%20d%3D%22M5%2019h5a5%205%200%201%201-5-5Zm14-5a5%205%200%201%201-5%205h5Zm-9-9a5%205%200%201%200-5%205V5Zm9%200v5a5%205%200%201%200-5-5Z%22%2F%3E%3C%2Fsvg%3E",
+ "ai": "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20256%20260%22%20color%3D%22%23111821%22%3E%3Cpath%20d%3D%22M239.184%20106.203a64.72%2064.72%200%200%200-5.576-53.103C219.452%2028.459%20191%2015.784%20163.213%2021.74A65.586%2065.586%200%200%200%2052.096%2045.22a64.72%2064.72%200%200%200-43.23%2031.36c-14.31%2024.602-11.061%2055.634%208.033%2076.74a64.67%2064.67%200%200%200%205.525%2053.102c14.174%2024.65%2042.644%2037.324%2070.446%2031.36a64.72%2064.72%200%200%200%2048.754%2021.744c28.481.025%2053.714-18.361%2062.414-45.481a64.77%2064.77%200%200%200%2043.229-31.36c14.137-24.558%2010.875-55.423-8.083-76.483m-97.56%20136.338a48.4%2048.4%200%200%201-31.105-11.255l1.535-.87l51.67-29.825a8.6%208.6%200%200%200%204.247-7.367v-72.85l21.845%2012.636c.218.111.37.32.409.563v60.367c-.056%2026.818-21.783%2048.545-48.601%2048.601M37.158%20197.93a48.35%2048.35%200%200%201-5.781-32.589l1.534.921l51.722%2029.826a8.34%208.34%200%200%200%208.441%200l63.181-36.425v25.221a.87.87%200%200%201-.358.665l-52.335%2030.184c-23.257%2013.398-52.97%205.431-66.404-17.803M23.549%2085.38a48.5%2048.5%200%200%201%2025.58-21.333v61.39a8.29%208.29%200%200%200%204.195%207.316l62.874%2036.272l-21.845%2012.636a.82.82%200%200%201-.767%200L41.353%20151.53c-23.211-13.454-31.171-43.144-17.804-66.405zm179.466%2041.695l-63.08-36.63L161.73%2077.86a.82.82%200%200%201%20.768%200l52.233%2030.184a48.6%2048.6%200%200%201-7.316%2087.635v-61.391a8.54%208.54%200%200%200-4.4-7.213m21.742-32.69l-1.535-.922l-51.619-30.081a8.39%208.39%200%200%200-8.492%200L99.98%2099.808V74.587a.72.72%200%200%201%20.307-.665l52.233-30.133a48.652%2048.652%200%200%201%2072.236%2050.391zM88.061%20139.097l-21.845-12.585a.87.87%200%200%201-.41-.614V65.685a48.652%2048.652%200%200%201%2079.757-37.346l-1.535.87l-51.67%2029.825a8.6%208.6%200%200%200-4.246%207.367zm11.868-25.58L128.067%2097.3l28.188%2016.218v32.434l-28.086%2016.218l-28.188-16.218z%22%2F%3E%3C%2Fsvg%3E",
+ "ocr": "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20color%3D%22%231769fd%22%3E%3Cpath%20fill%3D%22currentColor%22%20d%3D%22M12.172%204.832a1.15%201.15%200%200%200%200%202.298a1.15%201.15%200%200%200%200-2.298m9.991%200a1.15%201.15%200%200%200%200%202.298a1.15%201.15%200%200%200%200-2.298M6.673%208.006a.08.08%200%200%200-.077.049l-1.953%204.293H.753a.13.13%200%200%200-.12.076l-.626%201.398a.074.074%200%200%200%20.066.104h3.853L1.6%2019.047a.085.085%200%200%200%20.076.122H3.33a.09.09%200%200%200%20.078-.051L8.407%208.126a.084.084%200%200%200-.077-.119zm3.478%200a.06.06%200%200%200-.059.037l-.58%201.285a.064.064%200%200%200%20.059.09h1.023a3%203%200%200%201%20.555.04c.825.127%201.336.732%201.324%201.534a1.393%201.393%200%200%201-1.399%201.362H7.41a.16.16%200%200%200-.145.093l-.61%201.34a.097.097%200%200%200%20.09.137h4.286c1.776%200%203.194-1.533%202.995-3.299a2.935%202.935%200%200%200-2.81-2.619l-.039.004l-.021-.004zm6.476%200a.09.09%200%200%200-.078.049L11.55%2019.047a.086.086%200%200%200%20.078.121h1.656c.033%200%20.063-.02.076-.05l5-10.992a.085.085%200%200%200-.078-.119zm3.478%200a.06.06%200%200%200-.056.037l-.58%201.285c-.02.043.01.09.056.09h1.023c.218-.003.378.012.555.04c.825.127%201.338.732%201.326%201.534a1.393%201.393%200%200%201-1.398%201.362h-3.668a.16.16%200%200%200-.144.093l-.61%201.34a.097.097%200%200%200%20.09.137h4.285c1.777%200%203.196-1.533%202.998-3.299a2.94%202.94%200%200%200-2.812-2.619a.2.2%200%200%200-.04.004l-.021-.004z%22%2F%3E%3C%2Fsvg%3E",
+ "sql": "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20128%20128%22%20color%3D%22%23111821%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22SVG89VyEssG%22%20x1%3D%22-15.615%22%20x2%3D%22-6.741%22%20y1%3D%22-9.108%22%20y2%3D%22-9.108%22%20gradientTransform%3D%22rotate(90%20-90.486%2064.634)scale(9.2712)%22%20gradientUnits%3D%22userSpaceOnUse%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%2395d7f4%22%2F%3E%3Cstop%20offset%3D%22.92%22%20stop-color%3D%22%230f7fcc%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%230f7fcc%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Cpath%20fill%3D%22%230b7fcc%22%20d%3D%22M69.5%2099.176c-.059-.73-.094-1.2-.094-1.2S67.2%2083.087%2064.57%2078.642c-.414-.707.043-3.594%201.207-7.88c.68%201.169%203.54%206.192%204.118%207.81c.648%201.824.78%202.347.78%202.347s-1.57-8.082-4.144-12.797a162%20162%200%200%201%202.004-6.265c.973%201.71%203.313%205.859%203.828%207.3c.102.293.192.543.27.774l.074-.414c-.59-2.504-1.75-6.86-3.336-10.082c3.52-18.328%2015.531-42.824%2027.84-53.754H16.9c-5.387%200-9.789%204.406-9.789%209.789v88.57c0%205.383%204.406%209.789%209.79%209.789h52.897a119%20119%200%200%201-.297-14.652%22%2F%3E%3Cpath%20fill%3D%22url(%23SVG89VyEssG)%22%20d%3D%22M65.777%2070.762c.68%201.168%203.54%206.188%204.117%207.809c.649%201.824.781%202.347.781%202.347s-1.57-8.082-4.144-12.797a165%20165%200%200%201%202.004-6.27c.887%201.567%202.922%205.169%203.652%206.872l.082-.961c-.648-2.496-1.633-5.766-2.898-8.328c3.242-16.871%2013.68-38.97%2024.926-50.898H16.899a6.94%206.94%200%200%200-6.934%206.933v82.11c17.527-6.731%2038.664-12.88%2056.855-12.614c-.672-2.605-1.441-4.96-2.25-6.324c-.414-.707.043-3.597%201.207-7.879%22%2F%3E%3Cpath%20fill%3D%22%23003956%22%20d%3D%22M115.95%202.781c-5.5-4.906-12.164-2.933-18.734%202.899a44%2044%200%200%200-2.914%202.859c-11.25%2011.926-21.684%2034.023-24.926%2050.895c1.262%202.563%202.25%205.832%202.894%208.328c.168.64.32%201.242.442%201.754c.285%201.207.437%201.996.437%201.996s-.101-.383-.515-1.582c-.078-.23-.168-.484-.27-.773a8%208%200%200%200-.172-.434c-.734-1.703-2.765-5.305-3.656-6.867c-.762%202.25-1.437%204.36-2.004%206.265c2.578%204.715%204.149%2012.797%204.149%2012.797s-.137-.523-.782-2.347c-.578-1.621-3.441-6.64-4.117-7.809c-1.164%204.281-1.625%207.172-1.207%207.88c.809%201.362%201.574%203.722%202.25%206.323c1.524%205.867%202.586%2013.012%202.586%2013.012s.031.469.094%201.2a119%20119%200%200%200%20.297%2014.651c.504%206.11%201.453%2011.363%202.664%2014.172l.828-.449c-1.781-5.535-2.504-12.793-2.188-21.156c.48-12.793%203.422-28.215%208.856-44.289c9.191-24.27%2021.938-43.738%2033.602-53.035c-10.633%209.602-25.023%2040.684-29.332%2052.195c-4.82%2012.891-8.238%2024.984-10.301%2036.574c3.55-10.863%2015.047-15.53%2015.047-15.53s5.637-6.958%2012.227-16.888c-3.95.903-10.43%202.442-12.598%203.352c-3.2%201.344-4.067%201.8-4.067%201.8s10.371-6.312%2019.27-9.171c12.234-19.27%2025.562-46.648%2012.141-58.621%22%2F%3E%3C%2Fsvg%3E",
+ "gov": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAMkAAADJCAMAAAC+GOY3AAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAHFUExURQAAAP//AP+/AP/MAP+2AP/bAP+/AP+/AP/EAP+/AP/DD/+/Df/CDP+/C/+/Cf/BCf+/CP+/B//BB/++B//EB/+/Bv/CBv+/Bv/CBv/DBf+/Bf+9Cv+/Cv++Cf+/Cf/BCf/CCP+/CP/ACP/BCP/AB//BB/+/B//AB/++B//BB/++B/+/B/+/Bv/ACf+/Cf/BCf+/Cf/CCf/BCf+/CP/ACP/BCP+/CP/ACP+/CP/CCP/BCP/BB/+/B/+/B/+/B/+/B/+/B//ACf+/Cf+/Cf/ACf/BCf/BCP/BCP+/CP/ACP/BCP+/CP/BCP+/CP/BB//AB//BB//ACf/ACf/BCf/ACf/BCP+/CP/ACP/ACP/ACP+/CP/ACP/ACP/BCP+/B/+/B//BB//AB//AB/+/B//AB//ACf/ACP/ACP/ACP/ACP+/CP/ACP/ACP/ACP/ACP/ACP/BCP/ACP/BCP/AB//ACf/ACP/BCP/ACP/ACP/ACP/BCP/ACP/ACP/ACP/ACP/ACP/ACP/AB//ACP/BCP/ACP/ACP/ACP/BCP/ACP/ACP/ACP/GH//JK//OPv/STf/UVf/VWf/YZf/pqv/vwf/wxf/34P///6qdRUEAAACKdFJOUwABBAUHBwgMDRARFBUYHB0gJCUnJygqLC4vMDI0Nzg6P0BBQkVGSElKSktMUFFUV1hYWlxdXmBhZGRmZ2hrbG9wcnN0dXh7fICCg4SHiIuNj5GSk5WXmJ2en6Cjp6irrKytrq+vsrW2ubq8v8LDxsfIyszP0NPV19nc3d/g5Ofo6+/x8fP3+Pn7/oCcGkgAAAAJcEhZcwAAFxEAABcRAcom8z8AAAR7SURBVHhe7dz5fxNFGMfxWBStogLeVVE8QG3xqIK3xjugYhA8EC+UQ62IGm+pgBLE9QCU8vfaZ/YL7rZ7THaf2Z2R7/un5OnOdD4trzbpK6FDRERERERERERElsZ7y3ErbOP9w1G0K/wW0yECbznbIQJuSXWIQFsWdYgAWzI7RGAtuR0ioJbCDhFIS2mHCKDFqkN43mLdITxuGalDeNoycofwsKVSh/Cspbhj0NuFW5k8ainp6I53OhPbcS+TJy3FHTPSIbxvsewQXreM0CG8bSnpmMJlSV62VOgQ3rWUdKzGZVm8aqnRIbxpqdkhvGgp6ZjAZWVab1HqEMvbbFHsEK21KHeIVlocdIjxplscdYhGWxx2GF3slEmxpbDjcP0O0UjLhqLvRzTTV1L4WXo4Sz2FX66GzOAs9bBEE0vSWKKJJWks0cSSNJZo0imZwEO8NnVxFiIiIiKitr04m7ARwwzv4RJjGsPF7v4x4W0Mm7EFzxuMPoYZPsIlxmMYLjaFK4wBhs1gSQ6WKGBJDpYoYEkOlihgSQ6WKGBJjmTJO+swbIazkg/vPQ+zhjgq2bP+fEwa46Tkk4cvwv0GOSj59PFLcK9RyiUbop+6Y7jdMOWSye5S3GqcckmLWGJtzaW44ZrjkqlBNOw30+KyZMl0/KbB2f5NmLjkruRMh2iixVVJskO4b3FTsrBDuG5xUZLVIdy26JfkdQiXLdolRR3CXYtuSVmHcNWiWWLTIdy06JXYdggXLVolo3QI/RalklUDfMjesOCzVaFUUunFogveql4TSxZgiSInJSdOxv7C/Sj6A5OTv2MgAiiZOx37B/ej6Dgmp49jIFiS7f9TsvKOhJUYZrgClxiLr/OgRAlL/MMS/7DEP+d4Cdb6ZT0OF7Mr+XkJFnvlLpwuZlfyA9b6ZRVOF7Mr+QJr/bICp4vZlezF2gqmtuu6CvvOu/g3HM+wK9mBtRWkf8DUdz/2FUPMDLuSgucQZbRLnsK+4gPMDLuS5BdiRNolL2Ff8TxmhlXJkcQ/zlFpl7yBfcUazAyrkjrvytYu2Y19xbIDGAqrks1YWYV2yefY19iJobAquQcLq+hhDy1Hkq8aegZDYVMyvBALq9D+nkS3YWNx/SyG82xKtmJdJeolz2Fj43UM51mU/Ho7llWiXvI+NjYmMZx3ai72N+5H0QlM5v7EYCdWVaNecmAZdjZ2Y2rlQSyqRr0kWoudjUcwtLG/3kslV/e03YCdjaXf4pgWHsIaT00fxTlLvVvnR3ATXsNByxy8Ewu8deM3OGqJl3G9x57FUYt9diUu99jYPhy2yDGb/4G5ddfuxXHzHX0S13ru5v04cK6Ct677Zd13OHGObb7/AP7P5DGcOdO+1l53X8F9X+LUGV69HBeF4ZY9OPdCv7xwAS4JxdVv4uhp3z+KjwdkbFPqL3mxr1OPN4Nx61upv69G0VdPp57MhOSBj9EgDr1yHcYhGnvizGOXQ1uvwSxYl3UH0XDHZEvvQVO2Ipzf6URERERERERERHTO6HT+BYJqwV6wT5RqAAAAAElFTkSuQmCC",
+ "word": "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2032%2032%22%20color%3D%22%23111821%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22SVG2m3AVb6p%22%20x1%3D%224.494%22%20x2%3D%2213.832%22%20y1%3D%22-1712.086%22%20y2%3D%22-1695.914%22%20gradientTransform%3D%22translate(0%201720)%22%20gradientUnits%3D%22userSpaceOnUse%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%232368c4%22%2F%3E%3Cstop%20offset%3D%22.5%22%20stop-color%3D%22%231a5dbe%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%231146ac%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Cpath%20fill%3D%22%2341a5ee%22%20d%3D%22M28.806%203H9.705a1.19%201.19%200%200%200-1.193%201.191V9.5l11.069%203.25L30%209.5V4.191A1.19%201.19%200%200%200%2028.806%203%22%2F%3E%3Cpath%20fill%3D%22%232b7cd3%22%20d%3D%22M30%209.5H8.512V16l11.069%201.95L30%2016Z%22%2F%3E%3Cpath%20fill%3D%22%23185abd%22%20d%3D%22M8.512%2016v6.5l10.418%201.3L30%2022.5V16Z%22%2F%3E%3Cpath%20fill%3D%22%23103f91%22%20d%3D%22M9.705%2029h19.1A1.19%201.19%200%200%200%2030%2027.809V22.5H8.512v5.309A1.19%201.19%200%200%200%209.705%2029%22%2F%3E%3Cpath%20d%3D%22M16.434%208.2H8.512v16.25h7.922a1.2%201.2%200%200%200%201.194-1.191V9.391A1.2%201.2%200%200%200%2016.434%208.2%22%20opacity%3D%22.1%22%2F%3E%3Cpath%20d%3D%22M15.783%208.85H8.512V25.1h7.271a1.2%201.2%200%200%200%201.194-1.191V10.041a1.2%201.2%200%200%200-1.194-1.191%22%20opacity%3D%22.2%22%2F%3E%3Cpath%20d%3D%22M15.783%208.85H8.512V23.8h7.271a1.2%201.2%200%200%200%201.194-1.191V10.041a1.2%201.2%200%200%200-1.194-1.191%22%20opacity%3D%22.2%22%2F%3E%3Cpath%20d%3D%22M15.132%208.85h-6.62V23.8h6.62a1.2%201.2%200%200%200%201.194-1.191V10.041a1.2%201.2%200%200%200-1.194-1.191%22%20opacity%3D%22.2%22%2F%3E%3Cpath%20fill%3D%22url(%23SVG2m3AVb6p)%22%20d%3D%22M3.194%208.85h11.938a1.193%201.193%200%200%201%201.194%201.191v11.918a1.193%201.193%200%200%201-1.194%201.191H3.194A1.19%201.19%200%200%201%202%2021.959V10.041A1.19%201.19%200%200%201%203.194%208.85%22%2F%3E%3Cpath%20fill%3D%22%23fff%22%20d%3D%22M6.9%2017.988q.035.276.046.481h.028q.015-.195.065-.47c.05-.275.062-.338.089-.465l1.255-5.407h1.624l1.3%205.326a8%208%200%200%201%20.162%201h.022a8%208%200%200%201%20.135-.975l1.039-5.358h1.477l-1.824%207.748h-1.727l-1.237-5.126q-.054-.222-.122-.578t-.084-.52h-.021q-.021.189-.084.561t-.1.552L7.78%2019.871H6.024L4.19%2012.127h1.5l1.131%205.418a5%205%200%200%201%20.079.443%22%2F%3E%3C%2Fsvg%3E",
+ "pdf": "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2032%2032%22%20color%3D%22%23111821%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22SVG9537fbaQ%22%20x1%3D%2214.65%22%20x2%3D%2221.72%22%20y1%3D%2223.04%22%20y2%3D%2210.26%22%20gradientUnits%3D%22userSpaceOnUse%22%3E%3Cstop%20stop-color%3D%22%23fff%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23e1e1e1%22%2F%3E%3C%2FlinearGradient%3E%3ClinearGradient%20id%3D%22SVGg2DW1OnA%22%20x1%3D%2223.56%22%20x2%3D%2224.64%22%20y1%3D%227.73%22%20y2%3D%226.73%22%20gradientUnits%3D%22userSpaceOnUse%22%3E%3Cstop%20stop-color%3D%22%23fff%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23c8c8c8%22%2F%3E%3C%2FlinearGradient%3E%3ClinearGradient%20id%3D%22SVGA6asEvgQ%22%20x1%3D%2214.06%22%20x2%3D%2210.71%22%20y1%3D%2213.03%22%20y2%3D%222.71%22%20gradientUnits%3D%22userSpaceOnUse%22%3E%3Cstop%20offset%3D%22.13%22%20stop-color%3D%22%238a0000%22%2F%3E%3Cstop%20offset%3D%22.4%22%20stop-color%3D%22%23a00000%22%2F%3E%3Cstop%20offset%3D%22.87%22%20stop-color%3D%22%23fa0000%22%2F%3E%3C%2FlinearGradient%3E%3ClinearGradient%20id%3D%22SVG6NOIecvj%22%20x1%3D%2214.2%22%20x2%3D%2210.58%22%20y1%3D%2213.44%22%20y2%3D%222.3%22%20gradientUnits%3D%22userSpaceOnUse%22%3E%3Cstop%20offset%3D%22.32%22%20stop-color%3D%22%235e0000%22%2F%3E%3Cstop%20offset%3D%22.62%22%20stop-color%3D%22%23ae0000%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23e70000%22%2F%3E%3C%2FlinearGradient%3E%3Cfilter%20id%3D%22SVGjgGxNdVJ%22%20width%3D%22120%25%22%20height%3D%22120%25%22%20x%3D%22-10%25%22%20y%3D%22-10%25%22%3E%3CfeGaussianBlur%20stdDeviation%3D%22.2%22%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%22SVGglLFcesn%22%20width%3D%22140%25%22%20height%3D%22140%25%22%20x%3D%22-20%25%22%20y%3D%22-20%25%22%3E%3CfeGaussianBlur%20stdDeviation%3D%22.25%22%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%22SVGhfK2nbdZ%22%20width%3D%22120%25%22%20height%3D%22140%25%22%20x%3D%22-10%25%22%20y%3D%22-20%25%22%3E%3CfeGaussianBlur%20stdDeviation%3D%22.08%22%2F%3E%3C%2Ffilter%3E%3Cpath%20id%3D%22SVGAG7jueUq%22%20d%3D%22M9.06%203.16h11.6a32%2032%200%200%201%207.53%207.54v17.84H9.06Z%22%2F%3E%3Cpath%20id%3D%22SVGDE1XGddX%22%20d%3D%22M20.66%203.16a32%2032%200%200%201%207.5%207.5a6.8%206.8%200%200%200-5.3-2a6%206%200%200%200-2.2-5.5%22%2F%3E%3Cg%20id%3D%22SVG1obJtboh%22%3E%3Cuse%20stroke%3D%22%23000%22%20stroke-width%3D%22.3%22%20filter%3D%22url(%23SVGjgGxNdVJ)%22%20href%3D%22%23SVGAG7jueUq%22%20opacity%3D%22.6%22%20transform%3D%22translate(.03%20.3)%22%2F%3E%3Cg%20stroke%3D%22%23c8c8c8%22%20stroke-width%3D%22.5%22%3E%3Cuse%20fill%3D%22url(%23SVG9537fbaQ)%22%20href%3D%22%23SVGAG7jueUq%22%2F%3E%3Cuse%20stroke%3D%22none%22%20filter%3D%22url(%23SVGglLFcesn)%22%20href%3D%22%23SVGDE1XGddX%22%20opacity%3D%22.75%22%20transform%3D%22matrix(.8026%200%200%20.831%205%201.36)%22%2F%3E%3Cuse%20fill%3D%22url(%23SVGg2DW1OnA)%22%20href%3D%22%23SVGDE1XGddX%22%2F%3E%3C%2Fg%3E%3Cpath%20fill%3D%22%23c8c8c8%22%20d%3D%22M3.34%204.5h18.1v6.7H3.34z%22%2F%3E%3Cpath%20fill%3D%22%23f91d0a%22%20d%3D%22M15.82%2019.86c.47-.92%201-1.95%201.42-2.98l.17-.4c-.56-2.12-.89-3.81-.6-4.9a.8.8%200%200%201%20.77-.46h.26c.48%200%20.7.6.73.85a4%204%200%200%201-.14%201.07a3%203%200%200%200-.16-1.1q-.31-.66-.56-.74a.5.5%200%200%200-.2.4a6%206%200%200%200-.08.95a11%2011%200%200%200%20.44%202.72l.14-.44l.43-1.69s-.1%201.96-.23%202.55l-.09.37a8.6%208.6%200%200%200%202.14%203.35a7%207%200%200%200%201.24.86a17%2017%200%200%201%202.52-.2a3%203%200%200%201%201.93.44a.7.7%200%200%201%20.22.49l-.04.28c0-.05%200-.3-.76-.55a9%209%200%200%200-3.08-.04c1.57.77%203.1%201.15%203.58.92a1%201%200%200%200%20.26-.26a3%203%200%200%201-.15.5a1%201%200%200%201-.37.24c-.77.2-2.76-.26-4.49-1.25a37%2037%200%200%200-5.77%201.37c-1.67%202.94-2.93%204.28-3.96%203.77l-.37-.2a.4.4%200%200%201-.14-.47c.11-.58.85-1.46%202.32-2.34c.16-.1.86-.47.86-.47s-.52.51-.65.6c-1.17.97-2.03%202.18-2.01%202.65v.04c1-.14%202.5-2.17%204.42-5.94m.6.31l-.92%201.69a25%2025%200%200%201%204.97-1.41l-.63-.48a9%209%200%200%201-2.1-2.73a23%2023%200%200%201-1.32%202.94%22%2F%3E%3Cpath%20d%3D%22M3.54%204.83h17.97v6.35H3.5z%22%20filter%3D%22url(%23SVGhfK2nbdZ)%22%20opacity%3D%22.3%22%2F%3E%3Cpath%20fill%3D%22url(%23SVGA6asEvgQ)%22%20d%3D%22M3.75%205h17.3v5.8H3.75z%22%2F%3E%3Cpath%20fill%3D%22url(%23SVG6NOIecvj)%22%20d%3D%22M21.34%2011.1H3.44V4.62h17.9Zm-.64-5.84H4.08v5.2H20.7Z%22%2F%3E%3Cpath%20fill%3D%22%23fff9f9%22%20d%3D%22M8.26%205.8h1.26a1.1%201.1%200%200%201%20.86.35a1.3%201.3%200%200%201%20.3.94a1.4%201.4%200%200%201-.3.94a1.1%201.1%200%200%201-.86.33h-.5V9.7h-.76zm.76.75v1.1h.42a.4.4%200%200%200%20.34-.16a.6.6%200%200%200%20.12-.4a.6.6%200%200%200-.12-.4a.4.4%200%200%200-.34-.14h-.4m2.93.03v2.37h.3a1%201%200%200%200%20.68-.3a1.4%201.4%200%200%200%20.24-.89a1.4%201.4%200%200%200-.24-.88a1%201%200%200%200-.7-.3h-.3m-.74-.76h.8a3%203%200%200%201%201%20.12a1.3%201.3%200%200%201%20.55.43a2%202%200%200%201%20.3.61a3%203%200%200%201%20.1.8a3%203%200%200%201-.1.77a2%202%200%200%201-.3.6a1.3%201.3%200%200%201-.57.43a3%203%200%200%201-1%20.12h-.79V5.8m3.35%200h2.05v.78h-1.29v.72h1.21v.76h-1.21v1.65h-.76z%22%2F%3E%3C%2Fg%3E%3C%2Fdefs%3E%3Cuse%20href%3D%22%23SVG1obJtboh%22%20transform%3D%22translate(-.74%20-.9)scale(1.046)%22%2F%3E%3C%2Fsvg%3E",
+ "xls": "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2032%2032%22%20color%3D%22%23111821%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22SVGSuUii0pt%22%20x1%3D%224.494%22%20x2%3D%2213.832%22%20y1%3D%22-2092.086%22%20y2%3D%22-2075.914%22%20gradientTransform%3D%22translate(0%202100)%22%20gradientUnits%3D%22userSpaceOnUse%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%2318884f%22%2F%3E%3Cstop%20offset%3D%22.5%22%20stop-color%3D%22%23117e43%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%230b6631%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Cpath%20fill%3D%22%23185c37%22%20d%3D%22M19.581%2015.35L8.512%2013.4v14.409A1.19%201.19%200%200%200%209.705%2029h19.1A1.19%201.19%200%200%200%2030%2027.809V22.5Z%22%2F%3E%3Cpath%20fill%3D%22%2321a366%22%20d%3D%22M19.581%203H9.705a1.19%201.19%200%200%200-1.193%201.191V9.5L19.581%2016l5.861%201.95L30%2016V9.5Z%22%2F%3E%3Cpath%20fill%3D%22%23107c41%22%20d%3D%22M8.512%209.5h11.069V16H8.512Z%22%2F%3E%3Cpath%20d%3D%22M16.434%208.2H8.512v16.25h7.922a1.2%201.2%200%200%200%201.194-1.191V9.391A1.2%201.2%200%200%200%2016.434%208.2%22%20opacity%3D%22.1%22%2F%3E%3Cpath%20d%3D%22M15.783%208.85H8.512V25.1h7.271a1.2%201.2%200%200%200%201.194-1.191V10.041a1.2%201.2%200%200%200-1.194-1.191%22%20opacity%3D%22.2%22%2F%3E%3Cpath%20d%3D%22M15.783%208.85H8.512V23.8h7.271a1.2%201.2%200%200%200%201.194-1.191V10.041a1.2%201.2%200%200%200-1.194-1.191%22%20opacity%3D%22.2%22%2F%3E%3Cpath%20d%3D%22M15.132%208.85h-6.62V23.8h6.62a1.2%201.2%200%200%200%201.194-1.191V10.041a1.2%201.2%200%200%200-1.194-1.191%22%20opacity%3D%22.2%22%2F%3E%3Cpath%20fill%3D%22url(%23SVGSuUii0pt)%22%20d%3D%22M3.194%208.85h11.938a1.193%201.193%200%200%201%201.194%201.191v11.918a1.193%201.193%200%200%201-1.194%201.191H3.194A1.19%201.19%200%200%201%202%2021.959V10.041A1.19%201.19%200%200%201%203.194%208.85%22%2F%3E%3Cpath%20fill%3D%22%23fff%22%20d%3D%22m5.7%2019.873l2.511-3.884l-2.3-3.862h1.847L9.013%2014.6c.116.234.2.408.238.524h.017q.123-.281.26-.546l1.342-2.447h1.7l-2.359%203.84l2.419%203.905h-1.809l-1.45-2.711A2.4%202.4%200%200%201%209.2%2016.8h-.024a1.7%201.7%200%200%201-.168.351l-1.493%202.722Z%22%2F%3E%3Cpath%20fill%3D%22%2333c481%22%20d%3D%22M28.806%203h-9.225v6.5H30V4.191A1.19%201.19%200%200%200%2028.806%203%22%2F%3E%3Cpath%20fill%3D%22%23107c41%22%20d%3D%22M19.581%2016H30v6.5H19.581Z%22%2F%3E%3C%2Fsvg%3E",
+ "zip": "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2032%2032%22%20color%3D%22%23111821%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22SVGNeEntbnR%22%20x1%3D%2217.6%22%20x2%3D%2221.1%22%20gradientUnits%3D%22userSpaceOnUse%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%234d4d4d%22%2F%3E%3Cstop%20offset%3D%22.5%22%20stop-color%3D%22%23fff%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%234d4d4d%22%2F%3E%3C%2FlinearGradient%3E%3ClinearGradient%20id%3D%22SVGsty6fc2A%22%20x1%3D%2217%22%20x2%3D%2220.4%22%20href%3D%22%23SVGNeEntbnR%22%2F%3E%3ClinearGradient%20id%3D%22SVGbqzOPdKN%22%20x1%3D%2218.1%22%20x2%3D%2219.34%22%20href%3D%22%23SVGNeEntbnR%22%2F%3E%3ClinearGradient%20id%3D%22SVGDGBx3ccM%22%20x1%3D%2216%22%20x2%3D%2221.4%22%20href%3D%22%23SVGNeEntbnR%22%2F%3E%3C%2Fdefs%3E%3Cpath%20fill%3D%22%23c09553%22%20d%3D%22M27.67%2027.67V17.33L23%2015V2H4.33v28h23.34Zm-4.67%200v-9.11l2.33%201.22v7.89Z%22%2F%3E%3Cg%20id%3D%22SVGU0XEsdkn%22%3E%3Cpath%20id%3D%22SVG8Q3dPe1z%22%20fill%3D%22url(%23SVGNeEntbnR)%22%20d%3D%22M17.65%207.16h3.45v1h-3.45z%22%2F%3E%3Cuse%20y%3D%222.3%22%20href%3D%22%23SVG8Q3dPe1z%22%2F%3E%3Cuse%20y%3D%224.6%22%20href%3D%22%23SVG8Q3dPe1z%22%2F%3E%3Cuse%20y%3D%226.9%22%20href%3D%22%23SVG8Q3dPe1z%22%2F%3E%3Cuse%20y%3D%229.2%22%20href%3D%22%23SVG8Q3dPe1z%22%2F%3E%3Cuse%20y%3D%2211.5%22%20href%3D%22%23SVG8Q3dPe1z%22%2F%3E%3Cuse%20y%3D%2213.8%22%20href%3D%22%23SVG8Q3dPe1z%22%2F%3E%3Cuse%20y%3D%2216.1%22%20href%3D%22%23SVG8Q3dPe1z%22%2F%3E%3Cuse%20y%3D%2218.4%22%20href%3D%22%23SVG8Q3dPe1z%22%2F%3E%3C%2Fg%3E%3Cuse%20x%3D%22-1.41%22%20y%3D%221.16%22%20href%3D%22%23SVGU0XEsdkn%22%2F%3E%3Cuse%20y%3D%2220.7%22%20href%3D%22%23SVG8Q3dPe1z%22%2F%3E%3Cuse%20x%3D%22-1.41%22%20y%3D%2221.84%22%20href%3D%22%23SVG8Q3dPe1z%22%2F%3E%3Cpath%20fill%3D%22url(%23SVGsty6fc2A)%22%20d%3D%22M20.1%205.9a.55.55%200%200%200-.55-.5v.5h.08l.2%202.55H17.6l.2-2.5h.1v-.57h-.04a.55.55%200%200%200-.55.5L17%2016.48a.5.5%200%200%200%20.5.53h2.45a.5.5%200%200%200%20.5-.53Zm-1.38%2010.51a1.17%201.17%200%201%201%201.17-1.17a1.17%201.17%200%200%201-1.17%201.17%22%2F%3E%3Cpath%20fill%3D%22url(%23SVGbqzOPdKN)%22%20d%3D%22M18.1%203.8h1.24v3.06H18.1z%22%2F%3E%3Cpath%20fill%3D%22url(%23SVGDGBx3ccM)%22%20d%3D%22M21.4%204.56a2.55%202.55%200%200%200-2.55-2.55h-.28a2.55%202.55%200%200%200-2.43%203.3a8%208%200%200%201%20.26%202.57a1.8%201.8%200%200%200%20.64%201.27l.1-3.44a.6.6%200%200%201%20.6-.55h.15V3.6h1.65v1.56h.1a.6.6%200%200%201%20.6.55l.12%203.46a1.8%201.8%200%200%200%20.67-1.3v-.2a8%208%200%200%201%20.24-2.3a3%203%200%200%200%20.13-.8%22%2F%3E%3C%2Fsvg%3E"
+};
+// Diagrama funcional de la copia local. Los ejemplos no ejecutan servicios.
+const tech={
+ html:['HTML5','Interfaz','Estructura las pantallas de trabajo, los formularios y el visor del expediente.','static/index.html'],
+ css:['CSS3','Interfaz','Define la distribución del espacio de revisión y la presentación de los documentos.','static/styles.css static/institutional.css'],
+ js:['JavaScript','Interfaz','Conecta las acciones de la persona con la API local. Permite cargar documentos, contrastar fuentes, editar y descargar el resultado.','static/app.js static/requests.js static/sources.js static/office.js'],
+ gmail:['Gmail','Entrada opcional','La API de Gmail permite importar mensajes y adjuntos con autorización de solo lectura. FIAGA prepara el oficio para descargarlo. El envío queda fuera del flujo.','gmail_auth.py gmail_service.py gmail_content.py'],
+ win:['Windows','Equipo local','El prototipo se ejecuta en un equipo Windows. En él se guardan los archivos del caso y se automatiza Word para obtener el PDF.','office_word.py @README.md'],
+ py:['Python','Aplicación local','El código de FIAGA organiza el expediente y ejecuta reglas de validación, búsquedas y tareas de generación de documentos.','app.py workflow.py @pyproject.toml'],
+ api:['FastAPI','Servidor local','Uvicorn sirve la aplicación FastAPI. La interfaz web usa sus rutas para enviar el escrito, iniciar tareas, consultar resultados y descargar archivos.','app.py source_api.py office_api.py pool_api.py'],
+ pyd:['Pydantic','Validación','Define y comprueba la estructura de los datos, incluidos los campos de las solicitudes y los resultados de los modelos.','models.py intake_models.py review_models.py'],
+ lg:['LangGraph','Orquestación','Organiza el trabajo en grafos con condiciones de paso y puntos de reanudación en SQLite. Permite conservar el estado entre una tarea automática y una decisión humana.','workflow.py source_graph.py draft_graph.py review_graph.py'],
+ ai:['OpenAI','Proveedor externo','Las funciones de IA comparten el proveedor configurado. Cada tarea recibe el contexto que necesita para proponer datos, citas o texto. La aprobación del oficio corresponde al administrador.','preanalysis_engine.py identification.py source_assessment.py draft_engine.py review_engine.py'],
+ ocr:['PaddleOCR','Lectura local','PP-OCRv6 Small transcribe páginas escaneadas de la petición. La biblioteca y los lotes del corpus emplean Indra Tiny. La transcripción se puede cotejar con la imagen.','local_ocr_engine.py local_ocr.py @docs/OCR_LOCAL.md'],
+ sql:['SQLite','Datos locales','Conserva el estado, los índices de búsqueda, la biblioteca y puntos de reanudación. Los archivos de los expedientes también se conservan localmente.','storage.py source_library.py corpus_master.py corpus_text.py'],
+ gov:['SECOP II','Consulta externa opcional','Cuando se requiere información contractual, FIAGA consulta datos.gov.co mediante Socrata. Una referencia ambigua se conserva como pista. Un inventario requiere verificar sus filtros, páginas y cobertura.','secop_lookup.py secop_preparation.py secop_listing.py external_connectors.py'],
+ word:['Microsoft Word','Conversión local','Python genera el DOCX con python-docx. FIAGA usa Word de escritorio a través de COM para obtener la versión PDF.','office_renderer.py office_word.py'],
+ pdf:['PDF','Formato de archivo','PyMuPDF recupera el texto original y las imágenes de entrada. En la salida, el PDF se obtiene a partir del oficio en Word.','extraction.py office_word.py'],
+ xls:['Excel · XLSX','Formato de archivo','El corpus puede incluir filas de hojas de cálculo. En sentido inverso, un inventario de SECOP II puede descargarse como XLSX. La generación del archivo no requiere abrir Excel.','corpus_tabular.py secop_export.py source_api.py'],
+ zip:['ZIP','Paquete de entrega','Reúne el oficio y los anexos que haya seleccionado el administrador para la entrega.','pool_annexes.py pool_api.py @docs/GESTOR_ANEXOS.md']
+};
+const bands=[['Interfaz y correo','html css js gmail'],['Servidor local','win py api pyd'],['IA y fuentes','ai ocr sql gov'],['Documentos','word pdf xls zip']];
+const stages=[
+ ['Recepción','Abrir el expediente','Se recibe el escrito y se conserva el original para las comprobaciones posteriores.','Un ciudadano envía por correo una solicitud sobre la fecha de firma de un contrato. El administrador importa el mensaje y su PDF.'],
+ ['Análisis','Identificar lo solicitado','FIAGA propone los datos y las peticiones. El administrador los contrasta con el escrito antes de continuar.','El sistema extrae la referencia y la fecha solicitada. El administrador confirma que se pide la fecha de firma, no la fecha de inicio.'],
+ ['Fuentes','Reunir la evidencia','El buscador reúne documentos, normas y registros. La lectura comprueba qué parte de la petición respalda cada cita.','El contrato aparece en la biblioteca. Una consulta a SECOP II confirma la identidad del registro. El lector coteja la fecha con ambos soportes.'],
+ ['Redacción','Preparar la respuesta','El redactor trabaja por petición. El equipo revisa el borrador y puede pedir información a otra dependencia.','El borrador indica la fecha con sus citas. El administrador solicita una copia del acta y la dependencia entrega el archivo.'],
+ ['Entrega','Aprobar y descargar','Una persona comprueba la versión final, decide qué anexos incluir y descarga el oficio.','El administrador verifica la fecha, selecciona el acta y aprueba la respuesta. Descarga el oficio en PDF y el anexo en un ZIP.']
+];
+// id, título, herramientas, resumen, responsable, detalle, entrada, salida, archivos
+const blocks=[
+ ['entrada','PDF o correo','pdf gmail html js','Carga el escrito o importa un correo con sus adjuntos.','Administrador','El original entra por la interfaz web o por una cuenta de Gmail autorizada. El conector de correo es opcional y de solo lectura.','PDF o mensaje y adjuntos.','Original del expediente y datos de recepción.','gmail_api.py gmail_auth.py gmail_service.py intake_service.py'],
+ ['registro','Registro local','api pyd py','La API valida los datos y abre el expediente en el equipo.','FastAPI y Uvicorn','El navegador envía la solicitud al proceso local. Los modelos de datos comprueban los campos antes de crear y actualizar el caso.','Escrito y datos de recepción.','Expediente identificado y accesible desde la interfaz.','app.py intake_models.py intake_service.py'],
+ ['lectura','Texto y escaneos','pdf ocr py','Recupera el texto y aplica OCR a las páginas que lo necesitan.','PyMuPDF y PaddleOCR','Se conserva el texto nativo del PDF. Si una página es una imagen, el motor local puede transcribirla. El original permite comprobar los errores de lectura.','Páginas del escrito.','Texto por página e incidencias de lectura.','extraction.py local_ocr_engine.py image_ocr.py'],
+ ['pre','Preanálisis','ai lg','Revisa la legibilidad y propone datos del solicitante.','Preanalista y administrador','El preanalista propone los datos de contexto. El administrador los coteja con el documento antes de confirmar la lectura.','Original y transcripción.','Contexto revisado del escrito.','preanalysis.py preanalysis_engine.py workflow.py'],
+ ['peticiones','Identificación','ai pyd lg','Separa las peticiones y propone una categoría para cada una.','Identificador y clasificador','El identificador distingue lo que solicita la persona en cada punto. El clasificador propone el tipo de petición. JEV es una alternativa configurable para clasificar.','Escrito y contexto revisado.','Lista de peticiones con su clasificación propuesta.','identification.py petition_classification.py jev_classification.py'],
+ ['confirmar','Confirmación','html js sql','El administrador corrige las peticiones y confirma su alcance.','Administrador','Puede separar, corregir, reclasificar o descartar puntos y revisar las fuentes habilitadas. El estado queda guardado para continuar el trabajo.','Peticiones propuestas y contexto.','Puntos confirmados y ámbito de búsqueda.','workflow.py storage.py source_scope.py'],
+ ['rag','Búsqueda local','sql ai xls','Busca pasajes en la biblioteca, el corpus, las normas y las tablas.','Planificador y reordenador','La recuperación unificada combina búsqueda léxica, reglas y vectores locales si hay un índice compatible. La IA puede ampliar el plan y priorizar candidatos. Las versiones autorizadas limitan la búsqueda. El original de la petición no sirve como prueba de su propia respuesta.','Pregunta, permisos y contexto.','Pasajes ordenados con referencia al documento, la norma o la fila.','unified_retriever.py retrieval_local.py corpus_tabular.py source_search.py source_library.py'],
+ ['secop','Contratos públicos','gov py xls ai','Si hace falta, contrasta un contrato o un listado en SECOP II.','Conector de Datos Abiertos','Puede consultar en paralelo con la búsqueda local o a partir de una pista posterior. Una ficha individual exige un ID inequívoco. Para listados de la UdeA contrasta el NIT, el periodo, las páginas y los recuentos. La IA puede ayudar a clasificar los listados interadministrativos. Los inventarios pueden exportarse a Excel.','ID de contrato o criterios públicos acotados.','Constancia verificada, inventario con su alcance o consulta pendiente.','secop_preparation.py secop_lookup.py secop_listing.py secop_review.py secop_classifier.py secop_export.py'],
+ ['citas','Lectura y citas','ai lg py','Comprueba las citas e identifica vacíos o contradicciones.','Lector de fuentes y verificador','La primera selección reúne hasta 24 pasajes. Cada cita se comprueba por ubicación. Una pista respaldada o evidencia nueva puede activar una única búsqueda complementaria. Los faltantes se mantienen visibles.','Pasajes locales y constancias disponibles.','Mapa de evidencia por punto, con citas y asuntos pendientes.','source_graph.py source_assessment.py source_sufficiency.py directed_search.py evidence_contract.py'],
+ ['borrador','Borrador con citas','ai lg','Redacta cada punto a partir de la evidencia disponible.','Redactor','La preparación decide qué se puede contestar. El redactor planifica el contenido y prepara párrafos por petición. Los controles comprueban las citas y mantienen los asuntos sin resolver.','Puntos confirmados y mapa de evidencia.','Respuestas propuestas con sus citas.','preparation.py draft_graph.py draft_service.py draft_claim_checks.py'],
+ ['revision','Revisión del texto','js css ai','El administrador coteja el borrador con el escrito original.','Administrador y revisor de IA','La persona puede editar, pedir una propuesta de cambio y comprobar el resultado. El revisor de IA ofrece apoyo. La lectura y la decisión de continuar corresponden al administrador.','Original, citas y texto propuesto.','Texto revisado o solicitud de cambios.','review_graph.py review_engine.py review_service.py pool_admin_review.py'],
+ ['aportes','Aportes internos','js ai py','Si falta información, otra dependencia aporta texto o archivos.','Tramitador e integrador','El administrador abre turnos por dependencia cuando falta un respaldo. El tramitador entrega su aporte. El integrador ayuda a actualizar los puntos correspondientes. Si el expediente está completo, pasa directamente a la revisión final.','Puntos sin resolver y solicitud de aporte.','Respuestas actualizadas y posibles archivos anexos.','pool_routing.py pool_service.py pool_integration.py pool_drafts.py'],
+ ['aprobar','Aprobación final','html css js sql','El administrador revisa los anexos y decide si aprueba o pide cambios.','Administrador','Se comprueban el texto, la cobertura de las peticiones y los aportes recibidos. Un asunto pendiente puede exigir otra ronda de trabajo. La aprobación final siempre es humana.','Versión revisada del borrador.','Versión aprobada o devolución para ajustes.','pool_admin_review.py office_service.py office_store.py'],
+ ['oficio','Oficio en Word o PDF','word pdf win','Genera el DOCX y usa Word para convertirlo a PDF.','Generador de oficio','El servicio coloca el contenido en la plantilla y compone el documento con python-docx. La conversión a PDF utiliza Microsoft Word de escritorio mediante COM en Windows.','Texto aprobado y plantilla del oficio.','Archivo DOCX o PDF listo para descargar.','office_renderer.py office_word.py office_api.py'],
+ ['anexos','Anexos y descarga','zip xls api','Reúne el oficio y los anexos elegidos en un archivo ZIP.','Administrador y gestor de anexos','El administrador revisa las propuestas y decide qué incluir. Según el caso, puede elegir originales, documentos de respaldo, inventarios o cuadros de evidencia. También puede descargar el oficio por separado.','Oficio y selección de archivos.','Paquete descargable con anexos numerados.','pool_api.py pool_annexes.py @docs/GESTOR_ANEXOS.md']
+].map(([id,name,tools,summary,owner,detail,input,output,files],i)=>({id,name,tools:tools.split(' '),summary,owner,detail,input,output,files,i,col:Math.floor(i/3)}));
+const rel=[
+ ['entrada','registro','Original y datos de recepción'],['registro','lectura','Escrito registrado'],['lectura','pre','Texto por página'],
+ ['pre','peticiones','Contexto revisado'],['peticiones','confirmar','Peticiones propuestas'],['confirmar','rag','Pregunta y permisos'],
+ ['confirmar','secop','Consulta contractual, si procede',1],['rag','secop','Pista contractual, si aparece',1],
+ ['rag','citas','Pasajes de la biblioteca y del corpus'],['secop','citas','Constancia o consulta pendiente',1],
+ ['citas','rag','Ampliar una vez si hay una pista',1],['citas','borrador','Evidencia y pendientes'],
+ ['borrador','revision','Texto por petición'],['revision','aportes','Solicitar un aporte',1],['aportes','aprobar','Aportes integrados',1],
+ ['revision','aprobar','Si el borrador está completo',1],['aprobar','aportes','Nueva ronda de correcciones',1],
+ ['aprobar','oficio','Versión aprobada'],['oficio','anexos','Incluir archivos seleccionados',1],['secop','anexos','Inventario si se selecciona como anexo',1]
+];
+
+const $=id=>document.getElementById(id);
+const symbols={search:'M17.5 10.5a7 7 0 1 1-14 0 7 7 0 0 1 14 0zM16 16l5 5',plus:'M5 12h14m-7-7v14',minus:'M5 12h14',info:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 11v6m0-10v.4',close:'M6 6l12 12M6 18 18 6',right:'M9 5l7 7-7 7',left:'M15 5l-7 7 7 7',fit:'M9 4H4v5M15 4h5v5M9 20H4v-5m11 5h5v-5M9 9h6v6H9z',full:'M9 4H4v5M15 4h5v5M9 20H4v-5m11 5h5v-5',play:'M6 4 19 12 6 20Z',pause:'M7 5v14M17 5v14',to:'M4 12h16m-6 6 6-6-6-6',from:'M20 12H4m6 6-6-6 6-6'};
+const icon=(k,s=17)=>'<svg aria-hidden="true" width="'+s+'" height="'+s+'" viewBox="0 0 24 24" stroke="currentColor" stroke-width="'+(k==='pause'?3:1.7)+'" fill="'+(k==='play'?'currentColor':'none')+'" stroke-linejoin="round" stroke-linecap="round"><path d="'+symbols[k]+'"/></svg>';
+document.querySelectorAll('[data-icon]').forEach(e=>e.innerHTML=icon(e.dataset.icon));
+const mark=k=>'<span class="mark '+k+'"><img src="'+marks[k]+'" alt="" draggable="false"></span>';
+const mini=k=>'<span data-mini="'+k+'" data-tip="'+tech[k][0]+'">'+mark(k)+'</span>';
+const logo=k=>'<button class="logo" id="logo-'+k+'" data-tech="'+k+'" aria-label="'+tech[k][0]+'" data-tip="'+tech[k][0]+'">'+mark(k)+'</button>';
+const band=([name,keys])=>'<div class="band"><h3>'+name+'</h3><div class="icons">'+keys.split(' ').map(logo).join('')+'</div></div>';
+const number=n=>String(n+1).padStart(2,'0');
+const byId=Object.fromEntries(blocks.map(b=>[b.id,b]));
+$('systems').innerHTML=bands.slice(0,2).map(band).join('')+
+ '<button id="core" data-tech="lg" data-tip="LangGraph · Orquestación" aria-label="LangGraph · Expediente PQRS">'+mark('lg')+'<span><b>Expediente PQRS</b><small>Flujo con LangGraph</small></span></button>'+
+ bands.slice(2).map(band).join('');
+$('flow').innerHTML=stages.map(([name],i)=>'<section class="column" id="col-'+i+'" aria-label="'+name+'">'+
+ '<button class="heading" data-stage="'+i+'"><span class="num">'+number(i)+'</span><h2>'+name+'</h2></button>'+
+ blocks.filter(b=>b.col===i).map(b=>'<button class="block" id="n-'+b.id+'" data-node="'+b.id+'" aria-label="'+b.name+'">'+
+ '<span class="title">'+b.name+icon('plus',15)+'</span><span class="logos" aria-hidden="true">'+b.tools.map(mini).join('')+'</span>'+
+ '<span class="summary">'+b.summary+'</span></button>').join('')+'</section>').join('');
+$('mobileNav').innerHTML=['Sistemas',...stages.map(s=>s[0])].map((s,i)=>'<button data-jump="'+(i-1)+'">'+s+'</button>').join('');
+const view=$('window'),sheet=$('sheet'),paper=$('paper'),panel=$('panel'),query=$('search'),results=$('results');
+const phone=matchMedia('(max-width:735px)'),small=matchMedia('(max-width:1099px)'),reduce=matchMedia('(prefers-reduced-motion:reduce)');
+const motion=()=>reduce.matches?'instant':'smooth';
+let zoom=1,frameId=0,chosen=null,hover=null,touring=false,running=false,timer,pan=null,blockClick=false,originButton=null;
+const historyStack=[];
+const elOf=o=>!o?null:o.type==='tech'?(o.id==='lg'?$('core'):$('logo-'+o.id)):o.type==='stage'?$('col-'+o.id).querySelector('.heading'):$('n-'+o.id);
+const label=o=>o.type==='tech'?tech[o.id][0]:o.type==='stage'?stages[o.id][0]:byId[o.id].name;
+const readChoice=button=>{
+ if(!button)return null;
+ const d=button.dataset;
+ if(d.node)return {type:'node',id:d.node};
+ if(d.tech)return {type:'tech',id:d.tech};
+ if(d.stage!=null)return {type:'stage',id:Number(d.stage)};
+ return null;
+};
+const same=(a,b)=>!!a&&!!b&&a.type===b.type&&a.id===b.id;
+function selectState(){
+ const cur=chosen||hover,used=new Set(),related=new Set(),focus=new Set();
+ if(cur){
+   if(cur.type==='node'){
+     const b=byId[cur.id];focus.add(b);
+     for(const [a,z] of rel)if(a===b.id||z===b.id)related.add(byId[a===b.id?z:a]);
+   }else{
+     for(const b of blocks)if(cur.type==='stage'?b.col===cur.id:b.tools.includes(cur.id))focus.add(b);
+   }
+   if(cur.type==='tech')used.add(cur.id);
+   else for(const b of focus)for(const k of b.tools)used.add(k);
+ }
+ for(const b of blocks){
+   const el=$('n-'+b.id);
+   el.classList.toggle('isOn',focus.has(b));
+   el.classList.toggle('near',related.has(b));
+   el.classList.toggle('dim',!!cur&&!focus.has(b)&&!related.has(b));
+   el.setAttribute('aria-pressed',String(chosen?.type==='node'&&chosen.id===b.id));
+ }
+ const cols=new Set([...focus,...related].map(b=>b.col));
+ document.querySelectorAll('#systems [data-tech]').forEach(el=>{
+   const k=el.dataset.tech;el.classList.toggle('isOn',used.has(k));
+   el.classList.toggle('dim',!!cur&&!used.has(k));
+   el.setAttribute('aria-pressed',String(chosen?.type==='tech'&&chosen.id===k));
+ });
+ stages.forEach((s,i)=>{
+   const col=$('col-'+i),h=col.querySelector('.heading');
+   col.classList.toggle('current',cur?.type==='stage'&&cur.id===i);
+   h.classList.toggle('dim',!!cur&&!cols.has(i));
+   h.classList.toggle('isOn',cols.has(i));
+   h.setAttribute('aria-pressed',String(chosen?.type==='stage'&&chosen.id===i));
+ });
+ $('hint').querySelector('span').textContent=!cur?'Selecciona un logotipo para ver dónde se usa':cur.type==='tech'?label(cur)+' · '+focus.size+(focus.size===1?' función':' funciones'):cur.type==='node'?label(cur)+' · '+related.size+' conexiones':label(cur)+' · '+number(cur.id)+' / 05';
+ requestLines();
+}
+function requestLines(){if(!frameId)frameId=requestAnimationFrame(drawLines)}
+function drawLines(){
+ frameId=0;
+ const cur=chosen||hover,root=sheet.getBoundingClientRect();
+ const rect=el=>{
+   const p=el.getBoundingClientRect(),x=(p.left-root.left)/zoom,y=(p.top-root.top)/zoom,w=p.width/zoom,h=p.height/zoom;
+   return {x,y,w,h,cx:x+w/2,cy:y+h/2,right:x+w,bottom:y+h};
+ };
+ const core=rect($('core')),heads=stages.map((_,i)=>rect($('col-'+i).querySelector('.heading')));
+ const h=root.height/zoom;
+ const dot=(x,y,on)=>'<circle cx="'+x+'" cy="'+y+'" r="'+(on?3:2.3)+'" fill="'+(on?'#95ffdb':'#cfdae9')+'"/>';
+ let lines='',signal='<defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0L10 5 0 10 2 5Z" fill="#8af3ce"/></marker></defs>';
+ if(phone.matches){
+   const x=heads[0].x-14;
+   lines='<path class="trunk" d="M'+x+' '+heads[0].cy+'V'+heads.at(-1).cy+'"/>';
+   heads.forEach((p,i)=>lines+=dot(x,p.cy,$('col-'+i).querySelector('.heading').classList.contains('isOn')));
+ }else{
+   const center=core.cx,base=core.bottom,top=heads[0].y-6,y=base+(top-base)*.42;
+   const rr=Math.min(10,Math.abs(y-base)*.7);
+   for(let i=0;i<heads.length;i++){
+     const p=heads[i],x=p.cx,dir=Math.sign(x-center);
+     const bend=Math.abs(x-center)<1?'V'+top:
+       'V'+(y-rr)+'Q'+center+' '+y+' '+(center+dir*rr)+' '+y+'H'+(x-dir*rr)+'Q'+x+' '+y+' '+x+' '+(y+rr)+'V'+top;
+     const path='M'+center+' '+base+bend;
+     const on=$('col-'+i).querySelector('.heading').classList.contains('isOn');
+     lines+='<g opacity="'+(cur&&!on?.24:1)+'"><path class="trunk" d="'+path+'" '+(on?'style="stroke:#85efd0;stroke-width:1.7"':'')+'/>'+dot(x,top,on);
+     if((!cur||on)&&i!==2)lines+='<path class="beam" d="'+path+'" pathLength="100" style="animation-delay:'+(-i*.83)+'s"/>';
+     lines+='</g>';
+   }
+   lines+=dot(center,base,true);
+ }
+ // Los enlaces locales recorren los márgenes libres entre las columnas.
+ if(cur?.type==='node'){
+   const box=id=>rect($('n-'+id).querySelector('.title'));
+   for(const [u,v,,optional] of rel){
+     if(u!==cur.id&&v!==cur.id)continue;
+     const a=box(u),b=box(v),dx=byId[v].col-byId[u].col;
+     const gap=parseFloat(getComputedStyle($('flow')).columnGap)||24;
+     const lane=Math.max(4,Math.min(13,gap*.37)),offset=byId[u].i>byId[v].i?4:-4;
+     let d;
+     if(phone.matches||dx===0){
+       const x=phone.matches?a.x-13:a.x-lane*.72,way=Math.sign(b.cy-a.cy);
+       const edge=byId[u].i>byId[v].i&&!phone.matches?a.right+lane:x;
+       const sx=edge>x?a.right+1:a.x-1;
+       const r=Math.min(lane*.65,7),side=edge>x?-1:1;
+       d='M'+sx+' '+a.cy+'Q'+edge+' '+a.cy+' '+edge+' '+(a.cy+way*r)+'V'+(b.cy-way*r)+'Q'+edge+' '+b.cy+' '+sx+' '+b.cy;
+     }else if(dx===1){
+       const x=a.right+(b.x-a.right)*.32,ay=a.cy+offset,by=b.cy+offset,k=Math.sign(by-ay)*7;
+       d='M'+(a.right+1)+' '+ay+'Q'+x+' '+ay+' '+x+' '+(ay+k)+'V'+(by-k)+'Q'+x+' '+by+' '+(b.x-2)+' '+by;
+     }else{
+       const l=a.right+lane,r=b.x-lane,floor=h-7;
+       d='M'+a.right+' '+a.cy+'Q'+l+' '+a.cy+' '+l+' '+(a.cy+6)+'V'+(floor-6)+'q0 6 6 6H'+(r-6)+'q6 0 6 -6V'+(b.cy+6)+'Q'+r+' '+b.cy+' '+(b.x-2)+' '+b.cy;
+     }
+     signal+='<path class="conduit'+(optional?' option':'')+'" d="'+d+'" marker-end="url(#arrow)"/>';
+   }
+ }
+ $('wires').innerHTML=lines;$('signals').innerHTML=signal;
+}
+function fit(){
+ if(phone.matches)zoom=1;
+ const w=view.clientWidth;
+ paper.style.zoom=zoom;
+ paper.style.width=w+'px';
+ sheet.style.setProperty('--height',view.clientHeight+'px');
+ $('percent').textContent=Math.round(zoom*100)+'%';
+ $('minus').disabled=zoom<=1;$('plus').disabled=zoom>=2.25;
+ view.classList.toggle('pan',zoom>1);
+ query.placeholder=innerWidth<700?'Buscar':'Buscar sistema o función';
+ requestLines();
+}
+function setZoom(value,x=view.clientWidth/2,y=view.clientHeight/2){
+ if(phone.matches)return;
+ const old=zoom;
+ zoom=Math.max(1,Math.min(2.25,value));
+ fit();
+ view.scrollLeft=(view.scrollLeft+x)*zoom/old-x;
+ view.scrollTop=(view.scrollTop+y)*zoom/old-y;
+}
+function reveal(el){
+ if(!el)return;
+ const r=el.getBoundingClientRect(),v=view.getBoundingClientRect();
+ const height=phone.matches&&!panel.hidden?v.height-panel.offsetHeight:v.height;
+ const y=r.top-v.top;
+ const dx=r.left<v.left||r.right>v.right?r.left+r.width/2-v.left-v.width/2:0;
+ const dy=phone.matches&&el.classList.contains('heading')?y-12:y<0||y+Math.min(r.height,75)>height?y-Math.max(9,(height-r.height)/2):0;
+ if(dx||dy)view.scrollBy({top:dy,left:dx,behavior:motion()});
+}
+
+function fileList(files){
+ return '<details><summary>Archivos del proyecto</summary><div class="files">'+files.split(' ').map(f=>{
+   const path=f.startsWith('@')?f.slice(1):'src/pqrs_claro/'+f;
+   return '<a href="../../'+path+'" target="_blank" rel="noopener" title="'+path+'">'+f.replace(/^@/,'')+'</a>';
+ }).join('')+'</div></details>';
+}
+function item(id,explanation='',arrow='right'){
+ const b=byId[id];
+ return '<button class="row" data-node="'+id+'">'+icon(arrow,16)+'<span class="caption">'+b.name+'<small>'+(explanation||stages[b.col][0])+'</small></span>'+icon('right',13)+'</button>';
+}
+function connections(id,out){
+ const list=rel.filter(r=>r[out?0:1]===id);
+ return list.length?'<h3>'+(out?'Entrega información a':'Recibe información de')+'</h3>'+list.map(e=>item(e[out?1:0],e[2],out?'to':'from')).join(''):'';
+}
+function uses(keys){
+ return '<h3>Sistemas y formatos</h3><div class="uses">'+keys.map(k=>'<button data-tech="'+k+'">'+mark(k)+tech[k][0]+'</button>').join('')+'</div>';
+}
+function render(){
+ const {id,type}=chosen,prev=historyStack.at(-1);
+ let html='';
+ if(type==='tech'){
+   const [title,kind,note,files]=tech[id];
+   const nodes=blocks.filter(b=>b.tools.includes(id));
+   html='<span class="kicker">'+kind+'</span><h2>'+mark(id)+title+'</h2><p>'+note+'</p><h3>Dónde se usa</h3>'+nodes.map(b=>item(b.id,'Etapa '+number(b.col)+' · '+stages[b.col][0],'to')).join('')+fileList(files);
+ }else if(type==='stage'){
+   const [name,title,txt,example]=stages[id];
+   const nodes=blocks.filter(b=>b.col===id);
+   html='<span class="kicker">'+number(id)+' / 05 · '+name+'</span><h2>'+title+'</h2>'+
+     (touring?'<div class="story"><span class="kicker">Ejemplo de contrato</span><p>'+example+'</p></div>':'')+
+     '<p>'+txt+'</p><h3>Funciones de la etapa</h3>'+nodes.map(b=>item(b.id,b.owner,'to')).join('')+
+     uses([...new Set(nodes.flatMap(b=>b.tools))]);
+   if(id<4&&!touring)html+='<h3>Etapa siguiente</h3><button class="row" data-stage="'+(id+1)+'">'+stages[id+1][0]+icon('right')+'</button>';
+ }else{
+   const b=byId[id];
+   html='<span class="kicker">'+number(b.col)+' · '+stages[b.col][0]+'</span><h2>'+b.name+'</h2><p class="owner">'+b.owner+'</p><p>'+b.detail+
+    '</p><dl><dt>Recibe</dt><dd>'+b.input+'</dd><dt>Entrega</dt><dd>'+b.output+'</dd></dl>'+uses(b.tools)+
+    connections(id,true)+connections(id,false)+fileList(b.files);
+ }
+ const key=type==='node'?id:type==='stage'?blocks[id*3].id:blocks.find(b=>b.tools.includes(id))?.id;
+ const jump=type==='stage'?['principal/2','principal/6','rag/1','redaccion/1','entrega/1'][id]:targets[key];
+ const extra=jump?'<button id="toCode" data-code="'+jump+'">Ver pseudocódigo de este paso<span>↗</span></button>':'';
+ $('detail').innerHTML=html.replace('</h2>','</h2>'+extra);$('detail').scrollTop=0;
+ $('back').hidden=!prev;$('kind').hidden=!!prev;
+ if(prev)$('back').innerHTML=icon('left',15)+'<span>Volver a '+label(prev)+'</span>';
+ $('kind').textContent=touring?'Recorrido de ejemplo':type==='stage'?'Etapa':type==='tech'?'Tecnología':'Función';
+ $('guide').hidden=!touring;
+ if(touring){
+   $('prev').disabled=id===0;
+   $('next').innerHTML=id===4?'Terminar':'Siguiente '+icon('right',14);
+   $('auto').hidden=id===4;
+   $('auto').innerHTML=running?icon('pause',15)+'Pausar':icon('play',15)+'Reproducir';
+ }
+}
+function tourButton(){
+ const text=touring?'Salir del recorrido':'Recorrer flujo';
+ $('tour').innerHTML=icon(touring?'close':'play',15)+'<span>'+text+'</span>';
+ $('tour').setAttribute('aria-label',text);$('tour').title=text;
+}
+function stop(){clearTimeout(timer);running=false}
+function endGuide(){stop();touring=false;tourButton()}
+function choose(obj,mode='direct'){
+ const wasOpen=!panel.hidden,fromPanel=panel.contains(document.activeElement);
+ if(mode!=='guide')endGuide();
+ if(mode==='link'&&chosen){
+   if(same(obj,historyStack.at(-1)))historyStack.pop();
+   else historyStack.push(chosen);
+ }else if(mode!=='back')historyStack.length=0;
+ if(!wasOpen)originButton=document.activeElement;
+ chosen=obj;hover=null;$('tip').hidden=true;panel.hidden=false;
+ render();selectState();fit();
+ requestAnimationFrame(()=>reveal(elOf(obj)));
+ if(fromPanel&&mode==='link')$('back').focus({preventScroll:true});
+}
+function closeDetail(){
+ if(panel.hidden)return;
+ const ref=originButton;endGuide();
+ chosen=hover=null;historyStack.length=0;panel.hidden=true;
+ $('tip').hidden=true;fit();selectState();
+ if(ref?.isConnected&&ref!==document.body)ref.focus({preventScroll:true});
+}
+function step(i){
+ clearTimeout(timer);
+ if(i>4)return closeDetail();
+ if(i===4)running=false;
+ choose({type:'stage',id:i},'guide');
+ if(running)timer=setTimeout(()=>step(i+1),6300);
+}
+$('tour').onclick=()=>{
+ if(touring)return closeDetail();
+ setZoom(1);touring=true;running=!reduce.matches;tourButton();step(0);
+};
+$('prev').onclick=()=>{stop();step(chosen.id-1)};
+$('next').onclick=()=>{stop();step(chosen.id+1)};
+$('auto').onclick=()=>{
+ running=!running;
+ if(running)timer=setTimeout(()=>step(chosen.id+1),6300);else clearTimeout(timer);
+ $('auto').innerHTML=running?icon('pause',15)+'Pausar':icon('play',15)+'Reproducir';
+};
+$('close').onclick=closeDetail;
+$('back').onclick=()=>{if(historyStack.length)choose(historyStack.pop(),'back')};
+$('detail').onclick=e=>{
+ const o=readChoice(e.target.closest('button'));
+ if(o)choose(o,'link');
+};
+$('aboutBtn').onclick=()=>{
+ if(!mainCode.hidden){pauseCode();$('guideCode').showModal();return}
+ if(running)$('auto').click();
+ $('about').showModal();
+};
+$('dismiss').onclick=()=>$('about').close();
+sheet.onclick=e=>{
+ if(blockClick&&e.detail)return;
+ const mini=e.target.closest('[data-mini]');
+ const c=mini?{type:'tech',id:mini.dataset.mini}:readChoice(e.target.closest('button'));
+ if(c&&!same(c,chosen))choose(c);else closeDetail();
+};
+$('mobileNav').onclick=e=>{
+ const el=e.target.closest('button');if(!el)return;
+ const i=Number(el.dataset.jump);
+ closeDetail();
+ const y=i<0?0:$('col-'+i).getBoundingClientRect().top-view.getBoundingClientRect().top+view.scrollTop-14;
+ view.scrollTo({top:y,behavior:motion()});
+};
+function activeNav(){
+ if(!phone.matches)return;
+ let index=-1;
+ for(let i=0;i<5;i++)if($('col-'+i).getBoundingClientRect().top<view.getBoundingClientRect().top+100)index=i;
+ if(view.scrollHeight-view.scrollTop-view.clientHeight<3)index=4;
+ const nav=$('mobileNav'),btn=nav.children[index+1];
+ if(!btn.classList.contains('on')){
+   for(const item of nav.children)item.classList.toggle('on',btn===item);
+   nav.scrollLeft=btn.offsetLeft-nav.offsetLeft-nav.clientWidth/2+btn.offsetWidth/2;
+ }
+}
+view.addEventListener('scroll',()=>{activeNav();$('tip').hidden=true},{passive:true});
+function preview(el){
+ const o=readChoice(el);
+ if(!chosen&&!same(o,hover)&&(hover||o)){hover=o;selectState()}
+ const tip=$('tip');tip.hidden=!el?.dataset.tip;
+ if(!tip.hidden){
+   tip.textContent=el.dataset.tip;
+   const b=el.getBoundingClientRect();
+   tip.style.top=(b.bottom+7)+'px';tip.style.left=Math.max(5,Math.min(innerWidth-tip.offsetWidth-6,b.left+(b.width-tip.offsetWidth)/2))+'px';
+ }
+}
+let lastPoint=null;
+sheet.addEventListener('pointermove',e=>{
+ if(e.pointerType==='touch'||pan)return;
+ const el=e.target.closest('[data-tech],[data-mini],.heading');
+ if(lastPoint!==el){lastPoint=el;preview(el)}
+});
+sheet.addEventListener('pointerleave',()=>{lastPoint=null;preview(null)});
+sheet.addEventListener('focusin',e=>{if(e.target.matches(':focus-visible'))preview(e.target)});
+sheet.addEventListener('focusout',()=>preview(null));
+$('fit').onclick=()=>{setZoom(1);view.scrollTo(0,0);closeDetail()};
+$('plus').onclick=()=>setZoom(zoom+.25);
+$('minus').onclick=()=>setZoom(zoom-.25);
+$('full').onclick=async()=>{
+ try{if(document.fullscreenElement)await document.exitFullscreen();else await document.documentElement.requestFullscreen()}
+ catch{$('full').hidden=true}
+};
+if(!document.fullscreenEnabled)$('full').hidden=true;
+view.addEventListener('wheel',e=>{
+ if(phone.matches||e.ctrlKey||e.metaKey||(!e.shiftKey&&view.scrollHeight>view.clientHeight+2&&zoom===1))return;
+ e.preventDefault();
+ const r=view.getBoundingClientRect();
+ setZoom(Math.round((zoom-Math.sign(e.deltaY)*.1)*100)/100,e.clientX-r.left,e.clientY-r.top);
+},{passive:false});
+view.addEventListener('pointerdown',e=>{
+ blockClick=false;
+ if(e.button!==0||e.pointerType==='touch'||zoom===1)return;
+ pan={id:e.pointerId,x:e.clientX,y:e.clientY,left:view.scrollLeft,top:view.scrollTop};
+});
+view.addEventListener('pointermove',e=>{
+ if(!pan||e.pointerId!==pan.id)return;
+ const dx=e.clientX-pan.x,dy=e.clientY-pan.y;
+ if(!blockClick&&Math.hypot(dx,dy)<5)return;
+ blockClick=true;view.setPointerCapture(e.pointerId);view.classList.add('dragging');
+ view.scrollTo(pan.left-dx,pan.top-dy);
+});
+const release=e=>{if(pan&&pan.id===e.pointerId){pan=null;view.classList.remove('dragging')}};
+window.addEventListener('pointerup',release);window.addEventListener('pointercancel',release);
+const fold=t=>t.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
+const searchItems=[
+ ...Object.entries(tech).map(([k,v])=>['tech',k,v[0],v[1],v[3]]),
+ ...stages.map(([name,title],i)=>['stage',i,name,'Etapa '+number(i),title]),
+ ...blocks.map(b=>['node',b.id,b.name,stages[b.col][0],[b.owner,b.summary,b.files,b.id==='rag'?'RAG BM25 FTS5':''].join(' ')])
+];
+function find(){
+ const q=fold(query.value);results.hidden=!q;if(!q)return;
+ const matches=searchItems.filter(([type,id,name,sub,t])=>q.split(/\s+/).every(w=>fold(name+' '+sub+' '+t).includes(w)))
+  .sort((a,b)=>Number(!fold(a[2]).includes(q))-Number(!fold(b[2]).includes(q)));
+ results.innerHTML=matches.map(([type,id,name,sub])=>'<button data-'+type+'="'+id+'">'+(type==='tech'?mark(id):'')+name+'<small>'+sub+'</small></button>').join('')||'<p>Sin coincidencias</p>';
+ results.scrollTop=0;
+}
+query.oninput=query.onfocus=find;
+results.onclick=e=>{
+ const c=readChoice(e.target.closest('button'));if(!c)return;
+ results.hidden=true;query.value='';query.blur();choose(c);
+};
+document.addEventListener('pointerdown',e=>{if(!e.target.closest('#searchBox'))results.hidden=true});
+document.addEventListener('keydown',e=>{
+ if(!mainCode.hidden||$('about').open||e.altKey||e.metaKey||e.ctrlKey)return;
+ if(e.key==='Escape'){
+   if(!results.hidden||e.target===query){results.hidden=true;query.blur()}
+   else closeDetail();
+   return;
+ }
+ if(e.target.closest('#searchBox')){
+   if(e.key==='Enter'&&e.target===query&&!results.hidden){e.preventDefault();results.querySelector('button')?.click()}
+   if(!results.hidden&&['ArrowDown','ArrowUp'].includes(e.key)){
+     e.preventDefault();
+     const next=e.target===query?results.firstElementChild:e.key==='ArrowDown'?e.target.nextElementSibling:e.target.previousElementSibling;
+     (next||query).focus();
+   }
+   return;
+ }
+ if(e.key==='/'){e.preventDefault();query.focus()}
+ if(e.key==='+'||e.key==='=')setZoom(zoom+.25);
+ if(e.key==='-')setZoom(zoom-.25);
+ if(touring&&e.key==='ArrowRight')$('next').click();
+ if(touring&&e.key==='ArrowLeft')$('prev').click();
+});
+window.addEventListener('resize',()=>{fit();activeNav()});
+const ro=new ResizeObserver(requestLines);ro.observe(sheet);ro.observe($('systems'));
+tourButton();fit();selectState();activeNav();
+// Los identificadores del pseudocódigo son didácticos. Los enlaces apuntan a la implementación.
+// Cada fila contiene instrucción, título, explicación, módulo, escenarios opcionales y subproceso.
+const lessons=[
+['principal','Flujo principal','De la petición al oficio','entrada',`
+FUNCIÓN tramitar(entrada)|De la petición al oficio|Un escrito puede contener varias peticiones. FIAGA las analiza por separado y reúne las respuestas en un oficio que debe aprobar el administrador.|entrada
+  caso ← registrar(entrada)|Abrir el expediente|La entrada es un PDF o un correo importado desde Gmail con autorización de solo lectura. Se conserva el original para cotejar el trabajo.|registro
+  texto ← extraer_texto(caso.original)|Leer el documento|PyMuPDF recupera el texto nativo de las páginas del PDF. El contenido del mensaje forma parte del contexto cuando la entrada viene de Gmail.|lectura
+  SI hay_páginas_escaneadas(caso)|¿Hace falta leer imágenes?|Una página sin texto útil puede requerir reconocimiento óptico de caracteres. Las páginas con texto nativo se conservan.|lectura
+    texto ← completar_con_OCR(texto, caso)|Transcribir páginas escaneadas|PaddleOCR trabaja en el equipo. La transcripción se contrasta con la página original si hay dudas.|lectura|C
+  contexto ← preanalizar(texto)|Preanalista|El agente propone datos del solicitante y señala problemas de legibilidad y lenguaje. El administrador revisa las alertas.|pre
+  ESPERAR confirmación_humana(contexto)|Primera pausa humana|El administrador valida o corrige los datos y reconoce las alertas antes de continuar. El grafo puede retomarse sin volver a leer todas las páginas.|pre
+  puntos ← identificar_y_clasificar(texto, contexto)|Identificador y clasificador|Se separa lo que pide la persona en puntos revisables. El administrador puede corregir la segmentación y la clasificación propuestas.|peticiones
+  rutas ← revisar_ingreso(caso, puntos)|Decidir cómo tramitar cada punto|En el recorrido habitual de FIAGA, la revisión inicial registra la ruta del documento y de cada petición. Es una decisión previa a la preparación automática.|confirmar
+  SI existe_ruta_distinta_de(rutas, "continuar")|¿Puede empezar la preparación?|Para avanzar por esta vía, el documento y todas sus peticiones deben tener la ruta continuar. Una ruta diferente detiene aquí la preparación habitual.|confirmar
+    DEVOLVER registrar_otra_ruta(caso, rutas)|Gestión por otra vía|Queda registrada la decisión. Este recorrido termina sin lanzar la búsqueda ni preparar el oficio por la ruta habitual.|confirmar|D
+  PARA CADA punto EN puntos|Trabajar por petición|Cada punto conserva el contexto del mismo escrito y sus permisos. El servicio puede procesar varias peticiones en paralelo sin mezclar sus resultados.|rag|ABC
+    mapa[punto] ← RAG(punto, caso)|Buscar y comprobar fuentes|El RAG devuelve evidencia, citas y asuntos pendientes para esta petición. Abre el subproceso para ver cómo se eligen y comprueban los fragmentos.|rag|ABC|rag
+  ESPERAR mapa_vigente(mapa, caso)|Comprobar la versión|La preparación espera el análisis de fuentes. Si se alteran los permisos o la versión, debe actualizarse. Los puntos con errores conservan su estado y requieren atención.|citas|ABC
+  PARA CADA punto EN puntos|Revisar qué puede redactarse|Un punto pendiente requiere tratamiento propio. La preparación examina las peticiones aptas sin sobrescribir el trabajo humano protegido.|borrador|ABC
+    ficha[punto] ← redactar(punto, mapa[punto])|Preparar la ficha de respuesta|El resultado puede ser una respuesta propuesta, texto parcial con faltantes, una versión ya revisada o un punto sin texto que sigue pendiente.|borrador|ABC|redaccion
+  ESPERAR revisión_y_lectura(ficha)|Confirmar la lectura|El administrador coteja cada respuesta con las fuentes. También puede reconocer un faltante explícito una vez terminado el análisis. Si cambia el contenido, la lectura se vuelve a confirmar.|revision|ABC
+  borrador ← reunir_respuestas(ficha)|Componer el oficio|Se reúnen las respuestas respetando el orden de las peticiones. Los faltantes se mantienen asociados a sus puntos para pedir aportes si es necesario.|revision|ABC
+  DEVOLVER revisar_y_entregar(borrador, ficha)|Revisión, aprobación y descarga|La revisión final pertenece al administrador. Puede devolver el caso, pedir aportes o aprobarlo cuando está completo. La salida se descarga desde FIAGA.|aprobar|ABC|entrega
+`],
+['rag','RAG y fuentes','Cómo se encuentra el respaldo','rag',`
+FUNCIÓN RAG(punto, caso)|Generación aumentada por recuperación|FIAGA aplica RAG para buscar pasajes que respalden una respuesta. Este tramo recupera y verifica la evidencia. La redacción utiliza ese resultado en un paso posterior.|rag
+  ámbito ← permisos_y_versiones(caso)|Fijar el ámbito|Se restringen las fuentes al expediente, las colecciones permitidas y las versiones vigentes. El escrito que originó la petición se excluye como prueba de su propia respuesta.|scope
+  consulta ← contextualizar(punto, caso)|Preparar la pregunta|La petición concreta se acompaña del contexto del escrito, los identificadores y la fecha de referencia. Se conserva la relación con otros puntos sin sustituir la pregunta.|scope
+  tarea ← NULO|Preparar la consulta opcional|Al inicio no hay una consulta en curso. La petición puede resolverse por completo con fuentes locales.|secop
+  SI hay_criterio_contractual(consulta)|¿Hay una vía pública?|El sistema distingue los contratos puntuales de los inventarios institucionales. Si aún no hay criterios, una pista posterior podría activar la consulta.|secop
+    tarea ← INICIAR SECOP(consulta)|Iniciar la consulta en paralelo|El servicio puede iniciar la petición al portal mientras continúa la recuperación local. El recorrido muestra las tareas en secuencia para que puedas seguirlas.|secop|AC|secop
+  candidatos ← lista_vacía()|Empezar sin coincidencias|La búsqueda de la biblioteca puede funcionar sin resultados del corpus. El contenido del caso sigue restringido por el ámbito de la solicitud.|library
+  SI hay_corpus_autorizado(ámbito)|¿Hay colecciones consultables?|FIAGA comprueba las colecciones permitidas antes de usar el corpus. Si faltan las bases del motor unificado, el modo automático recurre a la recuperación local legacy_ra.|scope
+    plan ← reglas_y_referencias(consulta)|Plan determinista|Este flujo muestra el motor local unified_v2.2. El motor unificado detecta referencias, identificadores y términos. El plan indica qué canales de búsqueda tienen sentido para esta pregunta.|plan
+    SI planificador_IA_activo|¿Se amplía el plan?|La planificación con IA es configurable. Las reglas locales siguen disponibles aunque no se use el modelo.|plan
+      plan ← ampliar_términos(plan, consulta)|Planificador de búsqueda|El planificador puede proponer formulaciones y términos adicionales para encontrar pasajes del corpus.|plan
+    candidatos ← buscar_documentos_normas_y_tablas(plan, ámbito)|Documentos, normas y tablas|Se consultan los índices SQLite disponibles de los canales elegidos. Se buscan, por ejemplo, códigos de contrato, artículos de normas y filas de hojas de cálculo.|corpus
+    candidatos ← fusionar_con_cupos(candidatos)|Equilibrar los resultados|Se combinan los canales y se aplican límites por documento. Así, un único expediente extenso no desplaza el resto de los resultados pertinentes.|corpus
+    SI índice_vectorial_disponible|¿Se puede buscar por significado?|El motor unificado puede incorporar coincidencias semánticas cuando dispone de un índice compatible. Si falta, está desactualizado o falla, mantiene la recuperación léxica.|vector
+      candidatos ← añadir_similares(candidatos, consulta)|Recuperación semántica local|La comparación de vectores recupera fragmentos relacionados aunque la redacción sea diferente. La similitud por sí sola no acredita lo solicitado.|vector
+    SI reordenador_activo Y cantidad(candidatos) > 1|¿Hay alternativas que priorizar?|La IA puede reordenar cuando hay varios pasajes candidatos. Con uno solo se evita esa llamada.|rank
+      candidatos ← priorizar_y_proteger_artículos(candidatos)|Reordenador|Se priorizan pasajes para la pregunta concreta y se preservan los artículos pedidos por número. El motor comprueba nuevamente los permisos antes de devolverlos.|rank
+  locales ← buscar_biblioteca_y_soportes(punto, ámbito)|Fuentes locales del caso|El servicio recupera material de la biblioteca autorizada y los soportes privados de este caso. La recuperación RA incluye búsqueda léxica BM25.|library
+  pasajes ← unir_sin_duplicados(locales, candidatos, 24)|Hasta 24 pasajes por petición|Se reserva espacio para el corpus cuando hay candidatos. El servicio elimina repeticiones por identificador y ubicación, verifica el ámbito y limita la selección.|merge
+  pasajes ← cotejar_OCR_si_procede(pasajes)|Cotejo de la transcripción|Si está habilitado y aparecen pasajes que requieren revisión, FIAGA puede comparar la transcripción con la imagen. La biblioteca usa Indra Tiny para OCR local.|verify
+  oficiales ← resolver_SECOP_si_procede(tarea, pasajes)|Reunir las constancias|Si no se abrió una tarea, se comprueba si los pasajes aportan una referencia contractual. Cuando tampoco hay pistas se continúa únicamente con material local.|secop
+  selección ← priorizar_constancias(oficiales, pasajes, 24)|Preparar el material del lector|Las constancias verificadas se incorporan respetando el límite total. Una referencia ambigua queda pendiente. La cifra 24 es un máximo, no una cantidad mínima.|merge
+  lectura ← leer_y_validar_citas(punto, selección)|Lector de fuentes|El lector relaciona afirmaciones con requisitos. Python reconstruye las citas a partir del pasaje y sus líneas. Si detecta errores se permite una corrección con los mismos candidatos. Esto no consume la búsqueda adicional.|lector
+  nuevas ← revisar_evidencia_externa(lectura)|Comprobar datos sobrevenidos|Una pista respaldada en las citas puede aportar evidencia oficial adicional después de la primera lectura. Se distingue una novedad de un resultado ya evaluado.|secop
+  pista ← obtener_pista_citada(lectura)|Preparar una búsqueda dirigida|La búsqueda adicional local exige un requisito pendiente y una referencia útil en soportes fiables, como una norma o un ID contractual. Una duda de vigencia o procedencia por sí sola no justifica buscar más.|gap
+  SI (hay(pista) O hay(nuevas)) Y no_ampliada(lectura)|¿Se permite ampliar una vez?|Se puede ampliar si hay una pista válida o evidencia externa nueva. Sin ninguna de ellas, el sistema conserva los pendientes para su revisión.|gap
+    extra ← buscar_si_hay_pista(pista, IA_plan = NO, IA_orden = NO)|Usar la pista concreta|Si hay consulta dirigida, se recuperan pasajes sin volver a usar el planificador ni el reordenador de IA. Con solo evidencia externa, la búsqueda local adicional se omite.|follow|A
+    inéditos ← descartar_repetidos(extra + nuevas, selección)|Evitar releer lo mismo|Se comparan los identificadores de fragmento con los de la selección inicial. Si no hay novedades se conserva la primera evaluación.|follow|A
+    SI hay(inéditos)|¿Hay material nuevo?|Este segundo examen solo procede con fragmentos nuevos. Las citas válidas de la primera lectura tienen prioridad en la nueva selección.|follow|A
+      segunda ← releer(proteger_citas(lectura, inéditos, 24))|Segunda lectura|La nueva selección incluye primero los pasajes citados, después los nuevos y finalmente el resto hasta 24. Se vuelve a comprobar la cobertura en el mismo ámbito.|follow|A
+      SI segunda.válida Y conserva_respaldo(segunda, lectura)|Proteger lo que ya estaba probado|La segunda evaluación solo sustituye a la primera si tiene éxito, conserva los fragmentos respaldados y mantiene los requisitos cubiertos. Un fallo deja la primera lectura vigente si los permisos siguen válidos.|follow|A
+        lectura ← segunda|Aceptar la ampliación|Se usa la evaluación nueva completa. No se trasladan índices ni referencias entre evaluaciones. La ampliación termina aquí.|follow|A
+  verificar_ámbito_vigente(ámbito)|Evitar resultados obsoletos|Los permisos y el catálogo también se comprueban durante la recuperación. Si se revoca el acceso, la lectura anterior tampoco puede utilizarse para eludir esa restricción.|scope
+  DEVOLVER auditar_evidencia_y_pendientes(lectura)|Mapa de evidencia|FIAGA anota el estado de SECOP II, revisa el catálogo y aplica las reglas de evidencia. El mapa distingue las afirmaciones con respaldo, las verificaciones y los faltantes por petición.|audit
+`],
+['secop','SECOP II','Consulta de contratos públicos','secop',`
+FUNCIÓN SECOP(consulta)|Fuente contractual opcional|El conector consulta Contratos Electrónicos de SECOP II mediante Datos Abiertos. Puede activarse por la petición o por referencias encontradas durante la búsqueda.|secop
+  criterios ← extraer_datos_públicos(consulta)|Limitar los datos enviados|Se usan identificadores, referencias o filtros públicos acotados. No es necesario enviar el escrito completo al portal.|secop
+  SI faltan_criterios(criterios)|¿Se puede consultar el portal?|Una petición sin indicios contractuales se resuelve por la vía local. Si la información contractual es necesaria pero insuficiente, el asunto queda abierto.|secop
+    DEVOLVER sin_consulta_o_pendiente()|Evitar una consulta sin base|Una coincidencia vaga no permite atribuir una ficha individual a la petición. El administrador puede precisar la referencia más adelante.|secop|B
+  SI es_listado_institucional(criterios)|¿Se solicita un inventario?|El servicio distingue una lista de contratos de la consulta sobre un contrato concreto. Las verificaciones de cobertura son diferentes.|list|AC
+    filtro ← delimitar_NIT_rol_y_periodo(criterios)|Delimitar el listado UdeA|El filtro tiene en cuenta el período de firma o ejecución y el rol de la universidad como contratante o proveedora.|list|C
+    filas ← consultar_páginas(filtro)|Recorrer páginas|Se conservan el orden de lectura y los recuentos para detectar interrupciones. Un resultado incompleto no acredita el total del inventario.|list|C
+    alcance ← comprobar_cobertura(filas, filtro)|Revisar la cobertura|Se cotejan fechas, identificadores, duplicados y recuentos. Los registros interadministrativos pueden necesitar clasificación y revisión adicional.|list|C
+    DEVOLVER guardar_inventario(filas, alcance)|Conservar filas y alcance|Cuando hay resultados se guarda una constancia con su alcance y las filas. Un resumen parcial conserva las brechas. La exportación XLSX solo procede si hay inventario disponible.|xls|C
+  registros ← consultar_por_ID_o_referencia(criterios)|Localizar un contrato|Una consulta puntual puede devolver candidatos. Las referencias internas necesitan una relación comprobable con el identificador oficial del contrato.|secop|A
+  SI NO hay_ID_oficial_único(registros)|¿Es el contrato correcto?|La vinculación individual requiere una coincidencia inequívoca del ID oficial. Una referencia que coincide con varios registros no basta.|secop|A
+    DEVOLVER pendiente_de_identidad()|Solicitar aclaración|Se mantiene el pendiente y la trazabilidad de la consulta. Los demás puntos del expediente pueden continuar.|secop|-
+  DEVOLVER constancia_con_campos_y_faltantes(registros)|Aportar evidencia al lector|Se contrasta lo solicitado con los campos disponibles. Incluso con identidad comprobada, un dato ausente sigue pendiente de verificación.|secop|A
+`],
+['redaccion','Redacción','Del respaldo al borrador','borrador',`
+FUNCIÓN redactar(punto, evidencia)|Redacción por petición|La preparación decide qué puntos pueden generar texto. Este flujo muestra la preparación habitual, sin forzar una nueva redacción.|borrador
+  SI hay_texto_protegido(punto)|Respetar las revisiones existentes|Los textos aprobados o editados se protegen frente a una actualización automática. Las versiones obsoletas requieren comprobar sus entradas.|draftgate
+    DEVOLVER conservar_versión(punto)|Mantener el trabajo anterior|Se evita reemplazar silenciosamente el contenido que ya revisó una persona.|draftgate|-
+  SI análisis_fallido(evidencia) O versión_cambió(punto)|¿Son válidas las entradas?|El servicio comprueba la versión del expediente y de las fuentes. Un error de análisis o un cambio que invalida la versión exige revisar o recalcular.|draftgate
+    DEVOLVER pendiente_de_actualización()|Actualizar antes de redactar|La generación se detiene para este punto mientras los puntos aptos pueden seguir su propio recorrido.|draftgate|-
+  SI admite_parcial_SECOP(evidencia)|¿Se puede responder en parte?|Una constancia oficial verificada puede servir para redactar la parte respaldada aunque queden datos sin verificar. La ruta exige citas utilizables de la misma petición.|partial
+    DEVOLVER texto_parcial_con_pendientes(evidencia)|Redacción parcial con reglas|Las reglas locales de Python preparan texto únicamente con datos verificados. Se mantienen los faltantes y la necesidad de revisión humana.|partial|C
+  SI NO está_habilitado(punto, evidencia)|Comprobar los controles de redacción|Algunos avisos permiten preparar un borrador con soporte si la configuración lo autoriza. Los bloqueos de aprobación siguen vigentes. Una contradicción o un documento pendiente requieren tratamiento propio.|draftgate|AB
+    DEVOLVER punto_pendiente(evidencia)|Mantener el punto abierto|El administrador puede revisar el material disponible o pedir un aporte. El programa no rellena el vacío con una afirmación sin respaldo.|draftgate|-
+  plan ← planificar(punto, evidencia)|Planificar la respuesta|El redactor establece los requisitos que debe cubrir y las afirmaciones que puede fundamentar.|borrador|AB
+  texto ← escribir(plan, evidencia)|Redactar con respaldo|El motor prepara párrafos sobre el punto confirmado y vincula las afirmaciones con la evidencia disponible.|borrador|AB
+  control ← comprobar(texto, plan, evidencia)|Comprobar afirmaciones y citas|Se cotejan texto, plan y evidencia. Si hay defectos concretos de citas y el motor permite una reparación se habilita un único ajuste.|borrador|AB
+  SI hay_citas_reparables(control) Y motor_permite_ajuste|¿Es posible ajustar las citas?|Este paso intenta corregir referencias del borrador. Es independiente de la ampliación de búsqueda del RAG.|repair|AB
+    cambio ← ajustar_citas_una_vez(texto, control)|Intentar un solo ajuste|Se conserva una copia del borrador previo y de sus controles para poder recuperarlos si se rechaza la corrección.|repair|A
+    SI ajuste_rechazado(cambio)|¿Se rechazó la propuesta?|El resultado se valida antes de sustituir la versión previa. Un rechazo se informa a revisión humana.|repair|A
+      DEVOLVER marcar_para_revisión(texto)|Conservar el original|Queda registrada la causa del rechazo. La reparación no se repite en bucle.|repair|-
+    texto ← cambio|Aplicar la versión ajustada|La respuesta actualizada sustituye al borrador de trabajo y aún tiene que pasar el control de citas.|repair|A
+    control ← comprobar(texto, plan, evidencia)|Volver a comprobar|La nueva comprobación es el último paso automático del grafo de borrador para esta ejecución.|repair|A
+  DEVOLVER ficha_para_revisión(texto, control)|Devolver la propuesta|La respuesta queda disponible para cotejo, edición y confirmación de lectura. El administrador decide si puede incorporarse al oficio.|revision|AB
+`],
+['entrega','Revisión y entrega','Del borrador a la descarga','aprobar',`
+FUNCIÓN revisar_y_entregar(borrador, ficha)|Revisión y entrega|La versión revisada pasa al espacio de trámites. A partir de aquí la decisión sobre el contenido y la publicación corresponde al administrador.|aprobar
+  oficio ← abrir_revisión_inicial(borrador, ficha)|Reunir respuestas y decisiones|Para iniciar este tramo se registra la versión revisada con sus puntos y faltantes. El administrador comprueba si hace falta pedir información a otra dependencia.|human
+  REPETIR|Rondas de revisión|Una revisión final puede devolver puntos para corrección. El expediente solo llega a la descarga cuando una persona aprueba la versión vigente.|aprobar
+    turnos ← definir_aportes_y_correcciones(oficio)|¿Qué hace falta?|Si existen faltantes, los encargos deben cubrirlos. Sin tareas necesarias se avanza directamente a la revisión final.|pool
+    SI hay(turnos)|¿Se requieren aportes?|Los turnos del mismo expediente siguen un orden. Pueden intervenir varias dependencias en rondas sucesivas.|pool
+      publicar_en_orden(turnos)|Abrir la ronda de trámites|El administrador publica los encargos para las dependencias responsables. Se habilita el primer turno disponible.|pool|C
+      PARA CADA turno EN turnos|Avanzar por turnos|Cada turno debe ser reclamado por un tramitador. El siguiente se habilita después de completar el anterior.|pool|C
+        ESPERAR entrega_de_texto_o_archivo(turno)|Recibir el aporte|La persona responsable entrega texto, archivos o ambos. El expediente conserva el origen del aporte para su revisión.|aportes|C
+      oficio ← integrar_puntos_afectados(oficio, turnos)|Integrar aportes|Al completar la ronda, el integrador actualiza los puntos afectados y conserva el resto de las respuestas. El resultado sigue sujeto a control humano.|aportes|C
+    decisión ← revisión_final_del_administrador(oficio)|Revisión final|El administrador comprueba las respuestas, sus fuentes y los aportes. Puede solicitar correcciones y abrir otra ronda.|aprobar
+    anexos ← confirmar_selección_si_procede(oficio)|Elegir los anexos|Se revisan las propuestas y se decide qué entregar antes de aprobar el oficio. Si cambia la selección o se desactualizan sus fuentes se debe comprobar de nuevo.|anexos
+    completo ← todas_con_texto(oficio) Y sin_faltantes(oficio)|¿Está completo el oficio?|Los puntos sin respuesta o con vacíos sin resolver impiden la aprobación. Reconocer que se leyó un punto no suple la evidencia que falta.|aprobar
+  HASTA decisión = "aprobar" Y completo Y anexos_vigentes(anexos)|Control de salida|Si falla un control, el expediente permanece en revisión o vuelve a la gestión de correcciones. La aprobación valida el contenido y las versiones de los archivos elegidos.|aprobar
+  aprobado ← aprobar_versión_vigente(oficio, anexos)|Registrar la aprobación humana|Solo el administrador puede aprobar la versión final. El expediente queda habilitado para descargar la respuesta.|aprobar
+  docx ← generar_DOCX(aprobado)|Generar el oficio|El generador utiliza la plantilla y el contenido aprobado para preparar el archivo DOCX mediante python-docx.|oficio
+  SI se_pide_PDF_o_paquete Y Word_disponible|¿Se necesita PDF?|La conversión depende de Microsoft Word de escritorio en Windows. La generación del DOCX es independiente de la conversión.|oficio
+    pdf ← convertir_con_Word(docx)|Convertir localmente|La automatización de Word genera la versión PDF. El paquete puede contener ese PDF cuando está disponible.|oficio|AC
+  SI hay(anexos) Y se_pide_paquete|¿Se ha pedido el paquete?|Un ZIP requiere una selección de anexos aprobada y vigente. El oficio también puede descargarse por separado.|anexos
+    DEVOLVER ZIP(docx, PDF_si_disponible, anexos_numerados)|Descargar el paquete|El paquete incluye el oficio aprobado en DOCX, el PDF disponible y los archivos seleccionados con numeración. Aquí termina la descarga del ejemplo.|zip|C
+  DEVOLVER formato_elegido(docx, PDF_si_disponible)|Descargar el oficio|Se entrega el DOCX o el PDF solicitado. La importación desde Gmail no implica que FIAGA envíe el documento automáticamente.|oficio|AB
+`]
+].map(([id,label,title,main,raw])=>({id,label,title,main,lines:raw.trimEnd().slice(1).split('\n').map((line,i)=>{
+ const [code,action,body,key,when='ABCD',call]=line.split('|');
+ return {code,action,body,key,when,call,i};
+})}));
+
+// La ficha señala módulos reales. Los nombres de las instrucciones son descriptivos.
+const refs={
+ entrada:['entrada','gmail_service intake_service storage'],registro:['registro','app intake_service pool_service'],lectura:['lectura','extraction local_ocr_engine preanalysis'],
+ pre:['pre','preanalysis preanalysis_engine'],peticiones:['peticiones','workflow identification petition_classification'],confirmar:['confirmar','intake_service preparation'],
+ rag:['rag','preparation source_service source_graph'],citas:['citas','source_service evidence_contract preparation'],borrador:['borrador','preparation draft_service draft_graph'],revision:['revision','response_reading pool_admin_review office_service'],aprobar:['aprobar','pool_service pool_admin_review pool_document'],
+ scope:['rag','source_service source_scope source_context config'],secop:['secop','secop_preparation secop_lookup external_connectors'],plan:['rag','unified_retriever retrieval_local'],corpus:['rag','unified_retriever corpus_master corpus_tabular'],vector:['rag','corpus_vectors unified_vector_candidates'],rank:['rag','unified_retriever retrieval_local'],library:['rag','source_search source_ra source_library'],merge:['citas','source_search source_service secop_preparation'],verify:['lectura','source_service ocr_vision_verifier'],lector:['citas','source_graph source_assessment independent_support'],gap:['citas','source_sufficiency directed_search source_graph'],follow:['rag','directed_search source_search ra_parallel'],audit:['citas','source_service evidence_contract'],
+ list:['secop','secop_listing secop_lookup secop_review'],xls:['secop','external_evidence secop_export source_api'],
+ draftgate:['borrador','draft_service preparation'],partial:['borrador','secop_partial draft_service pool_drafts'],repair:['borrador','draft_graph draft_repair'],
+ human:['revision','pool_admin_review response_reading'],pool:['aportes','pool_service pool_routing'],aportes:['aportes','pool_integration pool_drafts pool_service'],anexos:['anexos','pool_annexes pool_service'],oficio:['oficio','pool_document office_renderer office_word'],zip:['anexos','pool_document pool_api']
+};
+const cases5={
+ A:['Contrato con una pista','Se solicita la fecha de inicio de un contrato. El expediente aporta una referencia al acta, que aparece en la búsqueda adicional.'],
+ B:['Solo fuentes locales','Un PDF pregunta por un requisito de inscripción. La norma disponible en la biblioteca basta para contestar.'],
+ C:['Falta un aporte','Se solicita un inventario y un soporte. El listado oficial cubre una parte y otra dependencia aporta el documento que falta.'],
+ D:['Otra ruta de atención','El administrador indica que un punto requiere otra vía de atención. La preparación automática del expediente se detiene.']
+};
+const outcomes={
+ principal:{
+  2:['Se registra el escrito con una referencia contractual.','Se registra el PDF sobre la inscripción.','Se importa un correo con un PDF escaneado.','Se registra una solicitud con una ruta alternativa.'],
+  4:['No. El documento ya contiene texto.','No. El PDF tiene texto nativo.','Sí. Hay una página que solo contiene una imagen.','No. El texto ya está disponible.'],
+  7:'El administrador coteja el original y confirma los datos.',
+  10:['Todas las rutas permiten continuar.','Todas las rutas permiten continuar.','Todas las rutas permiten continuar.','Al menos una ruta es diferente. El caso se desvía antes de llegar al RAG.'],
+  11:'Fin del ejemplo. La decisión queda registrada sin preparar respuestas.',
+  14:['La segunda lectura confirma la fecha de inicio.','La regla de inscripción aparece en una fuente autorizada.','La consulta aporta un inventario, pero sigue faltando un soporte.'],
+  17:['El administrador confirma la lectura del texto y sus citas.','Se comprueba el artículo citado.','La lectura deja constancia de la respuesta parcial y del documento pendiente.']
+ },
+ rag:{
+  5:['Sí. El escrito identifica un contrato.','No. Solo hay que consultar una regla local.','Sí. Se solicita un listado institucional.'],
+  8:'Este ejemplo usa las colecciones permitidas del corpus unificado.',
+  10:'En este ejemplo el planificador está habilitado.',
+  14:'El ejemplo usa el índice vectorial disponible del corpus unificado.',
+  16:'Hay varios candidatos y el reordenador está habilitado.',
+  21:['Se incorpora la constancia del contrato identificado.','No se detectan referencias contractuales.','Se incorpora el resumen del listado con la cobertura comprobada.'],
+  23:['El contrato cita el acta de inicio, pero falta la fecha exacta.','La regla publicada cubre lo solicitado.','El listado no acredita por sí solo el dato que falta.'],
+  26:['Sí. Hay una pista en una cita y queda una búsqueda disponible.','No. La primera lectura cubre el requisito.','No. La parte pendiente requiere un soporte que debe aportar la dependencia.'],
+  29:'Se recuperó el acta de inicio. Su fragmento no estaba en la primera selección.',
+  31:'Sí. Se mantiene el respaldo anterior y se añade una cita del acta.',
+  34:['El mapa contiene el contrato y la fecha citada en el acta.','El mapa reúne el artículo y su ubicación en el documento.','El mapa distingue las filas verificadas del respaldo todavía pendiente.']
+ },
+ secop:{3:['Hay un identificador oficial.','No hay criterios contractuales. Este subproceso se omite en el flujo principal.','Se conocen el NIT y el período.'],5:['No. Se consulta un único contrato.','','Sí. Se consulta un conjunto de registros.'],11:'El ID es único. Se puede usar la ficha oficial.'},
+ redaccion:{2:'No hay texto previo que proteger.',4:'La versión es vigente y no hubo errores de análisis.',6:['No. La fecha se ha comprobado.','No se consultó el portal.','Sí. Hay una constancia verificada y queda un dato pendiente.'],7:'Se propone un párrafo con los datos disponibles y se conserva el faltante.',8:'El punto es apto para redactar.',13:['Se detectó una cita que se puede ajustar una sola vez.','Las citas pasan la comprobación. No hay ajuste.'],15:'La corrección es válida y pasa a una nueva comprobación.'},
+ entrega:{
+  5:['No hace falta un aporte.','No hace falta un aporte.','Sí. Se solicita el documento que falta a la dependencia responsable.'],
+  9:'La dependencia entrega el archivo. Se completa el punto que seguía abierto.',
+  11:['Se solicita solo el oficio.','Se solicita solo el oficio.','El administrador selecciona el inventario y el soporte para el paquete.'],
+  13:'El administrador acepta la versión completa y los anexos son válidos.',
+  16:['Sí. Se solicita un PDF y Word está disponible.','No. El formato elegido es DOCX.','Sí. Word está disponible para preparar el PDF del paquete.'],
+  18:['No se han seleccionado anexos.','No se han seleccionado anexos.','Se solicita un ZIP con los anexos seleccionados.'],
+  19:'Fin del ejemplo. ZIP con oficio, inventario y documento aportado.',
+  20:['Fin del ejemplo. Oficio aprobado en PDF.','Fin del ejemplo. Oficio aprobado en DOCX.']
+ }
+};
+const targets={entrada:'principal/2',registro:'principal/2',lectura:'principal/3',pre:'principal/6',peticiones:'principal/8',confirmar:'principal/9',rag:'rag/1',secop:'secop/1',citas:'rag/23',borrador:'redaccion/1',revision:'principal/17',aportes:'entrega/5',aprobar:'entrega/10',oficio:'entrega/15',anexos:'entrega/11'};
+
+const lessonById=Object.fromEntries(lessons.map(s=>[s.id,s]));
+const esc5=t=>String(t).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+const syntax5=t=>esc5(t).replace(/"[^"]*"|[\p{L}_][\p{L}_0-9]*|←|≠|\d+|[>=+]/gu,(word,pos,text)=>{
+ const style=['FUNCIÓN','REPETIR','HASTA','PARA','CADA','EN','INICIAR','DEVOLVER','ESPERAR','SI','Y','O','NO'].includes(word)?'kw':
+   /^["0-9]/.test(word)||word==='NULO'?'val':text[pos+word.length]==='('?'fn':/[←≠>=+]/.test(word)?'op':'';
+ return style?'<span class="'+style+'">'+word+'</span>':word;
+});
+const mainCode=$('reader'),editor=$('lines'),example=$('example');
+let book=lessons[0],root5=book,line5=0,trace=[],cursor=0,live=false,playing5=false,timer5=0,copyTimer,crumbs=[];
+const chapterButtons=lessons.map((l,i)=>'<button data-book="'+l.id+'"><b>'+number(i)+'</b>'+l.label+'</button>').join('');
+$('chapters').innerHTML=chapterButtons;
+example.innerHTML=Object.entries(cases5).map(([k,v])=>'<option value="'+k+'">'+v[0]+'</option>').join('');
+$('restart').innerHTML='<svg width="17" height="17" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10a8 8 0 1 1 2 8M4 4v6h6"/></svg>';
+$('previousStep').innerHTML=$('upLevel').innerHTML=icon('left');
+$('nextStep').innerHTML=icon('right');
+const copyLabel='<svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.6"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M5 16a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9q2 0 2 2"/></svg><span>Copiar</span>';
+$('copySteps').innerHTML=copyLabel;
+$('copySteps').setAttribute('aria-label','Copiar este flujo');
+$('saveSteps').innerHTML='<svg width="17" height="17" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg><span>Todo en .txt</span>';
+function traceOf(start,scenario,deep){
+ const list=[];
+ function add(section){
+   for(const r of section.lines){
+     if(!r.when.includes(scenario))continue;
+     list.push({book:section,i:r.i});
+     if(deep&&r.call)add(lessonById[r.call]);
+     if(r.code.trimStart().startsWith("DEVOLVER "))break;
+   }
+ }
+ add(start);return list;
+}
+function prepareTrace(){
+ for(const option of example.options)option.disabled=option.value==='D'&&root5.id!=='principal';
+ if(root5.id!=='principal'&&example.value==='D')example.value='A';
+ trace=traceOf(root5,example.value,$('deep').checked);
+ cursor=trace.findIndex(v=>v.book===book&&v.i===line5);
+}
+function printPage(){
+ $('scriptTitle').textContent=book.title;
+ const tabs=$('chapters');
+ for(const b of tabs.children){
+   const active=b.dataset.book===book.id;
+   b.setAttribute('aria-current',active);
+   if(active&&(b.offsetLeft<tabs.scrollLeft||b.offsetLeft+b.offsetWidth>tabs.scrollLeft+tabs.clientWidth))
+     tabs.scrollLeft=b.offsetLeft-(tabs.clientWidth-b.offsetWidth)/2;
+ }
+ editor.innerHTML=book.lines.map(r=>{
+   const plain=r.code.trimStart(),level=(r.code.length-plain.length)/2;
+   return '<div class="codeRow" style="--depth:'+level+'"><button class="instruction" data-at="'+r.i+'" aria-label="Línea '+(r.i+1)+' · '+esc5(plain).replaceAll('"','&quot;')+'"><span class="ln">'+number(r.i)+'</span><span class="source"><span class="indents"></span><span class="syntax">'+syntax5(plain).replaceAll("_","_<wbr>")+'</span></span></button>'+
+     (r.call?'<button class="jump" aria-label="Abrir '+lessonById[r.call].label+'" title="Abrir '+lessonById[r.call].label+'" data-call="'+r.call+'" data-parent="'+r.i+'">↗</button>':'')+'</div>';
+ }).join('');
+ editor.scrollTop=0;
+}
+function controls5(){
+ const finished=live&&cursor===trace.length-1;
+ $('previousStep').disabled=cursor<=0;
+ $('nextStep').disabled=cursor>=trace.length-1;
+ $('playSteps').innerHTML=icon(playing5?'pause':'play',14)+(playing5?'Pausar':finished?'Repetir':live?'Continuar':'Reproducir');
+ $('progress').textContent=(cursor<0?'–':cursor+1)+' / '+trace.length;
+ $('track').firstElementChild.style.width=100*(cursor+1)/trace.length+'%';
+ $('upLevel').hidden=!crumbs.length&&(!live||book===root5);
+ $('deep').disabled=live&&book!==root5;
+}
+function explain(){
+ const r=book.lines[line5],ref=refs[r.key],node=byId[ref[0]],choice=example.value;
+ let note=outcomes[book.id]?.[line5+1];
+ if(Array.isArray(note))note=note['ABCD'.indexOf(choice)];
+ const used=r.when.includes(choice);
+ if(!used)note='Este paso se omite en el ejemplo seleccionado. Puedes leerlo para conocer la otra ruta.';
+ else if(!note&&line5===0)note=cases5[choice][1];
+ const jump=r.call?'<button class="goLink" data-call="'+r.call+'" data-parent="'+line5+'">Explorar '+lessonById[r.call].label+'<span>↗</span></button>':'';
+ const specific={
+   scope:'py sql',plan:'py ai',corpus:'sql py xls',vector:'py sql',rank:'ai py',library:'sql py',merge:'py sql',
+   verify:'py ai',lector:'ai lg py',gap:'py lg',follow:'py sql',audit:'py sql',list:'gov py',xls:'gov py xls',
+   draftgate:'py',partial:'py gov',repair:'py ai lg',pool:'js py sql',secop:'gov py',zip:'zip word pdf'
+ };
+ const startTech={principal:'py api lg sql',rag:'sql py ai lg',secop:'gov py',redaccion:'lg ai py',entrega:'js py word pdf'};
+ const toolIds=line5===0?startTech[book.id].split(' '):specific[r.key]?specific[r.key].split(' '):node.tools;
+ const examples=note?'<div class="story"><span class="kicker">Ejemplo · '+cases5[choice][0]+'</span><p>'+note+'</p></div>':'';
+ const modules=line5===0?({principal:'app workflow preparation pool_service',rag:'source_service source_graph source_search unified_retriever',secop:'secop_preparation secop_lookup secop_listing',redaccion:'draft_service draft_graph',entrega:'pool_service pool_admin_review pool_document'})[book.id]:ref[1];
+ const links=modules.split(' ').map(f=>'<a href="../../src/pqrs_claro/'+f+'.py" target="_blank" rel="noopener">'+f+'.py</a>').join('');
+ $('lineInfo').innerHTML='<span class="kicker">'+book.label+' · Línea '+number(line5)+' de '+book.lines.length+'</span><h2>'+r.action+'</h2><p>'+r.body+'</p>'+jump+examples+
+  '<h3>Tecnologías relacionadas</h3><div class="uses">'+toolIds.map(k=>'<span class="system">'+mark(k)+tech[k][0]+'</span>').join('')+'</div>'+
+  '<button class="goLink" data-diagram="'+node.id+'">Ver en el diagrama'+icon('to',15)+'</button>'+
+  '<div class="sourceLinks"><h3>Archivos de FIAGA</h3><div class="files">'+links+'</div></div>';
+ $('notes').scrollTop=0;
+}
+function paintCode(redraw=false){
+ if(redraw)printPage();
+ const selectedRow=editor.children[line5];
+ for(const [i,el]of Array.from(editor.children).entries()){
+   el.classList.toggle('active',i===line5);
+   el.classList.toggle('skip',live&&!book.lines[i].when.includes(example.value));
+   el.firstElementChild.setAttribute('aria-pressed',i===line5);
+ }
+ controls5();explain();
+ const a=editor.getBoundingClientRect(),b=selectedRow.getBoundingClientRect();
+ if(b.top<a.top+2||b.bottom>a.bottom-3)editor.scrollTop+=b.top-a.top-editor.clientHeight*.32;
+}
+function pauseCode(){
+ clearTimeout(timer5);playing5=false;
+ if(trace.length)controls5();
+}
+function readBook(id,i=0,keep=false){
+ pauseCode();live=false;
+ if(!keep)crumbs=[];
+ root5=book=lessonById[id]||lessons[0];
+ line5=Number.isInteger(i)&&i>=0&&i<book.lines.length?i:0;
+ prepareTrace();paintCode(true);
+}
+function showStep(index5){
+ const current=trace[index5];if(!current)return;
+ const different=book!==current.book;
+ cursor=index5;book=current.book;line5=current.i;live=true;
+ if(cursor===trace.length-1)pauseCode();
+ paintCode(different);
+}
+function advance5(amount){
+ pauseCode();
+ if(cursor<0)return showStep(0);
+ if(amount<0&&cursor===0)return;
+ if(cursor+amount<trace.length)showStep(cursor+amount);
+}
+function auto5(){
+ clearTimeout(timer5);
+ if(!playing5)return;
+ timer5=setTimeout(()=>{showStep(cursor+1);auto5()},3200);
+}
+function switch5(reading,id,i){
+ if(reading){
+   if(touring)closeDetail();
+   $('tip').hidden=true;results.hidden=true;
+ }else pauseCode();
+ $('app').classList.toggle('reading',reading);
+ mainCode.hidden=!reading;
+ $('viewCode').setAttribute('aria-pressed',reading);
+ $('viewMap').setAttribute('aria-pressed',!reading);
+ $('aboutBtn').setAttribute('aria-label',reading?'Cómo leer el pseudocódigo':'Información del diagrama');
+ $('aboutBtn').title=$('aboutBtn').getAttribute('aria-label');
+ if(reading){
+   if(id||!trace.length)readBook(id||'principal',i||0);else paintCode(true);
+ }else{
+   fit();selectState();activeNav();
+   if(id&&byId[id])choose({type:'node',id});
+   else if(!id&&chosen)requestAnimationFrame(()=>reveal(elOf(chosen)));
+ }
+}
+function goCall(button){
+ crumbs.push([book.id,Number(button.dataset.parent)]);
+ readBook(button.dataset.call,0,true);
+}
+$('upLevel').onclick=()=>{
+ if(live&&book!==root5){
+   const start=trace.findIndex(o=>o.book===book);
+   pauseCode();showStep(Math.max(0,start-1));
+ }else if(crumbs.length){const [id,i]=crumbs.pop();readBook(id,i,true)}
+};
+$('viewCode').onclick=()=>{if(mainCode.hidden)switch5(true)};
+$('viewMap').onclick=()=>{if(!mainCode.hidden)switch5(false)};
+$('chapters').onclick=e=>{const t=e.target.closest('[data-book]');if(t)readBook(t.dataset.book)};
+mainCode.addEventListener('click',e=>{
+ const t=e.target.closest('button');if(!t)return;
+ if(t.dataset.at!==undefined){
+   pauseCode();
+   line5=Number(t.dataset.at);live=false;root5=book;
+   prepareTrace();paintCode();
+ }
+ if(t.dataset.call)goCall(t);
+ if(t.dataset.diagram)switch5(false,t.dataset.diagram);
+});
+$('detail').addEventListener('click',e=>{
+ const btn=e.target.closest('[data-code]');if(!btn)return;
+ const [id,n]=btn.dataset.code.split('/');
+ switch5(true,id,Number(n)-1);
+});
+$('previousStep').onclick=()=>advance5(-1);
+$('nextStep').onclick=()=>advance5(1);
+$('restart').onclick=()=>readBook(root5.id,0,true);
+$('playSteps').onclick=()=>{
+ if(playing5)return pauseCode();
+ if(cursor<0||cursor>=trace.length-1)cursor=0;
+ playing5=true;showStep(cursor);auto5();
+};
+example.onchange=$('deep').onchange=()=>readBook(root5.id,0,true);
+$('dismissCode').onclick=()=>$('guideCode').close();
+document.addEventListener('keydown',e=>{
+ if(mainCode.hidden||$('guideCode').open||e.ctrlKey||e.metaKey||e.altKey||e.target.closest('select,input'))return;
+ if(e.key==='Escape'){if(playing5)pauseCode();else if(!$('upLevel').hidden)$('upLevel').click();return}
+ if(['ArrowRight','ArrowLeft'].includes(e.key)){e.preventDefault();advance5(e.key==='ArrowRight'?1:-1)}
+ if(['ArrowDown','ArrowUp'].includes(e.key)){
+   e.preventDefault();pauseCode();live=false;root5=book;
+   line5=Math.max(0,Math.min(book.lines.length-1,line5+(e.key==='ArrowUp'?-1:1)));
+   prepareTrace();paintCode();
+ }
+});
+document.addEventListener('visibilitychange',()=>{if(document.hidden)pauseCode()});
+const asText=lesson=>lesson.lines.map(r=>r.code).join('\n');
+$('copySteps').onclick=async()=>{
+ pauseCode();const source=asText(book);
+ let done=false;
+ try{await navigator.clipboard.writeText(source);done=true}
+ catch{
+   const temp=document.createElement('textarea');temp.value=source;temp.style.cssText='position:fixed;top:0;left:0;opacity:0';document.body.append(temp);temp.select();
+   try{done=document.execCommand('copy')}catch{}temp.remove();
+ }
+ $('copySteps').textContent=done?'Copiado':'Usa el .txt';clearTimeout(copyTimer);
+ copyTimer=setTimeout(()=>$('copySteps').innerHTML=copyLabel,2000);
+};
+function allText5(){
+ return 'FIAGA · Pseudocódigo de los cinco flujos\nCopia local · 22 de diciembre de 2026 · unified_v2.2\n\n'+
+  'Las instrucciones son descriptivas. Cada sangría delimita una decisión o un ciclo.\nLa flecha ← asigna un valor y DEVOLVER entrega el resultado de una función.\nLos procesos que pueden coincidir en el tiempo se muestran en orden de lectura.\n\n'+
+  lessons.map((s,i)=>number(i)+' · '+s.label+' — '+s.title+'\n\n'+asText(s)).join('\n\n')+'\n';
+}
+$('saveSteps').onclick=()=>{
+ const source=allText5();
+ const url=URL.createObjectURL(new Blob(['\ufeff'+source],{type:'text/plain;charset=utf-8'}));
+ const a=document.createElement('a');a.href=url;a.download='FIAGA-pseudocodigo.txt';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),2000);
+};
+const open5=()=>{
+ const [id,n]=location.hash.slice(1).split('/');
+ if(id==='diagrama')switch5(false);
+ else switch5(true,lessons.some(s=>s.id===id)?id:'principal',Number(n)-1);
+};
+window.addEventListener('hashchange',open5);
+open5();
+</script>
+</body>
+</html>

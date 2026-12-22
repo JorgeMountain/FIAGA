@@ -26,7 +26,7 @@ class ParallelSearch:
     que sigan vigentes al entregar los pasajes, incluso si ya estaban disponibles.
     """
 
-    def __init__(self, executor, requests, locate, *, check_scope=None):
+    def __init__(self, executor, requests, locate, *, check_scope=None, generation=None):
         self._executor = executor
         self._locate = locate
         self._check_scope = check_scope
@@ -41,6 +41,8 @@ class ParallelSearch:
             self._requests[key] = deepcopy(_inputs(request))
         self._pending = OrderedDict.fromkeys(self._requests)
         self._futures = {}
+        self._generation = generation
+        self._directed = {}
         self._condition = Condition()
         self._active = 0
         self._closed = False
@@ -106,12 +108,31 @@ class ParallelSearch:
             self._validate(key, request)
         return result
 
+    def followup(self, request, query):
+        """Una pista posterior no debe recibir el futuro de la consulta inicial."""
+        rid = request["id"]
+        key = (rid, 2, query, request.get("case_id"),
+               tuple(request.get("allowed_collection_ids", ())), self._generation)
+        self._verify()
+        with self._condition:
+            self._validate(rid, request)
+            if key not in self._directed:
+                self._directed[key] = submit_context(
+                    self._executor, self._locate, deepcopy(self._requests[rid]), query
+                )
+            future = self._directed[key]
+        selected = deepcopy(future.result())
+        self._verify()
+        with self._condition:
+            self._validate(rid, request)
+        return selected
+
     def _stop(self):
         with self._condition:
             self._closed = True
             self._pending.clear()
             self._condition.notify_all()
-            futures = list(self._futures.values())
+            futures = [*self._futures.values(), *self._directed.values()]
         for future in futures:
             future.cancel()
         return futures
@@ -125,6 +146,7 @@ class ParallelSearch:
                 pass
         with self._condition:
             self._futures.clear()
+            self._directed.clear()
             self._requests.clear()
 
     def __enter__(self):

@@ -143,7 +143,7 @@ class SearchSession:
                 cache.engine, cache.size = engine, size
         return engine
 
-    def find(self, request):
+    def find(self, request, *, followup=None):
         text = query_text(request, self.titles.get(request["id"]))
         parent = self.parents.get(request["id"])
         if (
@@ -152,6 +152,11 @@ class SearchSession:
             or request.get("parent_id") != parent
         ):
             raise ValueError("La solicitud o el ámbito de búsqueda cambió durante el análisis.")
+        if followup:
+            # El texto dirigido tiene su propio BM25. La pregunta y sus permisos
+            # se validan contra la sesión original, sin mutar el índice compartido.
+            prepared = self.compiled.prepare([followup], descriptions=[followup])
+            return self.compiled.search(followup, prepared)
         attempted_dense = self._semantic_enabled
         try:
             selected = self._select(text)
@@ -269,8 +274,10 @@ class UnifiedSearchSession:
             raise ValueError("La solicitud o el ámbito de búsqueda cambió durante el análisis.")
         return text, parent
 
-    def retrieve(self, request, limit=24, *, sector_labels=None):
+    def retrieve(self, request, limit=24, *, sector_labels=None, followup=None):
         text, parent = self._validate_request(request)
+        if followup:
+            text, parent = followup, None
         case_id, allowed = self.scope
         unified_candidates = []
         if self.corpus_eligible_count > 0 and allowed:
@@ -280,11 +287,21 @@ class UnifiedSearchSession:
                 case_id=case_id,
                 allowed_collection_ids=allowed,
                 input_sha=self.input_sha,
-                use_ai_planner=self.use_ai_planner,
-                use_ai_reranker=self.use_ai_reranker,
+                use_ai_planner=self.use_ai_planner and not followup,
+                use_ai_reranker=self.use_ai_reranker and not followup,
+                **({"reference_date": request["reference_date"]}
+                   if request.get("reference_date") else {}),
             )
+            vector = getattr(result, "diagnostics", {}).get("vector_search")
+            if vector:
+                self.diagnostics.setdefault("vector_search", {})[request["id"]] = dict(vector)
+                self.semantic.diagnostics["corpus_vectors"] = vector.get("status")
             unified_candidates = list(result.candidates)
-            if not unified_candidates and parent and parent in self.texts:
+            only_vectors = all(
+                row.get("retrieval_metadata", {}).get("fusion") == "vector"
+                for row in unified_candidates
+            )
+            if parent and parent in self.texts and only_vectors:
                 parent_res = self.retriever.retrieve(
                     self.texts[parent],
                     limit=limit,
@@ -293,10 +310,19 @@ class UnifiedSearchSession:
                     input_sha=self.input_sha,
                     use_ai_planner=False,
                     use_ai_reranker=False,
+                    **({"reference_date": request["reference_date"]}
+                       if request.get("reference_date") else {}),
                 )
-                for row in parent_res.candidates:
-                    row["retrieval_channel"] = f"{row['retrieval_channel']}_parent"
-                unified_candidates = list(parent_res.candidates)
+                inherited = [
+                    {**row, "retrieval_channel": f"{row['retrieval_channel']}_parent"}
+                    for row in parent_res.candidates
+                ]
+                # Un parecido temático del hijo no debe sustituir el contrato del padre.
+                if any(row.get("retrieval_metadata", {}).get("fusion") != "vector"
+                       for row in inherited):
+                    unified_candidates = inherited + unified_candidates
+                else:
+                    unified_candidates.extend(inherited)
 
         local_candidates = []
         if self._local_session is not None:
@@ -307,6 +333,7 @@ class UnifiedSearchSession:
                 index=self._local_session,
                 semantic=self._local_session.semantic,
                 sector_labels=sector_labels,
+                followup=followup,
             )
 
         # Fusiona evidencia privada del caso + corpus unificado + biblioteca local sin duplicados.
@@ -337,9 +364,15 @@ class UnifiedSearchSession:
             c for c in local_candidates
             if c.get("case_id") is None and c.get("category") != "case_evidence"
         ]
-        for c in case_private:
+        # Reservar sitio para los artículos y documentos relacionados del corpus
+        # aunque el expediente tenga muchos soportes locales repetidos.
+        reserved = min(len(unified_candidates), max(1, limit // 2))
+        private_limit = max(1, limit - reserved)
+        for c in case_private[:private_limit]:
             _append(c)
         for c in unified_candidates:
+            _append(c)
+        for c in case_private[private_limit:]:
             _append(c)
         for c in other_local:
             _append(c)
@@ -355,15 +388,16 @@ class UnifiedSearchSession:
             close_fn()
 
 
-def retrieve(request, chunks, limit=24, *, index, semantic=None, sector_labels=None):
+def retrieve(request, chunks, limit=24, *, index, semantic=None, sector_labels=None, followup=None):
     """Los permisos se comprueban otra vez al entregar las citas al lector."""
     if chunks is not index.rows or semantic is not index.semantic:
         raise ValueError("Los pasajes o el modelo no corresponden a la sesión de búsqueda.")
     if limit <= 0:
         return []
     if hasattr(index, "retrieve"):
-        return index.retrieve(request, limit=limit, sector_labels=sector_labels)
-    selected = index.find(request)
+        return index.retrieve(request, limit=limit, sector_labels=sector_labels,
+                              **({"followup": followup} if followup else {}))
+    selected = index.find(request, **({"followup": followup} if followup else {}))
     selected = complete_requirements(
         request, selected, index.compiled, expanded=bool(index.titles.get(request["id"])),
     )

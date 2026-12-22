@@ -2,6 +2,8 @@ import {esc} from './views.js';
 import {adminReviewLink, caseLink, stages, stateChip} from './fiaga-home.js';
 import {planForm} from './fiaga-plan.js';
 import {officePreview} from './fiaga-office.js';
+import {caseDownload} from './annexes.js';
+import {poolAnnexPanel} from './fiaga-annexes.js';
 import {icon} from './inbox-icons.js';
 import {documentPanel, originLabel, updateDocumentChecks} from './fiaga-document.js';
 import {identificationPanel, writingPanel} from './fiaga-analysis.js';
@@ -20,6 +22,7 @@ const eventLabels = {
   initial_review: 'Borrador inicial disponible', final_review: 'Borrador integrado para revisión',
   retry: 'Reintento de procesamiento', error: 'Procesamiento interrumpido', request_reviewed: 'Corrección de una petición',
   review_opened: 'Apertura de la revisión administrativa', review_imported: 'Borrador revisado por el administrador',
+  annexes_selected: 'Selección de anexos del oficio',
 };
 
 function needsInput(request) { return Boolean(request.gap || !request.answer?.trim()); }
@@ -92,6 +95,8 @@ function taskPanel(detail, actor, people) {
     </section>`;
 }
 
+const peopleNames = managers => id => id === 'admin' ? 'Administrador' : managers.find(m => m.id === id)?.name || (id === 'system' ? 'Sistema' : id);
+
 function historyPanel(detail, people) {
   if (!detail.events?.length) return '';
   return `<details class="panel panel-body"><summary>Historial del expediente</summary><ol class="history">
@@ -102,6 +107,17 @@ function historyPanel(detail, people) {
         <span>${esc([event.actor_id && people(event.actor_id), when].filter(Boolean).join(' · '))}</span>
         ${event.reason ? `<p>${esc(event.reason)}</p>` : ''}</li>`;
     }).join('')}</ol></details>`;
+}
+
+export function refreshAnnexReview(workspace,detail,managers) {
+  const draft = workspace.querySelector('.exp-content .draft-panel');
+  if (draft) draft.outerHTML = draftPanel(detail);
+  const history = workspace.querySelector('.history')?.closest('details');
+  if (!history) return;
+  const updated = document.createElement('template');
+  updated.innerHTML = historyPanel(detail,peopleNames(managers));
+  const list = updated.content.querySelector('.history');
+  if (list) history.querySelector('.history').replaceWith(list);
 }
 
 function reviewAction(detail) {
@@ -222,16 +238,20 @@ function sectionContents(key, detail, actor, people, page) {
   if (key === 'redaccion') return writingPanel(detail, isAdmin, page);
   if (key === 'tramites') return taskPanel(detail, actor, people) + (stage === 'integration' ? draftPanel(detail) : '');
   if (key === 'decision') {
+    const zip = !detail.scope_revoked && caseDownload(detail.document_zip_url, detail.case_id);
     if (stage === 'approved') return `<section class="approved-banner"><div><h2>Documento final aprobado</h2>
       ${detail.document_pdf_error ? `<p>${esc(detail.document_pdf_error)}</p>` : ''}</div>
       <div class="actions"><a class="button primary" href="${esc(detail.document_url)}" download>Descargar Word</a>
-      ${detail.document_pdf_url ? `<a class="button" href="${esc(detail.document_pdf_url)}" download>Descargar PDF</a>` : ''}</div></section>${draftPanel(detail)}`;
+      ${detail.document_pdf_url ? `<a class="button" href="${esc(detail.document_pdf_url)}" download>Descargar PDF</a>` : ''}
+      ${zip ? `<a class="button" href="${esc(zip)}" download>Descargar paquete con anexos</a>` : ''}</div></section>
+      ${draftPanel(detail)}${poolAnnexPanel(detail,actor)}`;
     if (stage !== 'final_review') return emptyPanel('Revisión final', 'La decisión se habilita cuando el administrador cierra la revisión inicial y se han integrado los aportes requeridos.');
-    return `<div class="exp-split">${draftPanel(detail)}<div class="column">${isAdmin ? reviewAction(detail)
+    return `<div class="exp-split">${draftPanel(detail)}<div class="column">${poolAnnexPanel(detail,actor)}${isAdmin ? reviewAction(detail)
       : emptyPanel('Decisión pendiente', 'El administrador revisa la respuesta antes de aprobarla o solicitar otro aporte.')}</div></div>`;
   }
   if (!detail.requests?.length || (!detail.initial_draft && !detail.draft)) return draftPanel(detail);
   return `<div class="exp-split">${draftPanel(detail)}<div class="column">${gapsPanel(detail)}
+    ${stage === 'initial_review' ? poolAnnexPanel(detail,actor) : ''}
     ${stage === 'initial_review' && detail.review_imported ? (isAdmin ? planForm(detail) : emptyPanel('Revisión inicial', 'El administrador revisa la respuesta y organiza los aportes pendientes antes de abrir los turnos.')) : ''}</div></div>`;
 }
 
@@ -239,7 +259,7 @@ export function caseView(detail, actor, managers, hash = '') {
   if (detail.stage === 'legacy') return `<div class="panel panel-body"><h1>Expediente anterior</h1>
     <p>Esta solicitud está en el recorrido en el que se recibió.</p>
     <a class="button primary" href="/?case=${encodeURIComponent(detail.case_id)}">Abrir expediente anterior</a></div>`;
-  const people = id => id === 'admin' ? 'Administrador' : managers.find(m => m.id === id)?.name || (id === 'system' ? 'Sistema' : id);
+  const people = peopleNames(managers);
   const back = `<a class="breadcrumb" data-home href="/#expedientes">${icon('arrow-left')} Volver a los expedientes</a>`;
   if (detail.stage === 'admin_review') {
     if (hash === '#recepcion') return caseLayout(detail, actor, 'recepcion', receiptPanel(detail), back);

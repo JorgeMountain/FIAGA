@@ -4,7 +4,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 
 from .models import Identification, Page, validate_identification, validate_pages
 from .office_workspace import get_workspace
-from .pool_drafts import _identified_row
+from .pool_drafts import _identified_row, _secop_result
 from .pool_service import _admin
 from .response_reading import open_gaps
 from .storage import Conflict
@@ -141,6 +141,8 @@ class PoolAdminReview:
                         "source_status": finding["status"],
                         "source_summary": finding.get("summary", ""),
                         "secondary_source_checks": finding.get("secondary_source_checks", []),
+                        **({} if source_map.get("stale") or row.get("stale")
+                           or row.get("scope_reduced") else _secop_result(finding)),
                     }
                 )
             snapshot = dict(

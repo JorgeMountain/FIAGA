@@ -10,6 +10,7 @@ import zipfile
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -30,6 +31,15 @@ MAX_SOURCE_BYTES = 20 * 1024 * 1024
 MAX_SOURCE_PAGES = 300
 MAX_SOURCE_TEXT = 2_000_000
 _UNSET = object()
+
+
+@dataclass(frozen=True)
+class StagedSource:
+    source: dict
+    data: bytes
+    pages: list
+    duplicate: bool
+    inventory: bytes | None = None
 
 # The general library includes shared collections for administration. Inside a
 # case, opening any version of a document requires the current collection link.
@@ -438,11 +448,35 @@ class SourceLibrary:
             ).fetchone()[0]
 
     def list(self, case_id=None):
+        return self._versions(case_id)
+
+    def case_originals(self, case_id):
+        """Originales propios vigentes para identificar una copia por su encabezado."""
+        if not case_id:
+            return []
+        with self.connect() as conn:
+            ids = {row[0] for row in conn.execute(
+                "SELECT s.id FROM sources s WHERE json_extract(s.body,'$.case_id')=? "
+                "AND json_extract(s.body,'$.category')='case_evidence'", (case_id,)
+            )}
+        return self._scoped_sources(case_id, evidence_only=True, source_ids=ids)
+
+    def _versions(self, case_id, *, document_id=None, filename=None):
+        filters = []
+        values = {"case_id": case_id}
+        if document_id:
+            filters.append("s.document_id=:document_id")
+            values["document_id"] = document_id
+        if filename:
+            filters.extend(("json_extract(s.body,'$.filename')=:filename",
+                            "json_extract(s.body,'$.case_id')=:case_id"))
+            values["filename"] = filename
+        clause = "".join(" AND " + term for term in filters)
         with self.connect() as conn:
             rows = conn.execute(
                 "SELECT s.body,s.version=(SELECT max(other.version) FROM sources other "
                 "WHERE other.document_id=s.document_id) FROM sources s "
-                f"WHERE {_VISIBLE_SOURCE} ORDER BY s.rowid DESC", {"case_id": case_id},
+                f"WHERE {_VISIBLE_SOURCE} {clause} ORDER BY s.rowid DESC", values,
             ).fetchall()
         return [{**json.loads(body), "is_latest": bool(latest)} for body, latest in rows]
 
@@ -920,6 +954,7 @@ class SourceLibrary:
         document_id=None,
         retain_unreadable=False,
         collection_id=None,
+        _stage_only=False,
     ):
         filename = Path(filename.replace("\\", "/")).name[:180]
         extension = Path(filename).suffix.lower()
@@ -951,7 +986,7 @@ class SourceLibrary:
                         )
                     raise KeyError("Colección no encontrada.")
             previous = (
-                [s for s in self.list(case_id) if s["document_id"] == document_id]
+                self._versions(case_id, document_id=document_id)
                 if document_id
                 else []
             )
@@ -974,7 +1009,7 @@ class SourceLibrary:
 
         with self.lock:
             _, _, existing = _validate_target()
-            if existing is not None:
+            if existing is not None and not _stage_only:
                 return existing
 
         # Run potentially slow PDF/image OCR outside self.lock so reads and
@@ -998,76 +1033,97 @@ class SourceLibrary:
         with self.lock:
             previous, last, existing = _validate_target()
             if existing is not None:
+                if _stage_only:
+                    self.verify_originals([existing])
+                    return StagedSource(existing, data, pages, True)
                 return existing
             source_id = uuid4().hex
-            folder = self.root / source_id
-            folder.mkdir()
-            path = folder / ("original" + extension)
-            write_original(path, data)
-            try:
-                source = dict(
-                    id=source_id,
-                    document_id=document_id or uuid4().hex,
-                    version=last["version"] + 1 if previous else 1,
-                    filename=filename,
-                    title=title.strip()[:300],
-                    category=category,
-                    case_id=case_id,
-                    origin=origin.strip()[:2000],
-                    sha256=sha,
-                    created_at=now(),
-                    review_status="pending",
-                    validity="unknown",
-                    reviewed_by=None,
-                    review_note=None,
-                    reviewed_at=None,
-                    page_count=len(pages),
-                    location_kind=kind,
+            source = dict(
+                id=source_id,
+                document_id=document_id or uuid4().hex,
+                version=last["version"] + 1 if previous else 1,
+                filename=filename,
+                title=title.strip()[:300],
+                category=category,
+                case_id=case_id,
+                origin=origin.strip()[:2000],
+                sha256=sha,
+                created_at=now(),
+                review_status="pending",
+                validity="unknown",
+                reviewed_by=None,
+                review_note=None,
+                reviewed_at=None,
+                page_count=len(pages),
+                location_kind=kind,
+            )
+            if collection_id:
+                source.update(
+                    collection_id=collection_id,
+                    document_status="unknown",
+                    verification_status="pending",
                 )
-                if collection_id:
-                    source.update(
-                        collection_id=collection_id,
-                        document_status="unknown",
-                        verification_status="pending",
-                    )
-                if extraction_error:
-                    source.update(
-                        extraction_status="error",
-                        extraction_error=extraction_error,
-                        extraction_note=extraction_error,
-                    )
-                if extraction_engine is not None:
-                    note = (
-                        "Imagen leída con OCR en la sección 1."
-                        if extension in IMAGE_FORMATS
-                        else "PDF con páginas leídas por OCR."
-                    )
-                    source.update(
-                        extraction_status="ready",
-                        extraction_revision=1,
-                        extracted_at=now(),
-                        extraction_engine=extraction_engine,
-                        extraction_note=(
-                            f"{note} La transcripción requiere "
-                            "cotejo con el original, especialmente nombres, cifras y tablas."
-                        ),
-                    )
+            if extraction_error:
+                source.update(
+                    extraction_status="error",
+                    extraction_error=extraction_error,
+                    extraction_note=extraction_error,
+                )
+            if extraction_engine is not None:
+                note = (
+                    "Imagen leída con OCR en la sección 1."
+                    if extension in IMAGE_FORMATS
+                    else "PDF con páginas leídas por OCR."
+                )
+                source.update(
+                    extraction_status="ready",
+                    extraction_revision=1,
+                    extracted_at=now(),
+                    extraction_engine=extraction_engine,
+                    extraction_note=(
+                        f"{note} La transcripción requiere "
+                        "cotejo con el original, especialmente nombres, cifras y tablas."
+                    ),
+                )
+            item = StagedSource({**source, "is_latest": True}, data, pages, False)
+            if _stage_only:
+                return item
+            self.store_batch([item])
+            return item.source
+
+    def store_batch(self, items):
+        """Publica originales preparados juntos, sin exponer un catálogo intermedio."""
+        pending = [item for item in items if not item.duplicate]
+        if not pending:
+            return
+        created = []
+        with self.lock:
+            try:
                 with self.connect() as conn:
-                    conn.execute(
-                        "INSERT INTO sources VALUES (?,?,?,?,?)",
-                        (
-                            source_id,
-                            source["document_id"],
-                            source["version"],
-                            json.dumps(source),
-                            json.dumps(pages),
-                        ),
-                    )
+                    conn.execute("BEGIN IMMEDIATE")
+                    for item in pending:
+                        source = dict(item.source)
+                        source.pop("is_latest", None)
+                        folder = self.root / source["id"]
+                        folder.mkdir()
+                        path = folder / ("original" + Path(source["filename"]).suffix.lower())
+                        created.append(path)
+                        write_original(path, item.data)
+                        if item.inventory is not None:
+                            attachment = folder / "secop-inventory.json"
+                            created.append(attachment)
+                            write_original(attachment, item.inventory)
+                        conn.execute(
+                            "INSERT INTO sources VALUES (?,?,?,?,?)",
+                            (source["id"], source["document_id"], source["version"],
+                             json.dumps(source), json.dumps(item.pages)),
+                        )
             except Exception:
-                path.unlink(missing_ok=True)
-                folder.rmdir()
+                for path in created:
+                    path.unlink(missing_ok=True)
+                for folder in {path.parent for path in created}:
+                    folder.rmdir()
                 raise
-        return {**source, "is_latest": True}
 
     def review(
         self,
@@ -1485,6 +1541,19 @@ class SourceLibrary:
         with self.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             source_snapshots.store(conn, encoded, payload)
+            if parent := run.get("secop_parent_run_id"):
+                # El sondeo nunca debe ver un cierre entre la lectura inicial y
+                # la publicación de la instantánea que incluye las constancias.
+                conn.execute(
+                    "UPDATE source_runs SET body=json_set(body,'$.status','superseded') "
+                    "WHERE id=? AND case_id=? AND json_extract(body,'$.status')='running'",
+                    (parent, run["case_id"]),
+                )
+                conn.execute(
+                    "DELETE FROM source_run_progress WHERE run_id IN "
+                    "(SELECT id FROM source_runs WHERE id=? AND case_id=?)",
+                    (parent, run["case_id"]),
+                )
             conn.execute(
                 "INSERT INTO source_runs VALUES (?,?,?) "
                 "ON CONFLICT(id) DO UPDATE SET body=excluded.body",

@@ -4,13 +4,14 @@ import fs from 'node:fs/promises';
 import {esc} from '../src/pqrs_claro/static/recorrido/views.js';
 import {deriveDraftReview,draftReviewMarkup} from '../src/pqrs_claro/static/recorrido/draft-review.js';
 import {draftSettings} from '../src/pqrs_claro/static/recorrido/draft-settings.js';
+import {syncAnnexes,toggleAttachment} from '../src/pqrs_claro/static/recorrido/annexes.js';
 import {draftProgress} from '../src/pqrs_claro/static/recorrido/stage-progress.js';
 
 let actor='José',manager='gestor-1';
 const deps={esc,managementActor:()=>manager,sessionActor:()=>actor,bindActor:form=>form.querySelector('#office-actor').addEventListener('change',event=>{actor=event.target.value;}),
   createDocumentTools:()=>({refresh(){},record(){},bindSheet(){},destroy(){}}),toolsMarkup:()=>'',
   paginate(root,blocks){root.blocks=blocks.map((block,index)=>Object.assign(element(),{dataset:{block:String(index)},textContent:block.text}));},
-  fragmentText:el=>el.textContent,selectionPoint:()=>null,focusPoint(){},deriveDraftReview,draftReviewMarkup,draftSettings,draftProgress,
+  fragmentText:el=>el.textContent,selectionPoint:()=>null,focusPoint(){},deriveDraftReview,draftReviewMarkup,draftSettings,draftProgress,syncAnnexes,toggleAttachment,
   createDraftFragment:()=>({clear(){},show:()=>true}),icon:()=>''};
 globalThis.__documentFlowDeps=deps;
 const source=(await fs.readFile(new URL('../src/pqrs_claro/static/recorrido/live-document.js',import.meta.url),'utf8')).replace(/^import .*;\r?\n/gm,'');
@@ -32,6 +33,8 @@ function rootElement(){
     this.actor=element();this.actor.value=html.match(/id="office-actor"[^>]*value="([^"]*)"/)?.[1]||'';
     this.form=element();this.form.querySelector=query=>query==='#office-actor'?this.actor:null;
     this.details=element();
+    this.attachments=[...html.matchAll(/data-attachment="([^"]+)"([^>]*)>/g)].map(match=>Object.assign(element(),{dataset:{attachment:match[1]},checked:match[2].includes('checked')}));
+    if(html.includes('data-attachment-details'))for(const key of ['data-attachment-details','data-annex-summary','data-annex-total'])this.fields.set('['+key+']',element());
   }});
   root.querySelector=function(query){
     if(query==='form')return this.form;if(query==='#office-actor')return this.actor;
@@ -43,6 +46,7 @@ function rootElement(){
   root.querySelectorAll=function(query){
     if(query==='[data-command]')return this.commands;
     if(query==='[data-meta]')return this.metas;
+    if(query==='[data-attachment]')return this.attachments;
     if(query==='[data-block]'||query==='[contenteditable]')return this.blocks;
     const block=query.match(/^\[data-block="(\d+)"\]$/);if(block)return this.blocks.filter(item=>item.dataset.block===block[1]);
     if(query==='input:not([data-confirm-office])')return [...this.metas,this.actor];
@@ -73,7 +77,7 @@ async function harness({actorName='José',managerId='gestor-1',savedWork=initial
     if(url.endsWith('/workspace')){
       if(method==='GET'){if(failGet)throw new Error('No se pudo recuperar el borrador');return ok(work);}
       if(failPut)throw new Error('No se pudo guardar el borrador');
-      work={...work,revision:work.revision+1,metadata:body.metadata,requests:body.requests.map(row=>({...work.requests.find(r=>r.request_id===row.request_id),...row,status:'editing'}))};
+      work={...work,revision:work.revision+1,metadata:body.metadata,attachment_source_ids:body.attachment_source_ids,requests:body.requests.map(row=>({...work.requests.find(r=>r.request_id===row.request_id),...row,status:'editing'}))};
       return ok(work);
     }
     if(url.endsWith('/assess')){work.requests[0].status='ready';return ok(work.requests[0]);}
@@ -104,6 +108,27 @@ test('abrir y consultar un borrador listo no aprueba ni genera automáticamente'
   assert.equal(h.root.commands.find(button=>button.dataset.command==='generate').disabled,true);
   assert.equal(h.summaries.at(-1).draftComplete,false);
   assert.equal(h.field('[data-command="finalize"]').hidden,true);
+});
+
+test('desmarcar un anexo sugerido conserva el asunto editado y persiste la selección vacía',async()=>{
+  const work=initialWork();
+  work.attachment_options=[{source_id:'informe',title:'Informe',suggested:true,size:1024}];
+  work.attachment_source_ids=['informe'];
+  work.annex_notices=[{label:'P1',message:'Revisar el acta.'}];
+  const h=await harness({savedWork:work});
+  h.edit('Asunto escrito en esta sesión');
+  const input=h.root.attachments[0];
+  assert.equal(input.checked,true);
+  input.checked=false;
+  input.onchange();
+  assert.equal(h.field('[data-annex-summary]').textContent,'0 seleccionados · 1 aviso');
+  assert.equal(h.field('[data-meta="subject"]').value,'Asunto escrito en esta sesión');
+  assert.equal(h.calls.some(call=>call.method==='PUT'),false);
+  await h.invoke('save');
+  const saved=h.calls.find(call=>call.method==='PUT').body;
+  assert.deepEqual(saved.attachment_source_ids,[]);
+  assert.equal(saved.metadata.subject,'Asunto escrito en esta sesión');
+  assert.equal(h.root.attachments[0].checked,false);
 });
 
 for(const destination of ['leave','switchCase'])test(`una carga tardía del borrador no actualiza la pantalla tras ${destination}`,async()=>{

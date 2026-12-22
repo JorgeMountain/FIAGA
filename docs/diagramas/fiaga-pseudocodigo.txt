@@ -1,0 +1,126 @@
+FIAGA · Pseudocódigo de los cinco flujos
+Copia local · 22 de diciembre de 2026 · unified_v2.2
+
+Las instrucciones son descriptivas. Cada sangría delimita una decisión o un ciclo.
+La flecha ← asigna un valor y DEVOLVER entrega el resultado de una función.
+Los procesos que pueden coincidir en el tiempo se muestran en orden de lectura.
+
+01 · Flujo principal — De la petición al oficio
+
+FUNCIÓN tramitar(entrada)
+  caso ← registrar(entrada)
+  texto ← extraer_texto(caso.original)
+  SI hay_páginas_escaneadas(caso)
+    texto ← completar_con_OCR(texto, caso)
+  contexto ← preanalizar(texto)
+  ESPERAR confirmación_humana(contexto)
+  puntos ← identificar_y_clasificar(texto, contexto)
+  rutas ← revisar_ingreso(caso, puntos)
+  SI existe_ruta_distinta_de(rutas, "continuar")
+    DEVOLVER registrar_otra_ruta(caso, rutas)
+  PARA CADA punto EN puntos
+    mapa[punto] ← RAG(punto, caso)
+  ESPERAR mapa_vigente(mapa, caso)
+  PARA CADA punto EN puntos
+    ficha[punto] ← redactar(punto, mapa[punto])
+  ESPERAR revisión_y_lectura(ficha)
+  borrador ← reunir_respuestas(ficha)
+  DEVOLVER revisar_y_entregar(borrador, ficha)
+
+02 · RAG y fuentes — Cómo se encuentra el respaldo
+
+FUNCIÓN RAG(punto, caso)
+  ámbito ← permisos_y_versiones(caso)
+  consulta ← contextualizar(punto, caso)
+  tarea ← NULO
+  SI hay_criterio_contractual(consulta)
+    tarea ← INICIAR SECOP(consulta)
+  candidatos ← lista_vacía()
+  SI hay_corpus_autorizado(ámbito)
+    plan ← reglas_y_referencias(consulta)
+    SI planificador_IA_activo
+      plan ← ampliar_términos(plan, consulta)
+    candidatos ← buscar_documentos_normas_y_tablas(plan, ámbito)
+    candidatos ← fusionar_con_cupos(candidatos)
+    SI índice_vectorial_disponible
+      candidatos ← añadir_similares(candidatos, consulta)
+    SI reordenador_activo Y cantidad(candidatos) > 1
+      candidatos ← priorizar_y_proteger_artículos(candidatos)
+  locales ← buscar_biblioteca_y_soportes(punto, ámbito)
+  pasajes ← unir_sin_duplicados(locales, candidatos, 24)
+  pasajes ← cotejar_OCR_si_procede(pasajes)
+  oficiales ← resolver_SECOP_si_procede(tarea, pasajes)
+  selección ← priorizar_constancias(oficiales, pasajes, 24)
+  lectura ← leer_y_validar_citas(punto, selección)
+  nuevas ← revisar_evidencia_externa(lectura)
+  pista ← obtener_pista_citada(lectura)
+  SI (hay(pista) O hay(nuevas)) Y no_ampliada(lectura)
+    extra ← buscar_si_hay_pista(pista, IA_plan = NO, IA_orden = NO)
+    inéditos ← descartar_repetidos(extra + nuevas, selección)
+    SI hay(inéditos)
+      segunda ← releer(proteger_citas(lectura, inéditos, 24))
+      SI segunda.válida Y conserva_respaldo(segunda, lectura)
+        lectura ← segunda
+  verificar_ámbito_vigente(ámbito)
+  DEVOLVER auditar_evidencia_y_pendientes(lectura)
+
+03 · SECOP II — Consulta de contratos públicos
+
+FUNCIÓN SECOP(consulta)
+  criterios ← extraer_datos_públicos(consulta)
+  SI faltan_criterios(criterios)
+    DEVOLVER sin_consulta_o_pendiente()
+  SI es_listado_institucional(criterios)
+    filtro ← delimitar_NIT_rol_y_periodo(criterios)
+    filas ← consultar_páginas(filtro)
+    alcance ← comprobar_cobertura(filas, filtro)
+    DEVOLVER guardar_inventario(filas, alcance)
+  registros ← consultar_por_ID_o_referencia(criterios)
+  SI NO hay_ID_oficial_único(registros)
+    DEVOLVER pendiente_de_identidad()
+  DEVOLVER constancia_con_campos_y_faltantes(registros)
+
+04 · Redacción — Del respaldo al borrador
+
+FUNCIÓN redactar(punto, evidencia)
+  SI hay_texto_protegido(punto)
+    DEVOLVER conservar_versión(punto)
+  SI análisis_fallido(evidencia) O versión_cambió(punto)
+    DEVOLVER pendiente_de_actualización()
+  SI admite_parcial_SECOP(evidencia)
+    DEVOLVER texto_parcial_con_pendientes(evidencia)
+  SI NO está_habilitado(punto, evidencia)
+    DEVOLVER punto_pendiente(evidencia)
+  plan ← planificar(punto, evidencia)
+  texto ← escribir(plan, evidencia)
+  control ← comprobar(texto, plan, evidencia)
+  SI hay_citas_reparables(control) Y motor_permite_ajuste
+    cambio ← ajustar_citas_una_vez(texto, control)
+    SI ajuste_rechazado(cambio)
+      DEVOLVER marcar_para_revisión(texto)
+    texto ← cambio
+    control ← comprobar(texto, plan, evidencia)
+  DEVOLVER ficha_para_revisión(texto, control)
+
+05 · Revisión y entrega — Del borrador a la descarga
+
+FUNCIÓN revisar_y_entregar(borrador, ficha)
+  oficio ← abrir_revisión_inicial(borrador, ficha)
+  REPETIR
+    turnos ← definir_aportes_y_correcciones(oficio)
+    SI hay(turnos)
+      publicar_en_orden(turnos)
+      PARA CADA turno EN turnos
+        ESPERAR entrega_de_texto_o_archivo(turno)
+      oficio ← integrar_puntos_afectados(oficio, turnos)
+    decisión ← revisión_final_del_administrador(oficio)
+    anexos ← confirmar_selección_si_procede(oficio)
+    completo ← todas_con_texto(oficio) Y sin_faltantes(oficio)
+  HASTA decisión = "aprobar" Y completo Y anexos_vigentes(anexos)
+  aprobado ← aprobar_versión_vigente(oficio, anexos)
+  docx ← generar_DOCX(aprobado)
+  SI se_pide_PDF_o_paquete Y Word_disponible
+    pdf ← convertir_con_Word(docx)
+  SI hay(anexos) Y se_pide_paquete
+    DEVOLVER ZIP(docx, PDF_si_disponible, anexos_numerados)
+  DEVOLVER formato_elegido(docx, PDF_si_disponible)

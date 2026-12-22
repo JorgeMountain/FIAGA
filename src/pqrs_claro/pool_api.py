@@ -7,6 +7,7 @@ from fastapi.responses import Response
 from pydantic import Field
 
 from .models import StrictModel
+from .pool_document import approved_package
 from .pool_service import _admin
 from .storage import Conflict
 
@@ -17,6 +18,10 @@ class PoolActor(StrictModel):
 
 class PoolDecision(PoolActor):
     revision: int = Field(ge=1)
+
+
+class AnnexSelection(PoolDecision):
+    attachment_source_ids: list[str] = Field(max_length=20)
 
 
 class ImportReview(PoolDecision):
@@ -131,6 +136,30 @@ def pool_router(service, admin_review=None, routing=None):
         return Response(data, media_type="application/octet-stream", headers={
             "Content-Disposition": f"attachment; filename*=utf-8''{quote(name, safe='')}"
         })
+
+    @router.get(base + "/annexes")
+    def annexes(case_id: str):
+        return service.annexes(case_id)
+
+    @router.put(base + "/annexes")
+    def select_annexes(case_id: str, body: AnnexSelection):
+        return service.select_annexes(
+            case_id, body.actor_id, body.revision, body.attachment_source_ids
+        )
+
+    @router.get(base + "/annexes/{source_id}")
+    def preview_annex(case_id: str, source_id: str):
+        name, data = service.preview_annex(case_id, source_id)
+        return Response(data, media_type="application/octet-stream", headers={
+            "Content-Disposition": f"attachment; filename*=utf-8''{quote(name, safe='')}",
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        })
+
+    @router.get(base + "/document.zip")
+    def package(case_id: str):
+        state, selected, plan = service.approved_package(case_id)
+        return approved_package(state, selected, plan, service.store.root)
 
     @router.post(base + "/approve")
     def approve(case_id: str, body: PoolDecision):

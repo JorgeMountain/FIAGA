@@ -44,6 +44,8 @@ from .source_scope import source_in_scope
 OFFICE_VERSION = 5
 __all__ = [
     "OFFICE_VERSION",
+    "annex_blocks",
+    "annex_metadata",
     "build_document",
     "render_office",
     "pdf_capabilities",
@@ -175,8 +177,19 @@ def _approved_snapshots(approved: dict) -> list[dict]:
     return snapshots
 
 
+def annex_metadata(option):
+    """Identidad publicada y vinculada a la vista previa, sin URLs ni sugerencias."""
+    metadata = {
+        key: deepcopy(option[key])
+        for key in ("source_id", "title", "filename", "size", "sha256", "kind", "labels")
+    }
+    if option.get("request_ids"):
+        metadata["request_ids"] = list(option["request_ids"])
+    return metadata
+
+
 def build_document(
-    approved, metadata_dict, attachments_list, prepared_by, *, letterhead=None
+    approved, metadata_dict, attachments_list, prepared_by, *, letterhead=None, annex_plan=None
 ) -> dict:
     """Deriva únicamente contenido publicable de snapshots aprobados completos."""
     try:
@@ -302,18 +315,33 @@ def build_document(
 
     if not isinstance(attachments_list, list) or len(attachments_list) > 20:
         raise DomainError("El oficio admite como máximo 20 anexos.")
+    if annex_plan is not None:
+        if any(not isinstance(item, dict) or "source_id" not in item for item in attachments_list):
+            raise DomainError("Un anexo no tiene los metadatos esperados.")
+        if annex_plan.select([a["source_id"] for a in attachments_list]) != attachments_list:
+            raise DomainError("Los anexos no corresponden al plan vigente.")
+        attachments_list = [annex_metadata(item) for item in attachments_list]
+    legacy_fields = {"source_id", "title", "filename", "size", "sha256"}
+    labels = {request["request_id"]: request["label"] for request in requests}
     attachments, seen, total_size = [], set(), 0
     for item in attachments_list:
-        if not isinstance(item, dict) or set(item) != {
-            "source_id",
-            "title",
-            "filename",
-            "size",
-            "sha256",
-        }:
+        if annex_plan is None and (not isinstance(item, dict) or set(item) != legacy_fields):
             raise DomainError("Un anexo no tiene los metadatos esperados.")
         source = cited_documents.get(item["source_id"])
-        if not source or item["source_id"] in seen or item["sha256"] != source["sha256"]:
+        if annex_plan is not None:
+            points = set(item["labels"])
+            ids = item.get("request_ids")
+            if (
+                not points
+                or not points <= set(labels.values())
+                or (ids and {labels.get(rid) for rid in ids} != points)
+            ):
+                raise DomainError("El anexo no está vinculado a los puntos de esta aprobación.")
+        if (
+            item["source_id"] in seen
+            or (not source and annex_plan is None)
+            or (source and item["sha256"] != source["sha256"])
+        ):
             raise DomainError("Solo pueden anexarse documentos citados, íntegros y sin duplicados.")
         if type(item["size"]) is not int or item["size"] <= 0:
             raise DomainError("Un anexo no tiene un tamaño válido.")
@@ -321,7 +349,7 @@ def build_document(
             _text(item[key])
         if item["filename"] != Path(item["filename"].replace("\\", "/")).name:
             raise DomainError("El nombre del anexo no debe contener una ruta.")
-        if item["title"] != source["title"] or item["filename"] != source["filename"]:
+        if source and (item["title"] != source["title"] or item["filename"] != source["filename"]):
             raise DomainError("El anexo no conserva el título y nombre de la fuente citada.")
         seen.add(item["source_id"])
         total_size += item["size"]
@@ -476,10 +504,58 @@ def _blocks(document: dict, *, working=False) -> list[dict]:
     add("signer_role", metadata["signer_role"])
     # Las referencias y el alcance quedan en los datos canónicos y la revisión.
     # El oficio institucional no imprime el aparato de citas de la aplicación.
-    if document["attachments"]:
-        add("heading", "Anexos")
-        for index, attachment in enumerate(document["attachments"], 1):
-            add("attachment", f"{index}. {attachment['title']} ({attachment['filename']})")
+    return annex_blocks(blocks, document["attachments"], document["requests"])
+
+
+def annex_blocks(blocks, attachments, requests):
+    """Recomponer únicamente las llamadas por punto y el listado final de anexos."""
+    body = [block for block in blocks if block["kind"] != "attachment"]
+    if body and body[-1]["kind"] == "heading" and body[-1]["text"] == "Anexos":
+        body.pop()
+    last_response = {
+        request_id: i
+        for i, block in enumerate(body)
+        if block["kind"] == "response"
+        for request_id in block.get("request_ids", [])
+    }
+    labels = {row["request_id"]: str(row.get("label") or row["request_id"]) for row in requests}
+
+    def linked(item, request_id):
+        # Dos numerales de secciones distintas pueden compartir la misma etiqueta.
+        if item.get("request_ids"):
+            return request_id in item["request_ids"]
+        return labels.get(request_id) in item.get("labels", [])
+
+    blocks = []
+    for i, block in enumerate(body):
+        blocks.append(block)
+        if block["kind"] != "response":
+            continue
+        for request_id in block.get("request_ids", []):
+            if i != last_response[request_id]:
+                continue
+            numbers = [
+                str(index) for index, item in enumerate(attachments, 1) if linked(item, request_id)
+            ]
+            if numbers:
+                prefix = "Ver anexo " if len(numbers) == 1 else "Ver anexos "
+                blocks.append(
+                    {
+                        "kind": "attachment",
+                        "text": prefix + ", ".join(numbers) + ".",
+                        "request_ids": [request_id],
+                    }
+                )
+    if attachments:
+        blocks.append({"kind": "heading", "text": "Anexos"})
+        for index, attachment in enumerate(attachments, 1):
+            points = attachment.get("labels", [])
+            title = f"{attachment['title']} ({attachment['filename']})"
+            text = f"{index}. {title}"
+            if points:
+                prefix = "Punto" if len(points) == 1 else "Puntos"
+                text = f"Anexo {index}. {title} · {prefix} {', '.join(points)}"
+            blocks.append({"kind": "attachment", "text": _text(text)})
     if sum(len(block["text"]) for block in blocks) > MAX_OFFICE_CHARS:
         raise DomainError(
             "El oficio supera el máximo de 600.000 caracteres. No se recortará su contenido."
@@ -905,7 +981,11 @@ def render_office(document, output_dir, *, converter=None, template_path=None) -
     if "blocks" in document and document["blocks"] != blocks:
         raise DomainError("El contenido del oficio cambió respecto de la vista previa.")
     pages, result = write_office_word_and_pdf(
-        blocks, docx, pdf, converter=converter, template_path=template_path,
+        blocks,
+        docx,
+        pdf,
+        converter=converter,
+        template_path=template_path,
         template_sha256=letterhead["sha256"] if letterhead else None,
     )
     return {

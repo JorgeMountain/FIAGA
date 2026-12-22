@@ -79,6 +79,8 @@ const delayReads=()=>reads={initial:deferred(),sources:deferred(),drafts:deferre
 const finishReads=()=>{reads.initial.resolve(intake);reads.sources.resolve({status:'running',results:[]});reads.drafts.resolve({status:'idle',results:[]});reads.review.resolve({status:'idle',requests:[]});};
 
 await live.select(record.id);
+// Una confirmación nueva debe llegar al coordinador aunque haya una preparación anterior.
+job={status:'ready',stale:false};
 preparing=deferred();click('live-initial-confirm');await tick();
 assert.equal(saveCount,1);assert.equal(prepareCount,1);
 assert.equal(new URL(location.href).searchParams.get('step'),'2');

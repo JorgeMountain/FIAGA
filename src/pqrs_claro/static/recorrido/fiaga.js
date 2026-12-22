@@ -1,7 +1,8 @@
 import {mountFiagaHeader} from './fiaga-header.js';
 import {adminReviewLink, bindReceipt, caseLink, homeView} from './fiaga-home.js';
 import {applyPlanSuggestions, bindPlan, readPlan} from './fiaga-plan.js';
-import {bindCaseView, caseView, updateCaseProgress} from './fiaga-case.js';
+import {bindCaseView, caseView, refreshAnnexReview, updateCaseProgress} from './fiaga-case.js';
+import {bindPoolAnnexes} from './fiaga-annexes.js';
 import {bindCaseRouteLayout} from './fiaga-route.js';
 import {createGmail} from './gmail-inbox.js';
 import {addProfileOption, bindManagerDialog, initialHomeProfile, savedProfile} from './fiaga-header-profile.js';
@@ -22,6 +23,7 @@ let generation = 0;
 let timer;
 let busy = false;
 let dirty = false;
+let annexes = null;
 let retainedPlan = null;
 let releaseReceipt;
 let historyPosition = history.state?.fiagaPosition ?? 0;
@@ -131,6 +133,11 @@ function renderCase({keepReader = false} = {}) {
     if (scroll) paper.scrollTo(...scroll);
     focused?.focus({preventScroll:true});
   } else bindCaseView(workspace, detail);
+  annexes = bindPoolAnnexes(workspace, detail, actor, api, updated => {
+    // Conservar el plan en edición, su selección, el foco y cualquier texto aún sin guardar.
+    detail = updated;
+    refreshAnnexReview(workspace,detail,managers);
+  });
   const plan = workspace.querySelector('#plan');
   if (plan) {
     bindPlan(plan, detail, managers,
@@ -234,6 +241,7 @@ function poll(ticket, failures = 0) {
 
 async function load({focus = false} = {}) {
   const ticket = ++generation;
+  annexes = null;
   clearTimeout(timer);
   const id = currentId();
   releaseReceipt?.();
@@ -314,7 +322,7 @@ async function load({focus = false} = {}) {
 }
 
 function canLeave() {
-  return !busy && (!dirty || window.confirm('Hay cambios sin guardar. ¿Salir de esta edición?'));
+  return !busy && !annexes?.saving && (!(dirty || annexes?.changed) || window.confirm('Hay cambios sin guardar. ¿Salir de esta edición?'));
 }
 
 async function route(url) {
@@ -327,6 +335,11 @@ async function route(url) {
 
 async function perform(label, operation, {openPage = false, successMessage = ''} = {}) {
   if (busy) return;
+  if (annexes?.saving || annexes?.changed) {
+    showFeedback(annexes.saving ? 'Espera a que se guarden los anexos.' : 'Guarda los anexos o deshaz la selección antes de continuar.', true);
+    workspace.querySelector('[data-annex-save]')?.focus();
+    return;
+  }
   busy = true;
   clearTimeout(timer);
   ++generation;
@@ -432,6 +445,11 @@ document.addEventListener('click', event => {
   });
   if (command === 'retry') void perform('Reiniciando el procesamiento…', async () => { await api(path + '/start', {actor_id:actor}); });
   if (command === 'claim') void perform('Tomando el trámite…', async () => { await api(path + '/tasks/' + encodeURIComponent(button.dataset.task) + '/claim', body); });
+  if (command === 'approve' && annexes?.needsConfirmation) {
+    showFeedback('Confirma los anexos vigentes antes de aprobar la respuesta.', true);
+    workspace.querySelector('[data-annex-save]')?.focus();
+    return;
+  }
   if (command === 'approve') void perform('Registrando la aprobación…', async () => {
     await api(path + '/approve', body);
     return caseLink(detail.case_id);
@@ -533,7 +551,7 @@ window.addEventListener('popstate', event => {
   void load({focus:true});
 });
 window.addEventListener('beforeunload', event => {
-  if (dirty || busy) { event.preventDefault(); event.returnValue = true; }
+  if (dirty || busy || annexes?.changed || annexes?.saving) { event.preventDefault(); event.returnValue = true; }
 });
 window.addEventListener('pageshow', event => {
   if (!event.persisted) return;

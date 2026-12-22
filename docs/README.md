@@ -6,6 +6,7 @@ para colaborar están en [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 ## Incorporación y arquitectura
 
+- [Mapa 3D interactivo de FIAGA](diagramas/fiaga-interactivo.html). Abre el HTML en el navegador para explorar el flujo, los agentes y la arquitectura. Arrastra para girar, usa la rueda para acercarte y selecciona un nodo para ver sus conexiones y su código.
 - [Instalación y entrega a otra persona](ENTREGA.md).
 - [Entender el proyecto y empezar a colaborar](GUIA_PARA_ENTENDER_Y_COLABORAR.md).
 - [Arquitectura y estructura con diagramas](GUIA_VISUAL_PQRS_CLARO.md).
@@ -22,12 +23,14 @@ para colaborar están en [CONTRIBUTING.md](../CONTRIBUTING.md).
 - [Preparación de respuestas](PREPARACION_AUTOMATICA.md), [análisis incremental](ANALISIS_INCREMENTAL.md).
 - [Citas por ubicación](CITAS_POR_UBICACION.md), [comprobaciones](COMPROBACIONES.md)
   y [suficiencia de la respuesta](SUFICIENCIA.md).
-- [Oficio editable](OFICIO_EDITABLE.md), [generación y anexos](FASE7.md).
+- [Oficio editable](OFICIO_EDITABLE.md), [generación del oficio](FASE7.md) y [gestor de anexos](GESTOR_ANEXOS.md).
 
 ## Fuentes e integraciones
 
+- [Consultas de Excel, subtotales y cruce con SECOP II](CONSULTAS_TABULARES.md).
+
 - [Correcciones del RAG integradas, alcance y validación](INTEGRACION_CORRECCIONES_RAG_20261117.md).
-- [Recuperación de fuentes](RECUPERACION.md) y [búsqueda semántica local](busqueda-semantica-local.md).
+- [Recuperación de fuentes](RECUPERACION.md), [búsqueda semántica local](busqueda-semantica-local.md) y [vectores del corpus unificado](BUSQUEDA_VECTORIAL.md).
 - [Seguimiento y mediciones de optimización del RAG](OPTIMIZACION_RAG.md).
 - [Cobertura, incisos y pendientes del recorrido RAG](RAG_COBERTURA_GENERAL.md).
 - [Contexto del escrito original](CONTEXTO_ORIGINAL_PQRS.md) y

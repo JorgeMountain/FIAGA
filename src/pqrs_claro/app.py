@@ -20,6 +20,7 @@ from .draft_api import draft_router
 from .draft_service import DraftService
 from .evidence_api import evidence_router
 from .external_api import external_router
+from .external_connectors import default_connectors
 from .extraction import PDFExtractor
 from .gmail_api import gmail_router
 from .gmail_service import GmailService
@@ -133,6 +134,9 @@ def create_app(
     verifications = SourceVerificationStore(settings.data_dir, library, store)
     sources_service = SourceService(settings, store, library, assessor=source_assessor,
                                     verifications=verifications)
+    if external_connectors is None:
+        external_connectors = default_connectors()
+    sources_service.secop_connector = external_connectors.get("secop_ii")
     sources_service.semantic_preparation = semantic_preparation
     drafts_service = DraftService(settings, store, library, sources_service, engine=draft_engine)
     reviews_service = ReviewService(
@@ -394,6 +398,16 @@ def create_app(
 
     @app.get("/api/config")
     def config():
+        vector_status = {"status": "disabled"}
+        if corpus and settings.unified_vectors:
+            from .corpus_vectors import index_signature
+
+            signature = index_signature(
+                settings.resolved_corpus_dir, settings.data_dir / "semantic"
+            )
+            vector_status = {
+                k: signature[k] for k in ("status", "total", "model") if k in signature
+            }
         return dict(
             ready=bool(settings.api_key),
             management_enabled=settings.management_enabled,
@@ -412,6 +426,7 @@ def create_app(
                 if settings.initial_classification_provider == "jev" else bool(settings.api_key)),
             retrieval_mode=settings.effective_retrieval_mode,
             unified_corpus_ready=bool(corpus and corpus.is_ready()),
+            corpus_vectors=vector_status,
             environment_label=settings.environment_label,
         )
 

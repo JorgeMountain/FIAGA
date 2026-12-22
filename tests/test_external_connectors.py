@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pymupdf
+import pytest
 from fastapi.testclient import TestClient
 
 from pqrs_claro.app import create_app
@@ -228,8 +229,12 @@ def test_external_import_reprepares_only_targeted_request_without_redrafting_oth
 
     from test_draft_service_api import FakeDraftEngine
 
+    published = False
+
     def fake_get(url, *, params, headers, timeout):
-        return SimpleNamespace(status_code=200, json=lambda: [_SAMPLE_SECOP_ROW])
+        return SimpleNamespace(
+            status_code=200, json=lambda: [_SAMPLE_SECOP_ROW] if published else []
+        )
 
     with pymupdf.open() as doc:
         page = doc.new_page()
@@ -379,6 +384,7 @@ def test_external_import_reprepares_only_targeted_request_without_redrafting_oth
         assert rev_before["P2"]["paragraphs"] == []
         p1_text_before = rev_before["P1"]["paragraphs"][0]["text"]
 
+        published = True
         # Incorpora respaldo SECOP II SOLO para P2: NO debe re-evaluar ni re-redactar P1.
         imp = client.post(
             f"/api/cases/{cid}/external/import",
@@ -547,9 +553,12 @@ def test_single_request_case_redrafts_on_secop_import_and_versions_updates(tmp_p
         assert draft_engine.calls[("P1", "write")] == 1
         rev1 = client.get(f"/api/cases/{cid}/review").json()["requests"][0]
         first_text = rev1["paragraphs"][0]["text"]
-        assert "Registro preliminar" in first_text
+        assert "SECOP II" in first_text
+        assert "CO1.PCCNTR.5104655" in first_text
 
-        # Incorporar SECOP II en 1 sola petición DEBE re-redactar con la constancia nueva.
+        # El primer borrador ya cita SECOP. Para exigir una nueva redacción,
+        # la importación tiene que aportar una versión distinta de esa ficha.
+        state["row"] = {**_SAMPLE_SECOP_ROW, "estado_contrato": "En liquidación"}
         imp1 = client.post(
             f"/api/cases/{cid}/external/import",
             json={
@@ -560,6 +569,7 @@ def test_single_request_case_redrafts_on_secop_import_and_versions_updates(tmp_p
             },
         )
         assert imp1.status_code == 201, imp1.text
+        assert not imp1.json()["duplicate"] and imp1.json()["version"] == 2
         assert wait_prep(client, cid)["status"] == "ready"
         assert assessor.calls["P1"] == 2
         assert draft_engine.calls[("P1", "write")] == 2
@@ -568,7 +578,7 @@ def test_single_request_case_redrafts_on_secop_import_and_versions_updates(tmp_p
         ]
         assert "SECOP II" in second_text
 
-        # Si el registro en SECOP II cambia, crea versión 2 bajo el mismo document_id.
+        # Otro cambio conserva el document_id de las dos versiones anteriores.
         state["row"] = {**_SAMPLE_SECOP_ROW, "estado_contrato": "liquidado"}
         imp2 = client.post(
             f"/api/cases/{cid}/external/import",
@@ -582,10 +592,11 @@ def test_single_request_case_redrafts_on_secop_import_and_versions_updates(tmp_p
         assert imp2.status_code == 201, imp2.text
         assert imp2.json()["duplicate"] is False
         assert imp2.json()["document_id"] == imp1.json()["document_id"]
-        assert imp2.json()["version"] == 2
+        assert imp2.json()["version"] == 3
 
 
-def test_overlapping_secop_imports_queue_followup_target(tmp_path: Path):
+@pytest.mark.parametrize("first,second", [("P1", "P2"), ("P2", "P1")])
+def test_overlapping_secop_imports_queue_followup_target(tmp_path: Path, first, second):
     """Hallazgo #19: dos incorporaciones solapadas encolan y actualizan ambas peticiones."""
     import threading
     import time
@@ -593,13 +604,17 @@ def test_overlapping_secop_imports_queue_followup_target(tmp_path: Path):
 
     from test_draft_service_api import FakeDraftEngine
 
-    entered_p1 = threading.Event()
-    release_p1 = threading.Event()
+    entered_first = threading.Event()
+    release_first = threading.Event()
     row_a = dict(_SAMPLE_SECOP_ROW)
     row_b = {**_SAMPLE_SECOP_ROW, "id_contrato": "CO1.PCCNTR.6528601", "nombre_entidad": "ART"}
 
+    ids = {"P1": row_a["id_contrato"], "P2": row_b["id_contrato"]}
+    calls = Counter()
+
     def fake_get(url, *, params, headers, timeout):
         cid = params.get("id_contrato") or params.get("referencia_del_contrato") or ""
+        calls[cid] += 1
         return SimpleNamespace(
             status_code=200,
             json=lambda: [row_b if "6528601" in cid else row_a],
@@ -656,9 +671,9 @@ def test_overlapping_secop_imports_queue_followup_target(tmp_path: Path):
 
         def assess(self, request, candidates):
             self.calls[request["id"]] += 1
-            if request["id"] == "P1" and self.calls["P1"] == 2:
-                entered_p1.set()
-                assert release_p1.wait(10)
+            if request["id"] == first and self.calls[first] == 2:
+                entered_first.set()
+                assert release_first.wait(10)
             chosen = next((c for c in candidates if "SECOP II" in c["title"]), candidates[0])
             return {
                 "request_id": request["id"],
@@ -713,40 +728,48 @@ def test_overlapping_secop_imports_queue_followup_target(tmp_path: Path):
         client.post(f"/api/cases/{cid}/preparation", json={"version": cur["version"]})
         assert wait_idle(client, cid)["status"] == "ready"
 
-        # Importación 1 (P1) entra y queda bloqueada en el evaluador.
+        assert calls == Counter(ids.values())
+        # Versiones distintas para que la segunda incorporación cambie el catálogo.
+        row_a["estado_contrato"] = row_b["estado_contrato"] = "Liquidado"
+        # La primera actualización dirigida queda bloqueada en el evaluador.
         imp1 = client.post(
             f"/api/cases/{cid}/external/import",
             json={
                 "provider": "secop_ii",
-                "external_id": "CO1.PCCNTR.5104655",
-                "request_id": "P1",
+                "external_id": ids[first],
+                "request_id": first,
                 "reprepare": True,
             },
         )
         assert imp1.status_code == 201
-        assert entered_p1.wait(10)
+        assert entered_first.wait(10)
 
-        # Importación 2 (P2) llega mientras P1 sigue activa: debe encolarse y luego ejecutarse.
+        # La segunda llega durante la primera y debe encolarse.
         try:
             imp2 = client.post(
                 f"/api/cases/{cid}/external/import",
                 json={
                     "provider": "secop_ii",
-                    "external_id": "CO1.PCCNTR.6528601",
-                    "request_id": "P2",
+                    "external_id": ids[second],
+                    "request_id": second,
                     "reprepare": True,
                 },
             )
             assert imp2.status_code == 201
             assert imp2.json()["preparation_queued"] is True
         finally:
-            release_p1.set()
+            release_first.set()
 
         assert wait_idle(client, cid)["status"] == "ready"
-        assert assessor.calls["P1"] >= 2
-        assert assessor.calls["P2"] == 2
+        assert assessor.calls[first] >= 2
+        assert assessor.calls[second] == 2
+        assert calls == {ids[first]: 3, ids[second]: 3}
+        assert not app.state.preparation.wake_requests
+        assert not app.state.preparation.active
         final_rev = {
             r["request_id"]: r for r in client.get(f"/api/cases/{cid}/review").json()["requests"]
         }
-        assert any("SECOP II" in s["title"] for s in final_rev["P1"]["available_supports"])
-        assert any("SECOP II" in s["title"] for s in final_rev["P2"]["available_supports"])
+        for rid, cid_expected in ids.items():
+            titles = [s["title"] for s in final_rev[rid]["available_supports"]
+                      if "SECOP II" in s["title"]]
+            assert titles and all(cid_expected in title for title in titles)

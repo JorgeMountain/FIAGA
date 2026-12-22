@@ -7,12 +7,14 @@ from contextlib import ExitStack
 from copy import deepcopy
 from functools import partial
 from typing import TypedDict
+from uuid import uuid4
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 
 from .draft_engine import OpenAIDraftEngine
 from .draft_graph import build_draft_graph
+from .draft_service import _secop_partial_state
 from .evidence_contract import apply_evidence_contract, catalog_audit
 from .identification import OpenAIIdentifier
 from .models import DomainError, Page
@@ -24,13 +26,15 @@ from .preanalysis_engine import CHECK_VERSION, OpenAIPreanalysisEngine, material
 from .ra_parallel import ParallelSearch
 from .ra_titles import search_titles
 from .request_intent import classify_request_intent
+from .secop_listing import confirmed_receipt
+from .secop_preparation import AutomaticSecop, _references, is_constancia, request_text
 from .source_assessment import OpenAISourceAssessor
 from .source_context import build_source_requests
 from .source_graph import build_source_graph
 from .source_library import digest
 from .source_search import retrieve
 from .source_search_audit import CatalogInventory
-from .source_service import _library_sector_labels_snapshot
+from .source_service import SOURCE_ANALYSIS_VERSION, _library_sector_labels_snapshot
 from .source_validity import effective_case_reference_date
 from .workflow import build_graph
 
@@ -80,19 +84,39 @@ def _identified_row(request):
     }
 
 
+def _secop_result(finding):
+    """Solo datos de la consulta visible. Los candidatos no son evidencia del oficio."""
+    if finding.get("stale") or finding.get("scope_revoked"):
+        return {}
+    keys = ("status", "query", "attempted", "queried_at", "duration_ms", "message", "reason",
+            "source_id", "version", "duplicate", "url", "refined", "incomplete", "listing",
+            "review_ms")
+    traces = []
+    for entry in finding.get("secop_lookups", []):
+        trace = {key: entry[key] for key in keys if key in entry}
+        trace["candidates"] = [
+            {k: row[k] for k in ("external_id", "reference", "title", "url") if k in row}
+            for row in entry.get("candidates", [])
+        ]
+        traces.append(trace)
+    return {"secop_lookups": traces} if traces else {}
+
+
 def _source_result(finding):
     fields = ("source_id", "chunk_id", "title", "filename", "quote", "page", "line_start",
-              "line_end", "role", "version")
+              "line_end", "role", "version", "sha256", "document_id", "needs_review",
+              "sheet_name", "location_kind", "excel_row_num", "tabular_query")
     return {
         "sources": [{k: src[k] for k in fields if k in src} for src in finding["supports"]],
         "source_status": finding["status"], "source_summary": finding.get("summary") or "",
+        **_secop_result(finding),
         **({"secondary_source_checks": finding["secondary_source_checks"]}
            if finding.get("secondary_source_checks") else {}),
     }
 
 
 def _draft_result(request, finding, result):
-    draft = result["draft"]
+    draft = result["draft"] if result else {"paragraphs": [], "pending": []}
     paragraphs = draft["paragraphs"] if finding["supports"] else []
     answer = "\n\n".join(p["text"] for p in paragraphs).strip()
     gaps = []
@@ -101,10 +125,11 @@ def _draft_result(request, finding, result):
         status = resolution.get("status") if isinstance(resolution, dict) else resolution
         if status not in ("resolved", "not_applicable") and item.get("description"):
             gaps.append(item["description"])
-    for issue in result["checks"].get("issues", []):
+    checks = result["checks"] if result else {}
+    for issue in checks.get("issues", []):
         gaps.append(issue.get("description") or issue.get("reason") or issue.get("message")
                     or "Revisar la observación de redacción antes de aprobar la respuesta.")
-    if not gaps and result["checks"].get("status") != "passed":
+    if not gaps and result and checks.get("status") != "passed":
         gaps.append("Verificar la redacción y sus fuentes para completar esta respuesta.")
     if not gaps and (not answer or finding["status"] in {"no_matches", "needs_evidence"}):
         gaps.append(f"Aportar información que permita responder: {request['description']}")
@@ -214,46 +239,80 @@ class PoolDrafts:
                 assessor = _provider(
                     stack, self.sources.assessor, self.settings, OpenAISourceAssessor,
                     service_tier=self.settings.source_service_tier)
-                writer = _provider(stack, self.drafts.engine, self.settings, OpenAIDraftEngine,
-                                   procedure_scope_pilot=self.settings.procedure_scope_pilot)
-                audit_catalog = [s for s in catalog if s.get("sha256") != case["sha256"]]
+                writer = self.drafts.engine
+                if writer is None and self.settings.api_key:
+                    writer = _provider(stack, writer, self.settings, OpenAIDraftEngine,
+                                       procedure_scope_pilot=self.settings.procedure_scope_pilot)
+                audit_catalog = [
+                    s for s in catalog if s.get("sha256") != case["sha256"] and not is_constancia(s)
+                ]
                 check_catalog = self.sources.watch_catalog(case_id, state)
 
                 def check_scope():
                     self._require_scope(case_id, collections)
                     check_catalog()
 
+                check_scope()
+                received_date = confirmed_receipt(case, requests)
+                secop = AutomaticSecop(
+                    self.library, self.sources.secop_connector, case_id, requests,
+                    received_date=received_date, assessor=assessor,
+                )
+                stack.callback(secop.close)
                 search = self.sources.prepare_search(
                     case, requests, titles, state, sources, chunks, entry, check_scope,
                 )
                 if hasattr(search, "close"):
                     stack.callback(search.close)
                 chunks, semantic = search.rows, search.semantic
+                audit_chunks = [row for row in chunks if not is_constancia(row)]
                 audit_view = (
-                    CatalogInventory(requests[0], audit_catalog, chunks) if requests else None
+                    CatalogInventory(requests[0], audit_catalog, audit_chunks) if requests else None
                 )
                 library_output["allowed_collection_ids"] = collections
 
-            def locate(request):
+            for rid, queries in secop.pending().items():
+                report_step("secop_pending", queries, rid)
+
+            def locate(request, followup=None):
                 check_scope()
                 selected = retrieve(
                     request, chunks, index=search, semantic=semantic, sector_labels=sector_labels,
+                    **({"followup": followup} if followup else {}),
                 )
                 check_scope()
+                # Las constancias históricas del caso pueden pertenecer a otro punto.
+                # Solo la consulta de esta preparación puede aportar una ficha al lector.
+                selected = [row for row in selected if not is_constancia(row)]
+                secop.discover(request, selected, followup)
                 return selected
 
-            batch = stack.enter_context(ParallelSearch(
+            def enriched(request, selected):
+                check_scope()
+                rid = request["id"]
+                if secop.requested(rid):
+                    report_step("secop_pending", secop.pending()[rid], rid)
+                rows = secop.enrich(request, selected)
+                check_scope()
+                return rows
+
+            batch = ParallelSearch(
                 self.sources.search_workers, requests, locate, check_scope=check_scope,
-            ))
+                generation=digest(state),
+            )
             read_saver, draft_saver = [stack.enter_context(SqliteSaver.from_conn_string(str(
                 self.settings.data_dir / filename)))
                 for filename in ("source_checkpoints.sqlite", "draft_checkpoints.sqlite")]
             source_graph = build_source_graph(
-                batch.get, assessor, read_saver, check_scope=check_scope,
+                lambda req, rows: enriched(req, batch.get(req, rows)),
+                assessor, read_saver, check_scope=check_scope,
+                followup=lambda req, query: enriched(req, batch.followup(req, query)),
+                review_external=secop.review,
                 independent_ocr_read=self.settings.independent_ocr_read)
-            draft_graph = build_draft_graph(writer, draft_saver)
+            draft_graph = build_draft_graph(writer, draft_saver) if writer is not None else None
             retrieval = self.sources.retrieval_signature()
             catalog_parts = [
+                SOURCE_ANALYSIS_VERSION,
                 digest([case["identification"]["requests"], titles]),
                 self.sources.reader_policy(),
                 sources,
@@ -267,41 +326,79 @@ class PoolDrafts:
             if has_retrieval_labels:
                 catalog_parts.append(labels_digest)
             catalog_key = digest(catalog_parts)
+            attempt = uuid4().hex
 
             def respond(request):
                 with progress_step("sources", request["id"]) as source_output:
                     check_scope()
                     request["request_intent"] = classify_request_intent(request)
                     key = f"{case_id}:pool:{request['id']}:{digest([request, catalog_key])}"
-                    if chunks or getattr(search, "has_searchable_sources", False):
+                    # Repetir el descubrimiento por referencia incluso si el catálogo
+                    # no cambió. Conservar los checkpoints locales de los demás puntos.
+                    refresh = secop.requested(request["id"]) or bool(
+                        _references(request_text(request))
+                    )
+                    if refresh:
+                        key += ":secop:" + attempt
+                    if (chunks or getattr(search, "has_searchable_sources", False)
+                            or secop.requested(request["id"])):
                         result = _checkpoint(source_graph, key, {"request": request, "chunks": []},
                                              "finding")
                         finding = result["finding"]
                         if finding.get("status") == "error":
                             raise DomainError(
                                 "La búsqueda de fuentes falló. Reintenta el preanálisis.")
+                        if not refresh:
+                            # Una comprobación solicitada por el lector puede estar
+                            # en un checkpoint sin una referencia en la pregunta.
+                            secop.review(request, finding)
                     else:
                         finding = {"request_id": request["id"], "status": "no_matches",
                                    "summary": "La biblioteca vinculada no contiene texto "
                                               "consultable.",
                                    "supports": [], "missing": [], "warnings": []}
                     check_scope()
-                    audited = catalog_audit(request, finding, audit_catalog, chunks=chunks,
+                    finding = secop.annotate(request, finding)
+                    audited = catalog_audit(request, finding, audit_catalog, chunks=audit_chunks,
                                             retrieval_error=semantic.warning, view=audit_view)
                     finding = apply_evidence_contract(audited, finding, applications=applications)
-                    source_output.update(_source_result(finding))
-                with progress_step("drafting", request["id"]) as draft_output:
-                    policy = getattr(writer, "cache_key", type(writer).__qualname__)
-                    result = _checkpoint(draft_graph, key + ":" + digest([finding, policy]),
-                                         {"request": request, "finding": finding}, "checks")
+                    from .tabular_answers import attach_tables
+
+                    finding = attach_tables(
+                        self.library, {**request, "secop_received_date": received_date},
+                        finding, input_sha=case.get("sha256"), staged=secop.staged,
+                    )
                     check_scope()
-                    draft_output.update(_draft_result(request, finding, result))
-                return {**_identified_row(request), **source_output, **draft_output}
+                    projection = _source_result(finding)
+                    deferred = bool(finding.get("secop_lookups"))
+                    if not deferred:
+                        source_output.update(projection)
+                with progress_step("drafting", request["id"]) as draft_output:
+                    # Los candidatos sin vínculo documental e identificadores
+                    # provisionales solo se muestran en el seguimiento de fuentes.
+                    result = _secop_partial_state(request, finding)
+                    finding.pop("secop_lookups", None)
+                    if result is None and not finding.get("secop_pending"):
+                        if draft_graph is None:
+                            raise DomainError("Configura la clave de OpenAI para redactar.")
+                        policy = getattr(writer, "cache_key", type(writer).__qualname__)
+                        result = _checkpoint(draft_graph, key + ":" + digest([finding, policy]),
+                                             {"request": request, "finding": finding}, "checks")
+                    check_scope()
+                    draft = _draft_result(request, finding, result)
+                    if not deferred:
+                        draft_output.update(draft)
+                return projection, draft
 
             limit = min(self.settings.source_concurrency, self.settings.draft_concurrency)
-            with ThreadPoolExecutor(max_workers=max(1, limit)) as workers:
-                futures = [submit_context(workers, respond, request) for request in requests]
-                rows = [future.result() for future in futures]
+            with batch, ThreadPoolExecutor(max_workers=max(1, limit)) as workers:
+                order = sorted(requests, key=lambda r: secop.requested(r["id"]))
+                futures = {r["id"]: submit_context(workers, respond, r) for r in order}
+                answers = [futures[r["id"]].result() for r in requests]
+            rows = [
+                {**_identified_row(request), **projection, **draft}
+                for request, (projection, draft) in zip(requests, answers, strict=True)
+            ]
             check_scope()
             # The search and drafting can take minutes. Verify that the exact
             # cited originals still belong to the current authorized snapshot.
@@ -309,14 +406,33 @@ class PoolDrafts:
             cited_chunks = {
                 s["chunk_id"] for row in rows for s in row["sources"] if s.get("chunk_id")
             }
-            if cited:
+            pending = [item for item in secop.staged if not item.duplicate]
+            existing = cited - {item.source["id"] for item in pending}
+            if existing:
                 has_corpus_ids = getattr(self.library, "corpus", None) is not None and any(
-                    isinstance(sid, str) and sid.startswith("doc_") for sid in cited
+                    isinstance(sid, str) and sid.startswith("doc_") for sid in existing
                 )
                 if has_corpus_ids:
-                    self.library.snapshot(case_id, source_ids=cited, chunk_ids=cited_chunks)
+                    self.library.snapshot(case_id, source_ids=existing, chunk_ids=cited_chunks)
                 else:
-                    self.library.snapshot(case_id, source_ids=cited)
+                    self.library.snapshot(case_id, source_ids=existing)
+            if secop.pending():
+                # El pool aún no requiere confirmación. Se conserva la versión que
+                # inició este preanálisis y el ámbito exacto de su biblioteca.
+                with self.library.lock:
+                    check_scope()
+                    self.cases.assert_open(case_id)
+                    current = self.cases.get(case_id)
+                    if (current["version"] != case["version"] or current["sha256"] != case["sha256"]
+                            or set(self.library.linked_collections(case_id)) != set(collections)):
+                        raise DomainError("Cambió el expediente antes de incorporar SECOP II.")
+                    if pending:
+                        self.library.store_batch(pending)
+                for row, (projection, draft) in zip(rows, answers, strict=True):
+                    if projection.get("secop_lookups"):
+                        report_step("sources", "done", row["id"], result=projection)
+                        report_step("drafting", "done", row["id"], result=draft)
+                        report_step("secop_pending", [], row["id"])
             receipt, origin = case.get("receipt") or {}, case.get("origin") or {}
             letter = {
                 "subject": receipt.get("subject") or case["identification"]["subject"],

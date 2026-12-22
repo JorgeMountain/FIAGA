@@ -2,6 +2,7 @@ import {esc} from './views.js';
 import {caseLink} from './fiaga-home.js';
 import {originalReferences} from './fiaga-document.js';
 import {secondaryChecksNote} from './source-analysis-feedback.js';
+import {secopPanel} from './secop-lookups.js';
 
 function requestList(detail, number, title, empty, content, notes = '') {
   const requests = detail.requests || [];
@@ -105,6 +106,8 @@ export function writingPanel(detail, isAdmin, number = 1) {
     return `<summary>${petitionTitle(request, index)} <span class="chip ${waiting ? '' : needsInput ? 'check-attention' : 'check-pass'}">${status}</span></summary>
       <p>${esc(request.text)}</p>
       <h4>Fuentes de respaldo</h4>
+      ${secopPanel({caseId:detail.case_id,requestId:request.id,finding:request,
+        pending:detail.progress?.status==='running'?step?.secop_pending:null,stale:detail.stale})}
       ${sourceStatus || request.source_summary ? `<p>${sourceStatus ? `<strong>${esc(sourceStatus)}</strong> ` : ''}${esc(request.source_summary)}</p>` : ''}
       ${sourceList(request, detail.case_id, request.source_status ? 'done' : step?.sources || (preparing ? 'pending' : 'done'))}
       ${secondaryChecksNote(request.secondary_source_checks)}

@@ -31,6 +31,7 @@ class Settings:
     independent_ocr_read: bool = True
     corpus_dir: Path | None = None
     retrieval_mode: str = "auto"
+    unified_vectors: bool = True
     unified_ai_planner: bool = True
     unified_ai_reranker: bool = True
     ocr_vision_verify: bool = False
@@ -159,6 +160,13 @@ class Settings:
             raise ValueError(
                 "PQRS_CLARO_RETRIEVAL_MODE debe ser auto, unified_v2 o legacy_ra."
             )
+        raw_vectors = (
+            os.environ.get("PQRS_CLARO_UNIFIED_VECTORS")
+            or local.get("PQRS_CLARO_UNIFIED_VECTORS")
+            or "1"
+        ).strip().lower()
+        if raw_vectors not in {"0", "1", "false", "true"}:
+            raise ValueError("PQRS_CLARO_UNIFIED_VECTORS debe indicar 1 o 0.")
         raw_planner = (
             os.environ.get("PQRS_CLARO_UNIFIED_AI_PLANNER")
             or local.get("PQRS_CLARO_UNIFIED_AI_PLANNER")
@@ -196,6 +204,7 @@ class Settings:
                    independent_ocr_read=independent in {"true", "1"},
                    corpus_dir=corpus_dir,
                    retrieval_mode=retrieval_mode,
+                   unified_vectors=raw_vectors in {"true", "1"},
                    unified_ai_planner=raw_planner in {"true", "1"},
                    unified_ai_reranker=raw_reranker in {"true", "1"},
                    ocr_vision_verify=raw_ocr_vision in {"true", "1"},

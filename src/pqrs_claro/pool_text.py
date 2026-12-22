@@ -1,7 +1,17 @@
 """Texto del borrador compartido por la redacción y las correcciones administrativas."""
 
+from .office_renderer import annex_blocks
+
 
 def reply_blocks(rows, letter=None):
+    blocks = _reply_body(rows, letter)
+    if letter is None or "managed_annexes" not in letter:
+        return blocks
+    requests = [dict(request_id=r["id"], label=r.get("label")) for r in rows]
+    return annex_blocks(blocks, letter["managed_annexes"], requests)
+
+
+def _reply_body(rows, letter=None):
     letter = letter or {}
     if letter.get("blocks"):
         # Keep the reviewed office's letterhead text, original petition fragments, shared
@@ -22,6 +32,7 @@ def reply_blocks(rows, letter=None):
                 blocks.append(
                     {
                         "kind": "response",
+                        "request_ids": ids,
                         "text": revised[ids[0]]["answer"] or "Respuesta pendiente de respaldo.",
                     }
                 )
@@ -54,9 +65,13 @@ def reply_blocks(rows, letter=None):
         ),
     ))
     for number, row in enumerate(rows, 1):
-        blocks.append(dict(kind="request", text=f"{number}. {row['text']}"))
+        label = str(row.get("label") or number)
+        if not label.endswith((".", ")", ":")):
+            label += "."
+        blocks.append(dict(kind="request", text=f"{label} {row['text']}"))
         blocks.append(dict(
             kind="response",
+            request_ids=[row["id"]],
             text=row["answer"] or "Respuesta pendiente de respaldo.",
         ))
     return blocks

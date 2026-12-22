@@ -47,15 +47,28 @@ El escrito ficticio de **Aula Abierta** pide tres cosas sobre una inscripción. 
 
 El [buscador RA de FIAGA V2](docs/busqueda-ra.md) localiza hasta 24 pasajes por petición entre las fuentes habilitadas para el expediente. Combina BM25, el contexto de las demás solicitudes y, cuando está disponible, búsqueda semántica local con E5 y FAISS. Las citas conservan el documento, la página y las líneas originales.
 
+El corpus unificado combina las coincidencias de texto con [búsqueda vectorial local](docs/BUSQUEDA_VECTORIAL.md) en bloques, artículos y filas de Excel cuando el índice está vigente. También busca sinónimos, ajusta cuántos pasajes admite de una norma y prioriza documentos del mismo contrato. Si falta un respaldo y hay una pista documental, FIAGA puede hacer una segunda búsqueda. La [guía de medición](docs/BENCHMARK_RAG.md) explica cómo comparar las opciones con las mismas preguntas.
+
+Al preparar una respuesta, FIAGA [consulta automáticamente SECOP II](docs/SECOP_AUTOMATICO.md) cuando la petición o la evidencia lo requiere. El seguimiento de cada consulta aparece en Fuentes. Una referencia ambigua queda pendiente de verificación.
+
+El [gestor de anexos](docs/GESTOR_ANEXOS.md) propone originales, inventarios SECOP II para entrega, cuadros de evidencia e informes comparativos por punto. El administrador revisa la selección antes de descargar el oficio y sus anexos numerados en un ZIP.
+
+
 ```mermaid
 sequenceDiagram
     accTitle: De una petición a una respuesta respaldada
     accDescr: El buscador recupera pasajes autorizados, el lector propone citas y una persona revisa qué cubren.
     participant P as Petición
     participant B as Buscador local
+    participant S as SECOP II
     participant L as Lector de fuentes
     participant R as Revisión humana
-    P->>B: Pregunta y contexto del escrito
+    par Recuperación local
+        P->>B: Pregunta y contexto del escrito
+    and Cuando se requiere contrastar un contrato
+        P->>S: Identificador o términos contractuales
+        S-->>L: Constancia con identidad verificada
+    end
     B->>L: Pasajes candidatos de versiones autorizadas
     L-->>R: Afirmaciones, citas y puntos pendientes
     R->>R: Cotejar el pasaje y decidir qué falta
@@ -70,7 +83,7 @@ La interfaz y la API se sirven desde un único proceso en el equipo de trabajo. 
 ```mermaid
 flowchart TB
     accTitle: Componentes locales y proveedores de FIAGA
-    accDescr: La interfaz, la búsqueda y los datos residen en Windows. El servidor se comunica con los proveedores de IA y, cuando se conecta, con Gmail.
+    accDescr: La interfaz y los datos residen en Windows. El servidor consulta los proveedores de IA y, cuando corresponde, SECOP II y Gmail.
     subgraph local["Equipo Windows"]
         ui["Navegador · interfaz FIAGA"] --> api["FastAPI y Uvicorn"]
         api --> flujo["Servicios de expediente y grafos LangGraph"]
@@ -80,6 +93,7 @@ flowchart TB
         flujo --> doc["Generación del oficio"]
     end
     flujo --> ia["OpenAI · análisis y redacción"]
+    flujo -.-> secop["datos.gov.co · SECOP II"]
     flujo -.-> jev["JEV · clasificación opcional"]
     api -.-> gmail["Gmail · recepción opcional"]
 ```
@@ -136,6 +150,7 @@ Para añadir la búsqueda por significado, abre PowerShell en la carpeta de FIAG
 | `PQRS_CLARO_SOURCE_SERVICE_TIER` | El lector de fuentes usa `fast` de forma predeterminada. El valor `default` selecciona el nivel habitual del proveedor. |
 | `PQRS_CLARO_SOURCE_CONCURRENCY` | El lector puede evaluar hasta cinco peticiones en paralelo. La recuperación local busca pasajes de una petición a la vez. |
 | `PQRS_CLARO_DRAFT_CONCURRENCY` | La redacción trabaja con tres peticiones en paralelo por defecto. |
+| `PQRS_CLARO_SOCRATA_APP_TOKEN` | Token opcional de datos.gov.co para el servidor. La consulta automática también funciona sin configurarlo. |
 
 Los valores de la sesión de PowerShell tienen prioridad sobre `.env.local`. Después de reiniciar, puedes consultar los límites efectivos en `GET /api/config`. Para abrir una segunda instancia con expedientes independientes, elige **otro directorio de datos y otro puerto** desde la raíz del proyecto.
 

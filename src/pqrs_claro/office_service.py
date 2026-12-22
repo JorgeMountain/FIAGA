@@ -13,10 +13,18 @@ from uuid import uuid4
 
 import pymupdf
 
+from .annexes import plan_annexes
 from .models import DomainError
-from .office_renderer import OFFICE_VERSION, build_document, pdf_capabilities, render_office
+from .office_renderer import (
+    OFFICE_VERSION,
+    annex_metadata,
+    build_document,
+    pdf_capabilities,
+    render_office,
+)
 from .office_store import OfficeStore
 from .office_templates import load_letterhead
+from .office_workspace import attachment_selection, workspace_state
 from .source_library import digest
 from .storage import Conflict, now, write_original
 
@@ -45,6 +53,15 @@ def public_run(run):
     result.setdefault("letterhead", None)
     result.setdefault("office_version", 1)
     return result
+
+
+def _office_body(value):
+    if not hasattr(value, "model_dump"):
+        return value
+    body = value.model_dump(mode="json")
+    if "attachment_source_ids" not in value.model_fields_set:
+        body.pop("attachment_source_ids")
+    return body
 
 
 def attachment_name(number, filename):
@@ -124,11 +141,42 @@ class OfficeService:
                     sources.setdefault(source_id, {**source, "size": path.stat().st_size})
         return list(sources.values())
 
-    def _attachment_options(self, sources):
-        return [
-            {key: source[key] for key in ("source_id", "title", "filename", "sha256", "size")}
-            for source in sources
-        ]
+    def annex_plan(self, case_id, review=None, *, approved=None):
+        if approved is None:
+            if review is None:
+                review = self.reviews_service.get(case_id)
+            if review["status"] == "approved":
+                approved = self._approved(case_id)
+        if approved is not None:
+            rows = [snapshot["review"] for snapshot in approved["requests"]]
+        else:
+            rows = review["requests"]
+        return plan_annexes(self.library, case_id, rows)
+
+    @staticmethod
+    def _read_annex(plan, item):
+        data = plan.read(item["source_id"])
+        if len(data) != item["size"] or hashlib.sha256(data).hexdigest() != item["sha256"]:
+            raise Conflict("El anexo cambió. Actualiza la selección del oficio.")
+        return data
+
+    def annex(self, case_id, source_id):
+        with self.lock, self.reviews_service.lock, self.library.lock:
+            review = self.reviews_service.get(case_id)
+            approved = None
+            if review["status"] == "approved":
+                approved = self._approved(case_id)
+                self._sources(case_id, approved)
+            else:
+                self.cases.assert_open(case_id)
+            plan = self.annex_plan(case_id, review, approved=approved)
+            if source_id not in {o["source_id"] for o in plan.options}:
+                raise KeyError("El anexo no está disponible para este expediente.")
+            [item] = plan.select([source_id])
+            data = self._read_annex(plan, item)
+            if approved:
+                self._approved(case_id, approved["snapshot_hash"])
+            return data, item["filename"]
 
     def _preview(self, case_id, body):
         approved = self._approved(case_id, body["approval_snapshot_hash"])
@@ -136,13 +184,11 @@ class OfficeService:
         public_letterhead = letterhead.public() if letterhead else None
         self._letterhead_metadata(body["metadata"], letterhead)
         sources = self._sources(case_id, approved)
-        available = {option["source_id"]: option for option in self._attachment_options(sources)}
-        identifiers = body["attachment_source_ids"]
-        if len(identifiers) > 20 or len(identifiers) != len(set(identifiers)):
-            raise ValueError("Selecciona hasta 20 anexos diferentes.")
-        if not set(identifiers) <= set(available):
-            raise ValueError("Solo puedes anexar documentos citados en las respuestas aprobadas.")
-        attachments = [available[identifier] for identifier in identifiers]
+        plan = self.annex_plan(case_id, approved=approved)
+        identifiers = body.get("attachment_source_ids")
+        if identifiers is None:
+            identifiers = attachment_selection(plan, workspace_state(self, case_id))
+        attachments = plan.select(identifiers)
         if sum(item["size"] for item in attachments) > MAX_ATTACHMENTS_BYTES:
             raise ValueError("Los anexos seleccionados superan el límite total de 200 MiB.")
         document = build_document(
@@ -151,6 +197,7 @@ class OfficeService:
             attachments,
             body["prepared_by"],
             letterhead=public_letterhead,
+            annex_plan=plan,
         )
         if sum(len(p["text"]) for r in document["requests"] for p in r["paragraphs"]) > 600_000:
             raise ValueError("El texto del oficio supera el límite de 600.000 caracteres.")
@@ -159,11 +206,7 @@ class OfficeService:
         return approved, sources, document
 
     def preview(self, case_id, input_value):
-        body = (
-            input_value.model_dump(mode="json")
-            if hasattr(input_value, "model_dump")
-            else input_value
-        )
+        body = _office_body(input_value)
         approved, _, document = self._preview(case_id, body)
         return dict(
             case_id=case_id,
@@ -192,15 +235,46 @@ class OfficeService:
         except (OSError, ValueError, KeyError):
             return False
 
-    def _project(self, run, current_hash, current_letterhead):
+    def _check_attachments(self, run, plan):
+        if not run["attachment_count"]:
+            return
+        if plan is None:
+            raise Conflict("Actualiza el oficio para verificar los anexos.")
+        expected = run.get("_attachments")
+        legacy = expected is None
+        try:
+            if legacy:
+                # En los oficios anteriores la selección solo consta en el manifiesto.
+                data = (self._folder(run) / "manifest.json").read_bytes()
+                if hashlib.sha256(data).hexdigest() != run.get("_manifest_sha256"):
+                    raise Conflict("El manifiesto de anexos cambió.")
+                expected = json.loads(data)["document"]["attachments"]
+            options = plan.select([item["source_id"] for item in expected])
+        except (KeyError, OSError, TypeError, ValueError):
+            raise Conflict("La selección de anexos ya no está disponible.") from None
+        current = [annex_metadata(item) for item in options]
+        if legacy:
+            for item in current:
+                if item.pop("kind") != "original":
+                    raise Conflict("El oficio anterior solo admitía originales citados.")
+                item.pop("labels")
+                item.pop("request_ids", None)
+        if len(current) != run["attachment_count"] or current != expected:
+            raise Conflict("Un anexo cambió. Actualiza la selección del oficio.")
+
+    def _project(self, run, current_hash, current_letterhead, plan=None):
         stale = (
             run["stale"]
             or run["approval_snapshot_hash"] != current_hash
             or run.get("letterhead") != current_letterhead
             or run.get("office_version", 1) != OFFICE_VERSION
         )
-        if run["status"] == "ready" and not self._files_intact(run):
-            stale = True
+        if not stale and run["status"] == "ready":
+            try:
+                self._check_attachments(run, plan)
+                stale = not self._files_intact(run)
+            except Conflict:
+                stale = True
         if stale and not run["stale"]:
             run = self.store.update(
                 run["case_id"],
@@ -221,16 +295,19 @@ class OfficeService:
         letterhead = self._letterhead()
         public_letterhead = letterhead.public() if letterhead else None
         review = self.reviews_service.get(case_id)
-        approved, sources, error = None, [], None
+        approved, plan, error = None, None, None
         if review["status"] == "approved":
             try:
                 approved = self._approved(case_id)
-                sources = self._sources(case_id, approved)
+                self._sources(case_id, approved)
+                plan = self.annex_plan(case_id, approved=approved)
             except (ValueError, KeyError):
                 error = (
                     "La aprobación o sus originales requieren revisión antes de preparar el oficio."
                 )
                 approved = None
+        else:
+            plan = self.annex_plan(case_id, review)
         ids = {row["request_id"]: row for row in review["requests"]}
         blockers = []
         for request in (case.get("identification") or {}).get("requests", []):
@@ -245,9 +322,10 @@ class OfficeService:
                     )
                 )
         current_hash = approved["snapshot_hash"] if approved else None
+        state = workspace_state(self, case_id) if plan else {}
         with self.lock:
             runs = [
-                self._project(run, current_hash, public_letterhead)
+                self._project(run, current_hash, public_letterhead, plan)
                 for run in self.store.list(case_id)
             ]
         return dict(
@@ -268,7 +346,9 @@ class OfficeService:
                 ),
             },
             capabilities=pdf_capabilities(),
-            attachment_options=self._attachment_options(sources),
+            attachment_options=plan.options if plan else [],
+            attachment_source_ids=attachment_selection(plan, state) if plan else [],
+            annex_notices=[*plan.notices, *state.get("annex_notices", [])] if plan else [],
             latest=runs[0] if runs else None,
             history=[
                 {
@@ -299,20 +379,22 @@ class OfficeService:
         self.cases.get(case_id)
         with self.lock, self.reviews_service.lock, self.library.lock:
             run = self.store.get(case_id, run_id)
+            plan = None
             try:
-                current_hash = self._approved(case_id)["snapshot_hash"]
+                approved = self._approved(case_id)
+                current_hash = approved["snapshot_hash"]
+                if run["status"] == "ready" and run["attachment_count"]:
+                    plan = self.annex_plan(case_id, approved=approved)
             except (ValueError, KeyError):
                 current_hash = None
             letterhead = self._letterhead()
-            return self._project(run, current_hash, letterhead.public() if letterhead else None)
+            return self._project(
+                run, current_hash, letterhead.public() if letterhead else None, plan
+            )
 
     def generate(self, case_id, input_value):
         self.cases.assert_open(case_id)
-        body = (
-            input_value.model_dump(mode="json")
-            if hasattr(input_value, "model_dump")
-            else input_value
-        )
+        body = _office_body(input_value)
         approved, sources, document = self._preview(case_id, body)
         preview_hash = digest(document)
         if body["preview_hash"] != preview_hash:
@@ -363,6 +445,7 @@ class OfficeService:
                 page_count=None,
                 verification=None,
                 attachment_count=len(document["attachments"]),
+                _attachments=deepcopy(document["attachments"]),
                 converter=None,
                 _manifest_sha256=None,
             )
@@ -372,6 +455,7 @@ class OfficeService:
             return public_run(run)
 
     def _ensure_current(self, run, sources):
+        self.cases.assert_open(run["case_id"])
         self._approved(run["case_id"], run["approval_snapshot_hash"])
         letterhead = self._letterhead(run.get("letterhead"))
         for source in sources:
@@ -408,6 +492,10 @@ class OfficeService:
                 if not pdf.is_pdf or pdf.needs_pass or len(pdf) != rendered["page_count"]:
                     raise DomainError("El PDF generado no coincide con la versión comprobada.")
             self._ensure_current(run, sources)
+            plan = None
+            if document["attachments"]:
+                plan = self.annex_plan(run["case_id"], approved=approved)
+                self._check_attachments(run, plan)
             attachments = []
             with zipfile.ZipFile(
                 folder / FILES["zip"], "x", compression=zipfile.ZIP_DEFLATED
@@ -415,13 +503,7 @@ class OfficeService:
                 for kind in ("docx", "pdf"):
                     archive.write(folder / FILES[kind], FILES[kind])
                 for number, attachment in enumerate(document["attachments"], 1):
-                    path = self.library.original(attachment["source_id"], run["case_id"])
-                    data = path.read_bytes()
-                    if (
-                        len(data) != attachment["size"]
-                        or hashlib.sha256(data).hexdigest() != attachment["sha256"]
-                    ):
-                        raise Conflict("Un anexo cambió durante la preparación del paquete.")
+                    data = self._read_annex(plan, attachment)
                     archive_name = attachment_name(number, attachment["filename"])
                     archive.writestr(archive_name, data)
                     attachments.append({**attachment, "archive_name": archive_name})
@@ -457,6 +539,8 @@ class OfficeService:
             )
             with self.lock, self.reviews_service.lock, self.library.lock:
                 self._ensure_current(run, sources)
+                if attachments:
+                    self._check_attachments(run, self.annex_plan(run["case_id"], approved=approved))
                 manifest_sha256 = file_hash(folder / "manifest.json")
                 if not self._files_intact(
                     {**run, "files": files, "_manifest_sha256": manifest_sha256}

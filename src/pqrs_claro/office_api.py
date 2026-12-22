@@ -1,5 +1,8 @@
 """Vista previa y descargas locales de oficios, sin enviar documentos."""
 
+from mimetypes import guess_type
+from urllib.parse import quote
+
 from fastapi import APIRouter
 from fastapi.responses import FileResponse, Response
 
@@ -25,6 +28,19 @@ def office_router(service):
     @router.put("/workspace")
     def save_working(case_id: str, body: WorkingInput):
         return save_workspace(service, case_id, body)
+
+    @router.get("/annexes/{source_id}")
+    def annex(case_id: str, source_id: str):
+        data, name = service.annex(case_id, source_id)
+        return Response(
+            data,
+            media_type=guess_type(name)[0] or "application/octet-stream",
+            headers={
+                "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name, safe='')}",
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     @router.post("/generate", status_code=202)
     def generate(case_id: str, body: OfficeGenerate):

@@ -15,6 +15,14 @@ from .performance_metrics import operation, submit_context, track_case
 from .ra_parallel import MAX_PARALLEL_SEARCHES, ParallelSearch
 from .ra_titles import search_titles
 from .request_intent import classify_request_intent
+from .secop_listing import confirmed_receipt
+from .secop_preparation import (
+    AutomaticSecop,
+    contract_ids,
+    is_constancia,
+    needs_external,
+    request_text,
+)
 from .service import user_error
 from .source_assessment import OpenAISourceAssessor
 from .source_compiled_cache import load_compiled, save_compiled, touch_compiled
@@ -52,7 +60,7 @@ from .source_semantic import (
 from .source_validity import effective_case_reference_date
 from .storage import Conflict, now
 
-SOURCE_ANALYSIS_VERSION = 33
+SOURCE_ANALYSIS_VERSION = 37
 # Version the prompt, schema and validation policy used by a reader checkpoint.
 SOURCE_READER_POLICY_VERSION = 16
 # Only searches whose catalog includes a bounded edition depend on this policy.
@@ -175,6 +183,7 @@ class SourceService:
                  ocr_verifier=None):
         self.settings, self.cases, self.library = settings, cases, library
         self.assessor = assessor
+        self.secop_connector = None
         self.verifications = verifications
         self.ocr_verifier = ocr_verifier
         self.semantic_preparation = None
@@ -277,9 +286,17 @@ class SourceService:
         base = retrieval_signature(self.settings.data_dir)
         if not self.uses_unified_retrieval:
             return base
+        from .corpus_vectors import index_signature
+        from .unified_retriever import UNIFIED_RETRIEVER_VERSION
+
         return {
             **base,
             "mode": "unified_v2",
+            "retriever": UNIFIED_RETRIEVER_VERSION,
+            "vector_index": (
+                index_signature(self.library.corpus.corpus_dir, self.settings.data_dir / "semantic")
+                if getattr(self.settings, "unified_vectors", True) else {"status": "disabled"}
+            ),
             "corpus": self.library.corpus.fingerprint(),
             "ai_planner": bool(
                 getattr(self.settings, "unified_ai_planner", True) and self.settings.api_key
@@ -345,6 +362,8 @@ class SourceService:
                 self.library.corpus.corpus_dir,
                 planner=planner,
                 reranker=reranker,
+                use_vectors=getattr(self.settings, "unified_vectors", True),
+                vector_cache_dir=self.settings.data_dir / "semantic",
             )
             corpus_count = self._corpus_eligible_count(case_id, state["scope"])
             check_scope()
@@ -473,10 +492,30 @@ class SourceService:
     def preload(self):
         """Anticipar el último ámbito grande en segundo plano al arrancar."""
         if self.uses_unified_retrieval:
+            if getattr(self.settings, "unified_vectors", True):
+                self._preload_state = {"status": "pending", "mode": "unified_v2"}
+                return self.pool.submit(self._preload_vectors)
             self._preload_state = {"status": "ready", "mode": "unified_v2", "seconds": 0.0}
             return None
         self._preload_state = {"status": "pending"}
         return self.pool.submit(self._preload)
+
+    def _preload_vectors(self):
+        from .corpus_vectors import preload_index
+
+        started = time.monotonic()
+        self._preload_state = {"status": "loading", "mode": "unified_v2"}
+        try:
+            status = preload_index(
+                self.library.corpus.corpus_dir, self.settings.data_dir / "semantic"
+            )
+        except Exception as exc:
+            logger.info("Precarga vectorial omitida (%s).", type(exc).__name__)
+            status = "unavailable"
+        self._preload_state = {
+            "status": "ready", "mode": "unified_v2", "corpus_vectors": status,
+            "seconds": round(time.monotonic() - started, 3),
+        }
 
     def cache_status(self):
         # Nunca exponer a la bandeja el alcance, preguntas ni documentos de otro caso.
@@ -706,8 +745,10 @@ class SourceService:
         if has_retrieval_labels:
             fingerprint_inputs["sector_labels_digest"] = labels_digest
         fingerprint = digest(fingerprint_inputs)
+        secop_eligible = case.get("status") == "confirmed" and self.requires_external(case, run)
         if not run:
             return dict(
+                secop_eligible=secop_eligible,
                 status="idle",
                 results=[],
                 source_count=total_sources,
@@ -751,6 +792,7 @@ class SourceService:
         stale = stale or not _matches_reader(run, self.reader_policy(), viewing_saved=True)
         return {
             **run,
+            "secop_eligible": secop_eligible,
             "status": "stale" if stale and run["status"] != "running" else run["status"],
             "stale": stale,
             "source_count": total_sources,
@@ -912,6 +954,16 @@ class SourceService:
                         return []
         return retained
 
+    @staticmethod
+    def requires_external(case, mapping):
+        requests = (case.get("identification") or {}).get("requests", [])
+        if needs_external(requests, mapping):
+            return True
+        if not requests:
+            return False
+        # Un listado puede heredar del encabezado el periodo o la entidad.
+        return needs_external(build_source_requests(case))
+
     def start(
         self,
         case_id,
@@ -920,7 +972,9 @@ class SourceService:
         retry_analysis=False,
         retry_failed_only=False,
         target_request_ids=None,
+        external_targets=None,
     ):
+        started = time.monotonic()
         with self.lock:
             self.cases.assert_open(case_id)
             if getattr(self, "initial_review", None):
@@ -958,7 +1012,8 @@ class SourceService:
                     "Falta configurar OpenAI para evaluar la pertinencia de las fuentes."
                 )
             corpus_eligible = self._corpus_eligible_count(case_id, case["allowed_collection_ids"])
-            if not sources and corpus_eligible == 0:
+            if (not sources and corpus_eligible == 0
+                    and not self.requires_external(case, None)):
                 raise ValueError(
                     "Carga al menos una norma o un soporte de este caso antes de buscar."
                 )
@@ -972,6 +1027,8 @@ class SourceService:
             if targets:
                 valid_ids = {r["id"] for r in case["identification"]["requests"]}
                 targets = [rid for rid in targets if rid in valid_ids]
+                if not targets:
+                    raise Conflict("La petición seleccionada ya no existe.")
             if retry_failed_only:
                 previous = self.validate_failed_retry(case_id, version)
             matches_previous = self._matches_fingerprint(
@@ -991,6 +1048,7 @@ class SourceService:
                 previous and previous.get("retrieval_warning")
                 and retrieval_signature(self.settings.data_dir)["semantic_installed"]
             )
+            refresh_external = self.requires_external(case, previous)
             if (
                 previous
                 and not retry_analysis
@@ -999,6 +1057,7 @@ class SourceService:
                 and matches_previous
                 and _matches_reader(previous, reader_policy)
                 and previous["status"] == "ready"
+                and not refresh_external
                 and not retry_semantic
             ):
                 return self.get(case_id)
@@ -1010,7 +1069,7 @@ class SourceService:
                 or retry_analysis
                 or retry_failed_only
                 or targets
-                or generation_changed
+                or generation_changed or refresh_external
             ):
                 retrieval_attempt = uuid4().hex
             # La aplicación de una comprobación humana cambia el resultado, pero
@@ -1091,7 +1150,8 @@ class SourceService:
                     and previous.get("analysis_fingerprint")
                     and previous["analysis_fingerprint"] != analysis_fingerprint
                     and same_labels
-                    and not (retry_analysis or retry_failed_only or retry_semantic)):
+                    and not (retry_analysis or retry_failed_only or retry_semantic
+                             or refresh_external)):
                 prior_read = (previous["analysis_fingerprint"], previous.get("retrieval_attempt"))
             run = dict(
                 **temporal_inputs,
@@ -1119,6 +1179,8 @@ class SourceService:
                 retrieval_attempt=retrieval_attempt,
                 retry_request_ids=retry_ids,
                 target_request_ids=list(targets),
+                external_targets=(external_targets if external_targets is not None
+                                  else targets or retry_ids),
                 retained_untargeted=bool(retained),
                 verifications_fingerprint=base_inputs.get("verifications"),
                 corpus_fingerprint=(
@@ -1130,6 +1192,13 @@ class SourceService:
                 passage_selection_version=PASSAGE_SELECTION_VERSION,
                 shared_checks=group_checks(retained),
             )
+            reusable = {}
+            if (refresh_external and previous and matches_previous and not targets
+                    and not retry_analysis and not retry_failed_only
+                    and not retry_semantic and _matches_reader(previous, reader_policy)
+                    and previous["status"] == "ready"):
+                run["evidence_run_id"] = previous.get("evidence_run_id", previous["id"])
+                reusable = {r["request_id"]: r for r in previous["results"]}
             self.library.save_run(run)
             self.active.add(case_id)
             try:
@@ -1145,20 +1214,63 @@ class SourceService:
                     applications=applications,
                     prior_read=prior_read,
                     sector_labels=sector_labels,
+                    started=started,
+                    reusable=reusable,
                 )
             except Exception:
                 self.active.discard(case_id)
                 raise
             return self.progress(case_id)
 
+    def _publish_secop(self, case, run, secop, check_scope):
+        """Una lectura cerrada puede dar paso a una nueva instantánea, nunca mutarla."""
+        staged = [item for item in secop.staged if not item.duplicate]
+        if not staged:
+            return
+        case_id = case["id"]
+        with self.library.lock:
+            check_scope()
+            self.cases.assert_open(case_id)
+            current = self.cases.get(case_id)
+            if current["status"] != "confirmed" or current["version"] != case["version"]:
+                raise Conflict("El expediente cambió antes de incorporar SECOP II.")
+            if getattr(self, "initial_review", None):
+                self.initial_review.assert_allowed(case_id)
+            if set(self.library.linked_collections(case_id)) != set(run["allowed_collection_ids"]):
+                raise Conflict("El ámbito de consulta cambió antes de incorporar SECOP II.")
+            self.library.store_batch(staged)
+            run.pop("evidence_run_id", None)
+            new_ids = {s.source["id"] for s in staged}
+            run["secop_changed_request_ids"] = [
+                r["request_id"] for r in run["results"]
+                if any(log.get("source_id") in new_ids for log in r.get("secop_lookups", []))
+            ]
+            catalog = self.catalog(case_id)
+            sources = _eligible_catalog(catalog)
+            _, _, _, fingerprint, base, _ = self._inputs_bundle(
+                case_id, _catalog=catalog, _snapshot=(sources, []),
+            )
+            # El historial del catálogo original conserva su propia identidad.
+            # No enlazar citas nuevas a la instantánea que precedió a la consulta.
+            run.update(
+                id=uuid4().hex, secop_parent_run_id=run["id"], source_snapshot=sources,
+                index_generation=self._generation(case_id), fingerprint=fingerprint,
+                verifications_fingerprint=base.get("verifications"),
+                analysis_fingerprint=digest([run["analysis_fingerprint"], fingerprint]),
+                source_count=len(sources) + self._corpus_eligible_count(
+                    case_id, case["allowed_collection_ids"]),
+            )
+
     @track_case("sources", "case")
     def run(
         self, case, chunks, run, *, catalog, applications, prior_read=None, sector_labels=None,
-        entry=None, index_state=None, titles=None,
+        entry=None, index_state=None, titles=None, started=None, reusable=None,
     ):
+        started = started or time.monotonic()
         owned_assessor = None
         owned_ocr_verifier = None
         search = None
+        secop = None
         case_id = case["id"]
         index_state = index_state or self.library.retrieval_generation(case_id, verify_model=True)
         check_catalog = self.watch_catalog(case_id, index_state)
@@ -1176,7 +1288,14 @@ class SourceService:
                 # Una edición marca el análisis como desactualizado. Conservar el
                 # estado de cada solicitud, sin entregar más pasajes al lector.
                 check_access()
-                self.library.save_run_progress(run)
+                progress = run
+                if secop is not None:
+                    # No entregar al navegador un ID provisional antes del lote.
+                    progress = {**run, "secop_pending": secop.pending()}
+                    if secop.staged:
+                        visible = [r for r in run["results"] if not r.get("secop_lookups")]
+                        progress.update(results=visible, shared_checks=group_checks(visible))
+                self.library.save_run_progress(progress)
 
         try:
             assessor = self.assessor
@@ -1201,7 +1320,8 @@ class SourceService:
                     self.library,
                 )
             check_scope()
-            catalog = [s for s in catalog if s.get("sha256") != case["sha256"]]
+            catalog = [s for s in catalog
+                       if s.get("sha256") != case["sha256"] and not is_constancia(s)]
             last_progress_save = 0.0
 
             def index_progress(progress):
@@ -1217,13 +1337,28 @@ class SourceService:
                 reference_date=(run["reference_date"] if "reference_date" in run
                                 else self._case_reference_date(case)),
             )
+            targets = set(run.get("external_targets") or ())
+            retained_ids = {r["request_id"] for r in run["results"]}
+            outstanding = [r for r in requests if r["id"] not in retained_ids]
+            received_date = confirmed_receipt(case, requests)
+            secop = AutomaticSecop(
+                self.library, self.secop_connector, case_id,
+                [r for r in outstanding if not targets or r["id"] in targets],
+                received_date=received_date, assessor=assessor,
+            )
+            if secop.pending():
+                save_progress()
             search = self.prepare_search(
                 case, requests, titles, index_state, run["source_snapshot"], chunks, entry,
                 check_scope, progress=index_progress,
             )
             chunks, semantic = search.rows, search.semantic
             with operation("library.audit_inventory"):
-                audit_view = CatalogInventory(requests[0], catalog, chunks) if requests else None
+                audit_chunks = ([row for row in chunks if not is_constancia(row)]
+                                if any(is_constancia(s) for s in run["source_snapshot"])
+                                else chunks)
+                audit_view = (CatalogInventory(requests[0], catalog, audit_chunks)
+                              if requests else None)
             run["retrieval_warning"] = semantic.warning
             run["retrieval_progress"] = {"phase": "searching", **semantic.diagnostics}
             if (semantic.diagnostics.get("budget_exhausted") and self.semantic_preparation
@@ -1238,7 +1373,6 @@ class SourceService:
             order = {request["id"]: i for i, request in enumerate(requests)}
             concurrency = self.request_concurrency
             run["concurrency"] = concurrency
-            retained_ids = {r["request_id"] for r in run["results"]}
             run["request_states"] = {r["id"]: "completed" if r["id"] in retained_ids else "queued"
                                      for r in requests}
             # Initialize SQLite/WAL once before concurrent connections open it.
@@ -1249,25 +1383,47 @@ class SourceService:
             if sector_labels is None:
                 sector_labels = self.library.sector_labels(case["id"])
 
-            def locate(request):
+            def locate(request, followup=None):
                 check_scope()
                 with operation("library.retrieve", request_id=request["id"]):
                     selected = retrieve(
                         request, chunks, index=search, semantic=semantic,
                         sector_labels=sector_labels,
+                        **({"followup": followup} if followup else {}),
                     )
                 check_scope()
                 if ocr_verifier is not None and any(c.get("needs_review") for c in selected):
                     with operation("sources.ocr_vision_verify", request_id=request["id"]):
                         selected = ocr_verifier.verify_candidates(case_id, selected)
                     check_scope()
+                ids = set(contract_ids(request_text(request)))
+                selected = [row for row in selected if not is_constancia(row)
+                            or ids.intersection(contract_ids(row.get("title", "")))]
+                secop.discover(request, selected, followup)
+                if not followup:
+                    run.setdefault("first_local_ms", round((time.monotonic() - started) * 1000))
                 return selected
+
+            def enriched(request, selected):
+                check_scope()
+                rows = secop.enrich(request, selected)
+                check_scope()
+                return rows
 
             def evaluate(request):
                 with operation("sources.request", request_id=request["id"]):
                     return evaluate_request(request)
 
             def evaluate_request(request):
+                prior = (reusable or {}).get(request["id"])
+                if prior:
+                    check_scope()
+                    unchanged = secop.refresh_unchanged(request, prior)
+                    if unchanged:
+                        check_scope()
+                        return unchanged
+                    if not prior.get("secop_lookups") and not secop.requested(request["id"]):
+                        return prior
                 with SqliteSaver.from_conn_string(
                     str(self.settings.data_dir / "source_checkpoints.sqlite")
                 ) as saver:
@@ -1279,7 +1435,10 @@ class SourceService:
                     prior_config = (_request_checkpoint(case["id"], request, *prior_read)
                                     if prior_read else None)
                     graph = build_source_graph(
-                        batch.get, assessor, saver, prior_config=prior_config,
+                        lambda req, chunks: enriched(req, batch.get(req, chunks)),
+                        assessor, saver, prior_config=prior_config,
+                        followup=lambda req, query: enriched(req, batch.followup(req, query)),
+                        review_external=secop.review,
                         check_scope=check_scope,
                         independent_ocr_read=run["reader_policy"]["independent_ocr_read"])
                     try:
@@ -1293,12 +1452,20 @@ class SourceService:
                             )
                             finding = graph.invoke(initial, config)["finding"]
                         check_scope()
+                        finding = secop.annotate(request, finding)
                         scoped_request = catalog_audit(
-                            request, finding, catalog, chunks=chunks, view=audit_view,
+                            request, finding, catalog, chunks=audit_chunks, view=audit_view,
                             retrieval_error=semantic.warning,
                         )
                         finding = apply_evidence_contract(scoped_request, finding,
                                                           applications=applications)
+                        from .tabular_answers import attach_tables
+
+                        finding = attach_tables(
+                            self.library, {**request, "secop_received_date": received_date},
+                            finding, input_sha=case.get("sha256"), staged=secop.staged,
+                        )
+                        check_scope()
                         if self.verifications:
                             records = []
                             for declaration in finding.get("verifications", []):
@@ -1315,12 +1482,14 @@ class SourceService:
                             ))}
                         return finding
                     except Exception as exc:
-                        return failed_finding(request["id"], exc)
+                        return secop.annotate(request, failed_finding(request["id"], exc))
 
-            outstanding = [r for r in requests if r["id"] not in retained_ids]
+            # Los lectores locales no deben quedar en cola tras una espera de red.
+            outstanding.sort(key=lambda r: secop.requested(r["id"]))
             with (
                 ParallelSearch(
-                    self.search_workers, outstanding, locate, check_scope=check_scope
+                    self.search_workers, outstanding, locate, check_scope=check_scope,
+                    generation=run["index_generation"],
                 ) as batch,
                 ThreadPoolExecutor(
                     max_workers=concurrency, thread_name_prefix="source-request"
@@ -1356,6 +1525,8 @@ class SourceService:
                     run["retrieval_warning"] = semantic.warning
                     run["retrieval_progress"] = {"phase": "searching", **semantic.diagnostics}
                     fill_slots()
+            self._publish_secop(case, run, secop, check_scope)
+            run["secop_pending"] = {}
             errors = sum(f["status"] == "error" for f in run["results"])
             run.update(
                 status="error" if errors else "ready",
@@ -1366,6 +1537,8 @@ class SourceService:
             )
             run["retrieval_progress"]["phase"] = "completed"
         except Exception as exc:
+            if secop is not None and secop.staged:
+                run.update(results=[], shared_checks=[], completed_count=0, secop_pending={})
             run.update(status="error", error=user_error(exc))
         finally:
             try:
@@ -1377,6 +1550,8 @@ class SourceService:
                     self.library.save_run(run)
             finally:
                 try:
+                    if secop is not None:
+                        secop.close()
                     if search is not None and hasattr(search, "close"):
                         search.close()
                     if owned_ocr_verifier is not None:

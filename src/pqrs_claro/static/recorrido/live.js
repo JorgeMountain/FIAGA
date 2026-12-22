@@ -4,6 +4,7 @@ import {createReviewDraftStore,restoreDraft,draftPreview,draftEnvelope,downloada
 import {createFinal} from './live-document.js?v=approval-progress1';
 import {renderAnalysis} from './analysis-progress.js?v=20260911-preview';
 import {esc} from './views.js';
+import {requestSecopPanel,secopLink} from './secop-lookups.js';
 import {watchPreparation} from './library-progress.js';
 import {renderCaseNavigation} from './live-case-navigation.js?v=phase2';
 import {createProposalPanel} from './live-proposal.js?v=20260919-supports';
@@ -240,16 +241,16 @@ export function createLive({open,close,notice,releaseDemo,showMail,onBrowse,onPr
     if(current?.id!==row.case_id)return;
     await savedResponse(row);
   }});
-  async function openExternalSearch(requestId,provider='secop_ii'){
+  async function openExternalSearch(requestId,provider='secop_ii',refine=false){
     const caseId=current?.id;
-    if(!caseId||!requestId)return;
+    if(!caseId||!requestId||mapping.stale||mapping.scope_revoked)return;
     open('Verificación externa · SECOP II',`<div class="external-search-panel">
-      <p class="external-search-help">Consulta contratos oficiales en SECOP II (datos.gov.co) e incorpora el registro como respaldo trazable del expediente.</p>
+      <p class="external-search-help">${refine?'La verificación automática quedó pendiente. Si conoces el ID oficial, puedes comprobarlo aquí.':'Consulta contratos oficiales en SECOP II (datos.gov.co) e incorpora el registro como respaldo trazable del expediente.'}</p>
       <form id="external-search-form" class="external-search-bar">
         <input id="external-search-query" type="search" maxlength="240" placeholder="Código SECOP (ej. CO1.PCCNTR.5104655), contrato o palabra clave" aria-label="Término de búsqueda en SECOP II">
         <button type="submit" class="primary">Buscar</button>
       </form>
-      <div id="external-search-results" role="status" aria-live="polite"><span class="source-loading"><span class="source-spinner" aria-hidden="true"></span>Consultando SECOP II…</span></div>
+      <div id="external-search-results" role="status" aria-live="polite"></div>
     </div>`,{eyebrow:'FUENTE EXTERNA OFICIAL'});
     const form=document.querySelector('#external-search-form');
     const input=document.querySelector('#external-search-query');
@@ -280,8 +281,8 @@ export function createLive({open,close,notice,releaseDemo,showMail,onBrowse,onPr
           </dl>
           <p class="external-object">${esc(item.fields?.object||'')}</p>
           <div class="external-result-actions">
-            <button type="button" class="primary" data-external-import="${esc(item.external_id)}">Incorporar como respaldo</button>
-            <a href="${esc(item.url)}" target="_blank" rel="noopener">Abrir en SECOP II ↗</a>
+            ${item.external_id?`<button type="button" class="primary" data-external-import="${esc(item.external_id)}">Incorporar como respaldo</button>`:'<span>Falta el ID oficial del contrato.</span>'}
+            ${secopLink(item.url,'Abrir en SECOP II')}
           </div>
         </article>`).join('');
         resultsBox.querySelectorAll('[data-external-import]').forEach(btn=>{
@@ -313,8 +314,17 @@ export function createLive({open,close,notice,releaseDemo,showMail,onBrowse,onPr
         resultsBox.innerHTML=`<p role="alert">${esc(err.message)}</p>`;
       }
     };
-    form.onsubmit=event=>{event.preventDefault();void runSearch(input.value.trim());};
-    await runSearch('');
+    form.onsubmit=event=>{
+      event.preventDefault();
+      const query=input.value.trim();
+      if(refine&&!/^CO1\.PCCNTR\.?\d{5,12}$/i.test(query)){
+        resultsBox.textContent='Indica el ID oficial completo, por ejemplo CO1.PCCNTR.5104655.';
+        return;
+      }
+      void runSearch(query);
+    };
+    if(refine)input.focus();
+    else await runSearch('');
   }
   async function confirmFiagaPending(requestId,pendingIds,{reopen=false,choice='',note='',expectedRevision=null}={}){
     const caseId=current?.id;
@@ -441,14 +451,19 @@ else if(step===2){view.innerHTML=workspace()?responses(current,job.status?job:{s
   function updateSourcePanel(){
     const panel=document.querySelector('#live-source-detail');
     if(!panel||panel.dataset.case!==current?.id)return;
+    if(mapping.stale||mapping.scope_revoked||mapping.status==='stale'){
+      panel.textContent='Actualiza la búsqueda para consultar las fuentes vigentes.';
+      return;
+    }
+    const secop=requestSecopPanel(mapping,panel.dataset.request,current.id,{stale:job.stale});
     const finding=mapping.results?.find(f=>f.request_id===panel.dataset.request);
     const state=mapping.request_states?.[panel.dataset.request];
     const searching=mapping.status==='running'||(job.status==='running'&&job.stage==='sources');
     if(!finding&&searching){
-      panel.innerHTML=state==='searching'?'<p class="source-loading" role="status"><span class="source-spinner" aria-hidden="true"></span>Buscando fuentes para esta solicitud…</p>':'<p role="status">En espera de un turno para buscar fuentes. El resultado aparecerá aquí.</p>';
+      panel.innerHTML=secop+(state==='searching'?'<p class="source-loading" role="status"><span class="source-spinner" aria-hidden="true"></span>Buscando fuentes para esta solicitud…</p>':'<p role="status">En espera de un turno para buscar fuentes. El resultado aparecerá aquí.</p>');
       return;
     }
-    panel.innerHTML=(finding?.summary?`<p ${finding.status==='error'?'class="alert" role="alert"':''}>${esc(finding.summary)}</p>`:'')+(finding?.supports?.length?supports(finding.supports,current.id):finding?.status==='error'?'':'<p>Todavía no hay pasajes seleccionados para esta solicitud.</p>');
+    panel.innerHTML=secop+(finding?.summary?`<p ${finding.status==='error'?'class="alert" role="alert"':''}>${esc(finding.summary)}</p>`:'')+(finding?.supports?.length?supports(finding.supports,current.id):finding?.status==='error'?'':'<p>Todavía no hay pasajes seleccionados para esta solicitud.</p>');
   }
   function adapt(){
     data={...current,...current.identification,original_url:path('/original'),requests:(current.identification?.requests||[]).map(r=>({...r,request_id:r.id,original_marks:r.source_refs.map(ref=>({...ref,rectangles:[]}))})),original_pages:current.pages.map(p=>({...p,width:612,height:792,image:path(`/pages/${p.number}.png`)}))};
@@ -882,14 +897,16 @@ else if(step===2){view.innerHTML=workspace()?responses(current,job.status?job:{s
         if(!decision||!initialReady(initial))break;
         const caseId=current.id;initialActionError='';
         try{
-          const result=await confirmAndPrepare({saved:b.dataset.action==='live-initial-confirm'&&canPrepare()?initial:null,decision,report:initial.report,
+          const saved=b.dataset.action==='live-initial-confirm'&&canPrepare()?initial:null;
+          const result=await confirmAndPrepare({saved,decision,report:initial.report,
             save:body=>api(`/api/cases/${caseId}/initial-review/decision`,body,'PUT'),
             onSaved:value=>{try{draftStore.clear(caseId);}catch{notice('La revisión quedó confirmada. No se pudo retirar la copia del borrador de este navegador.');}if(current?.id===caseId){initial=value;initialForm=null;savedDraft=null;draftMessage='';draftProblem=false;}},
             onPreparing:()=>{if(current?.id===caseId){step=2;job={status:'starting'};render();}},
             prepare:async()=>{
               const [latest,existing]=await Promise.all([api(`/api/cases/${caseId}`),api(`/api/cases/${caseId}/preparation`)]);
               if(current?.id===caseId){current=latest;adapt();}
-              if(!existing.stale&&['running','ready','waiting_review'].includes(existing.status))return existing;
+              // Una decisión nueva vuelve a evaluar SECOP II. Navegar a una revisión guardada no.
+              if(existing.status==='running'||saved&&!existing.stale&&['ready','waiting_review'].includes(existing.status))return existing;
               return api(`/api/cases/${caseId}/preparation`,{version:latest.version});
             }});
           if(current?.id!==caseId)break;
@@ -933,7 +950,7 @@ else if(step===2){view.innerHTML=workspace()?responses(current,job.status?job:{s
       }
       case 'fiaga-confirm-all-pending':await confirmFiagaPending(data.requests[index].id,preCapturedPendingIds||[],{expectedRevision:preCapturedRevision});break;
       case 'fiaga-reopen-pending':await confirmFiagaPending(data.requests[index].id,[b.dataset.pending],{reopen:true,expectedRevision:preCapturedRevision});break;
-      case 'fiaga-external-search':await openExternalSearch(data.requests[index].id,b.dataset.provider||'secop_ii');break;
+      case 'fiaga-external-search':await openExternalSearch(data.requests[index].id,b.dataset.provider||'secop_ii',b.dataset.refineSecop==='true');break;
       case 'live-pending-history':await pendingActions.history(data.requests[index].id);break;
       case 'live-proposal':await proposals.show(data.requests[index].id);break;
       case 'live-edit':await editor.edit(data.requests[index].id);break;

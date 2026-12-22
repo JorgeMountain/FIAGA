@@ -22,10 +22,10 @@ function localDate() {
   const date = new Date();
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
-function blankForm(defaults) {
+function blankForm(defaults, attachments = []) {
   return {
     prepared_by: "",
-    attachment_source_ids: [],
+    attachment_source_ids: [...attachments],
     metadata: {
       institution: defaults.institution || "",
       department: defaults.department || "",
@@ -146,7 +146,7 @@ export function createOffice({
     if (!quiet) refresh(s);
     try {
       s.data = await api(path(s));
-      if (!s.form) s.form = blankForm(s.data.defaults || {});
+      if (!s.form) s.form = blankForm(s.data.defaults || {}, s.data.attachment_source_ids);
       if (s.data.letterhead) {
         for (const name of ["institution", "department"]) {
           if (typeof s.data.defaults?.[name] === "string")
