@@ -7,9 +7,10 @@ from collections import defaultdict
 from contextlib import closing
 from pathlib import Path
 
+from pqrs_claro.dossier_links import LINK_TABLE
 from pqrs_claro.financial_pages import _FIELDS, _ID, _INSTRUMENT, _NUM, _SEP
 from pqrs_claro.financial_sheets import _kind
-from pqrs_claro.wave3_financial import _readonly
+from pqrs_claro.ingestion.financial import _readonly
 from scripts.wave2_eval import _reference, read
 
 
@@ -97,9 +98,9 @@ def references(folder, previous, audit, pilot):
         bridge = {
             ref
             for (ref,) in m.execute(
-                """SELECT DISTINCT c.ref FROM wave3_links a
-                JOIN wave3_links b ON a.kind=b.kind AND a.ref=b.ref AND a.doc_id!=b.doc_id
-                JOIN wave3_links c ON c.doc_id=b.doc_id AND c.kind='secop_id'
+                f"""SELECT DISTINCT c.ref FROM {LINK_TABLE} a
+                JOIN {LINK_TABLE} b ON a.kind=b.kind AND a.ref=b.ref AND a.doc_id!=b.doc_id
+                JOIN {LINK_TABLE} c ON c.doc_id=b.doc_id AND c.kind='secop_id'
                 JOIN document_locations l ON c.doc_id=l.doc_id AND l.is_active=1
                 WHERE a.doc_id IN (SELECT value FROM json_each(?))
                 AND l.collection_id IN (SELECT value FROM json_each(?))""",

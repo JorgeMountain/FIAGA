@@ -12,8 +12,8 @@ from contextlib import closing
 from pathlib import Path
 
 from .corpus_vectors import _stamp
+from .dossier_links import _ELIGIBLE, _eligible_location
 from .sap_types import Entry
-from .wave3_dossiers import _ELIGIBLE, _eligible_location
 
 VERSION = "sap-2"
 FILENAME = "sap_links.sqlite"

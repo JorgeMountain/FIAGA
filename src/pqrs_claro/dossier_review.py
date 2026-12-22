@@ -9,12 +9,12 @@ from contextlib import closing
 from datetime import date
 
 from .financial_cache import VerifiedCache, scope_key
+from .ingestion.financial import _flat, _private
 from .retrieval_local import _role, _secop_ids
 from .sap_index import _read
 from .sap_review import _iso, _targets, _visible
 from .sap_tables import contract_ref
 from .sap_types import Entry
-from .wave3_financial import _flat, _private
 
 _CACHE = VerifiedCache()
 _START = re.compile(r"\bfecha de inicio del contrato\s+(\d\d?)/(\d\d?)/(\d{4})\b", re.I)

@@ -16,9 +16,9 @@ from pathlib import Path
 
 from .corpus_entities import fold_ascii
 from .corpus_text import open_corpus_text
+from .dossier_links import _literal
 from .sap_types import Entry
 from .tabular_engine import parse_amount, parse_date
-from .wave3_dossiers import _literal
 
 # La consulta FTS solo escoge bloques candidatos. Todo identificador vuelve a
 # extraerse de la cita literal después de la verificación de su SHA-256.

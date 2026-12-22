@@ -12,8 +12,8 @@ from statistics import median
 from pqrs_claro.corpus_master import open_corpus_master
 from pqrs_claro.corpus_tabular import open_tabular_store
 from pqrs_claro.corpus_text import open_corpus_text
+from pqrs_claro.dossier_links import LINK_TABLE, find_related, rebuild_links
 from pqrs_claro.retrieval_local import DossierQuery
-from pqrs_claro.wave3_dossiers import find_related, rebuild_links
 
 
 def _financial_sources(master, allowed, input_sha):
@@ -89,7 +89,7 @@ def evaluate(corpus, previous, audit, pilot):
         pilot_counts = Counter()
         pilot_docs = set()
         pilot_hits = set()
-        for did, kind in master.execute("SELECT doc_id,kind FROM wave3_links"):
+        for did, kind in master.execute(f"SELECT doc_id,kind FROM {LINK_TABLE}"):
             if did in pilot_ids:
                 pilot_counts[kind] += 1
                 pilot_docs.add(did)

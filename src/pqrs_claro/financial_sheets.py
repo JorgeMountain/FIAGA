@@ -27,7 +27,7 @@ from .corpus_tabular import (
     _resolve_workbook_sheets,
     extract_xlsx_file,
 )
-from .wave3_financial import _flat, _private, _readonly, _rows
+from .ingestion.financial import _flat, _private, _readonly, _rows
 
 # No se permite texto libre ni el campo genérico «referencia» de SAP.
 _FIELDS = {

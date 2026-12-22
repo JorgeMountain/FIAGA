@@ -15,9 +15,9 @@ from contextlib import closing
 from pathlib import Path
 
 from .corpus_tabular import open_tabular_store
+from .ingestion.financial import _flat
 from .sap_types import Entry
 from .tabular_engine import parse_amount, parse_date
-from .wave3_financial import _flat
 
 
 def _norm(s):

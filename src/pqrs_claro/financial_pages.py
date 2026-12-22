@@ -17,10 +17,10 @@ from contextlib import closing
 from pathlib import Path
 
 from .corpus_text import extract_document_file
-from .wave2_convert import converted_path
-from .wave2_integrate import _transcript_hash
-from .wave2_ocr import iter_outcomes
-from .wave3_financial import _flat, _private, _readonly, _rows
+from .ingestion.conversion import converted_path
+from .ingestion.financial import _flat, _private, _readonly, _rows
+from .ingestion.integration import _transcript_hash
+from .ingestion.ocr import iter_outcomes
 
 # Lista positiva. No guardar una oración libre por el solo hecho de incluir «pago».
 # Los grupos describen campos completos con su etiqueta, jamás posiciones relativas.
