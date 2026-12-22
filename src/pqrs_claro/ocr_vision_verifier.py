@@ -29,7 +29,8 @@ from .performance_metrics import metrics_http_client
 
 logger = logging.getLogger(__name__)
 
-_PROMPT_VERSION = "ocr_vision_v2"
+_PROMPT_VERSION = "ocr_vision_v3"
+MAX_VISION_CHARS = 4000
 
 _VISION_INSTRUCTIONS = (
     "Eres un verificador jurídico-documental de OCR para la Facultad de Ingeniería (UdeA). "
@@ -188,21 +189,45 @@ class OcrVisionVerifier:
                 (key, source_sha256, page_number, self.model, json.dumps(verdict), now_iso),
             )
 
-    def _verify_one(
+    @staticmethod
+    def _split_quote_parts(quote: str, max_chars: int = MAX_VISION_CHARS) -> list[str]:
+        """Divide una cita larga en partes completas sin omitir ningún sufijo."""
+        if len(quote) <= max_chars:
+            return [quote]
+        parts: list[str] = []
+        remaining = quote
+        while remaining:
+            if len(remaining) <= max_chars:
+                parts.append(remaining)
+                break
+            cut = remaining.rfind("\n", 0, max_chars)
+            if cut < max_chars // 2:
+                cut = max_chars
+            else:
+                cut += 1
+            parts.append(remaining[:cut])
+            remaining = remaining[cut:]
+        return parts
+
+    def _verify_part(
         self,
         title: str,
         page_number: int,
-        quote: str,
+        part_text: str,
         image_b64: str,
+        *,
+        part_index: int = 1,
+        total_parts: int = 1,
     ) -> dict[str, Any] | None:
         client = self._get_client()
+        part_label = f" (parte {part_index} de {total_parts})" if total_parts > 1 else ""
         user_content: list[dict[str, Any]] = [
             {
                 "type": "input_text",
                 "text": (
                     f"Documento: {title}\n"
-                    f"Página: {page_number}\n\n"
-                    f"Transcripción OCR a verificar:\n{quote[:4000]}"
+                    f"Página: {page_number}{part_label}\n\n"
+                    f"Transcripción OCR a verificar:\n{part_text}"
                 ),
             },
             {
@@ -225,6 +250,60 @@ class OcrVisionVerifier:
         except (OpenAIError, Exception) as exc:
             logger.warning("Cotejo OCR con Vision omitido por error: %s", exc)
             return None
+
+    def _verify_one(
+        self,
+        title: str,
+        page_number: int,
+        quote: str,
+        image_b64: str,
+    ) -> dict[str, Any] | None:
+        parts = self._split_quote_parts(quote)
+        total = len(parts)
+        part_verdicts: list[dict[str, Any]] = []
+        for idx, part in enumerate(parts, 1):
+            verdict = self._verify_part(
+                title,
+                page_number,
+                part,
+                image_b64,
+                part_index=idx,
+                total_parts=total,
+            )
+            if verdict is None:
+                return None
+            part_verdicts.append(verdict)
+            if (
+                verdict.get("status") != "verified"
+                or verdict.get("mismatches")
+                or float(verdict.get("confidence", 0.0)) < self.min_confidence
+            ):
+                break
+
+        all_examined = len(part_verdicts) == total
+        all_verified = all_examined and all(
+            v.get("status") == "verified"
+            and not v.get("mismatches")
+            and float(v.get("confidence", 0.0)) >= self.min_confidence
+            for v in part_verdicts
+        )
+        mismatches = [m for v in part_verdicts for m in (v.get("mismatches") or [])]
+        if all_verified:
+            status = "verified"
+        elif any(v.get("status") == "unreadable_or_mismatch" for v in part_verdicts):
+            status = "unreadable_or_mismatch"
+        else:
+            status = "minor_typos"
+        return {
+            "status": status,
+            "confidence": min(float(v.get("confidence", 0.0)) for v in part_verdicts),
+            "mismatches": mismatches,
+            "summary": " ".join(
+                str(v.get("summary") or "").strip() for v in part_verdicts if v.get("summary")
+            ).strip(),
+            "parts_verified": len(part_verdicts),
+            "parts_total": total,
+        }
 
     def verify_candidates(
         self,

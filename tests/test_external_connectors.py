@@ -21,6 +21,7 @@ _SAMPLE_SECOP_ROW = {
     "nombre_entidad": "UPME",
     "nit_entidad": "830000282",
     "proveedor_adjudicado": "UNIVERSIDAD DE ANTIOQUIA",
+    "tipodocproveedor": "NIT",
     "documento_proveedor": "890980040",
     "estado_contrato": "terminado",
     "tipo_de_contrato": "Otro",
@@ -87,6 +88,21 @@ def test_extract_suggested_secop_query_prioritizes_secop_and_contract_codes():
         extract_suggested_secop_query("Acta de cierre convenio 21340003-0007-2022")
         == "21340003-0007-2022"
     )
+    # Hallazgo #02: sin código contractual y con introducción larga (>120 chars) + correo,
+    # omite datos personales/fórmulas y conserva entidad, objeto contractual y año.
+    long_intro = (
+        "Medellín, 21 de diciembre de 2026. Respetados señores Decanatura. "
+        "Mi nombre es Ana María Gómez, C.C. 1020304050, correo de notificación "
+        "ana.gomez@ejemplo.invalid. En ejercicio del derecho fundamental de petición "
+        "consagrado en el artículo 23 y la Ley 1755 de 2015, solicito comedidamente "
+        "informar el estado y objeto del convenio interadministrativo con el Ministerio "
+        "de Ambiente para restauración ecológica de microcuencas en Bajo Cauca suscrito en 2024."
+    )
+    suggested = extract_suggested_secop_query(long_intro)
+    assert "ana.gomez@ejemplo.invalid" not in suggested.lower()
+    assert "1020304050" not in suggested
+    assert "restauración" in suggested.lower() or "restauracion" in suggested.lower()
+    assert "2024" in suggested
 
 
 def test_secop_connector_normalizes_public_fields_and_strips_personal_ids():
@@ -110,6 +126,24 @@ def test_secop_connector_normalizes_public_fields_and_strips_personal_ids():
     assert "18520058" not in item["evidence_text"]
     assert "Persona Natural Prueba" not in item["evidence_text"]
     assert "FECOC+" in item["evidence_text"]
+    assert "(NIT 890980040)" in item["evidence_text"]
+
+    # Hallazgo #15: persona natural (cédula) o tipo no-NIT jamás se rotula ni expone como NIT.
+    natural_row = {
+        **_SAMPLE_SECOP_ROW,
+        "id_contrato": "CO1.PCCNTR.9999999",
+        "proveedor_adjudicado": "MARIA PEREZ",
+        "tipodocproveedor": "Cédula de Ciudadanía",
+        "documento_proveedor": "1012345678",
+    }
+    conn_nat = SecopIIConnector(
+        http_get=lambda url, *, params, headers, timeout: SimpleNamespace(
+            status_code=200, json=lambda: [natural_row]
+        )
+    )
+    nat_item = conn_nat.search("CO1.PCCNTR.9999999")[0]
+    assert "1012345678" not in nat_item["evidence_text"]
+    assert "NIT 1012345678" not in nat_item["evidence_text"]
 
     # Variante sin punto normaliza a CO1.PCCNTR.<num> y búsquedas abiertas siempre acotan a UdeA.
     seen_fallback: list[dict] = []
@@ -378,3 +412,341 @@ def test_external_import_reprepares_only_targeted_request_without_redrafting_oth
         assert len(rev_after["P2"]["paragraphs"]) == 1
         assert rev_after["P2"]["pending"] == []
         assert rev_after["P2"]["stale"] is False
+
+        # Hallazgo #20: re-importar el mismo contrato sin cambios detecta duplicado exacto
+        # y un cambio real en SECOP II crea versión 2 bajo el mismo document_id.
+        imp_dup = client.post(
+            f"/api/cases/{cid}/external/import",
+            json={
+                "provider": "secop_ii",
+                "external_id": "CO1.PCCNTR.5104655",
+                "request_id": "P2",
+                "reprepare": False,
+            },
+        )
+        assert imp_dup.status_code == 201, imp_dup.text
+        assert imp_dup.json()["duplicate"] is True
+        assert imp_dup.json()["source_id"] == imp.json()["source_id"]
+        assert imp_dup.json()["document_id"] == imp.json()["document_id"]
+
+        # Hallazgo #10: si cambia la vigencia de la fuente de P1 (sin cambiar archivo ni SHA),
+        # actualizar P2 NO puede conservar hallazgos obsoletos de P1.
+        norm_src = next(s for s in app.state.library.list(cid) if s["title"] == "Norma Base")
+        app.state.library.review(
+            norm_src["id"],
+            validity="current",
+            review_note="Confirmada vigente.",
+            reviewed_by="QA",
+        )
+        imp_after_meta = client.post(
+            f"/api/cases/{cid}/external/import",
+            json={
+                "provider": "secop_ii",
+                "external_id": "CO1.PCCNTR.5104655",
+                "request_id": "P2",
+                "reprepare": True,
+            },
+        )
+        assert imp_after_meta.status_code == 201, imp_after_meta.text
+        wait_prep(client, cid)
+        assert assessor.calls["P1"] == 2
+
+
+def test_single_request_case_redrafts_on_secop_import_and_versions_updates(tmp_path: Path):
+    """Hallazgos #09 y #20: 1 sola petición re-redacta con SECOP II y versiona cambios."""
+    import time
+    from collections import Counter
+
+    from test_draft_service_api import FakeDraftEngine
+
+    state = {"row": dict(_SAMPLE_SECOP_ROW)}
+
+    def fake_get(url, *, params, headers, timeout):
+        return SimpleNamespace(status_code=200, json=lambda: [state["row"]])
+
+    class SingleAssessor:
+        def __init__(self):
+            self.calls = Counter()
+
+        def assess(self, request, candidates):
+            self.calls[request["id"]] += 1
+            secop = next((c for c in candidates if "SECOP II" in c["title"]), None)
+            chosen = secop or candidates[0]
+            return {
+                "request_id": request["id"],
+                "status": "references_found",
+                "summary": "Respaldo encontrado.",
+                "supports": [{**chosen, "reason": "Soporte.", "role": "fact"}],
+                "missing": [],
+                "warnings": [],
+            }
+
+    class DistinctDraftEngine(FakeDraftEngine):
+        def write(self, request, finding, plan):
+            self.visit("write", request)
+            titles = ", ".join(s["title"] for s in finding["supports"])
+            return {
+                "status": "needs_review",
+                "paragraphs": [
+                    {
+                        "text": f"Respuesta generada con: {titles}.",
+                        "cited_chunk_ids": [s["chunk_id"] for s in finding["supports"]],
+                    }
+                ],
+                "pending": [],
+            }
+
+    assessor = SingleAssessor()
+    draft_engine = DistinctDraftEngine()
+    connector = SecopIIConnector(http_get=fake_get)
+    app = create_app(
+        Settings(
+            data_dir=tmp_path / "data",
+            api_key="",
+            draft_with_advisory_checks=True,
+        ),
+        extractor=PDFExtractor(),
+        identifier=_SecopTestIdentifier(),
+        source_assessor=assessor,
+        draft_engine=draft_engine,
+        external_connectors={"secop_ii": connector},
+    )
+
+    def wait_prep(client, cid):
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            job = client.get(f"/api/cases/{cid}/preparation").json()
+            if job.get("status") not in {"running", "queued"}:
+                return job
+            time.sleep(0.1)
+        raise AssertionError("Preparation timed out")
+
+    with TestClient(app) as client:
+        case = client.post(
+            "/api/cases",
+            files={"file": ("peticion_unica.pdf", _petition_pdf(), "application/pdf")},
+        ).json()
+        cid = case["id"]
+        app.state.library.add(
+            "borrador_interno.txt",
+            "Registro interno preliminar CO1.PCCNTR.5104655.".encode(),
+            title="Registro preliminar",
+            origin="Repositorio QA",
+            category="case_evidence",
+            case_id=cid,
+        )
+        app.state.service.run(cid)
+        cur = client.get(f"/api/cases/{cid}").json()
+        cur = client.post(f"/api/cases/{cid}/confirm", json={"version": cur["version"]}).json()
+        prep1 = client.post(
+            f"/api/cases/{cid}/preparation", json={"version": cur["version"]}
+        )
+        assert prep1.status_code in (200, 202)
+        assert wait_prep(client, cid)["status"] == "ready"
+        assert assessor.calls["P1"] == 1
+        assert draft_engine.calls[("P1", "write")] == 1
+        rev1 = client.get(f"/api/cases/{cid}/review").json()["requests"][0]
+        first_text = rev1["paragraphs"][0]["text"]
+        assert "Registro preliminar" in first_text
+
+        # Incorporar SECOP II en 1 sola petición DEBE re-redactar con la constancia nueva.
+        imp1 = client.post(
+            f"/api/cases/{cid}/external/import",
+            json={
+                "provider": "secop_ii",
+                "external_id": "CO1.PCCNTR.5104655",
+                "request_id": "P1",
+                "reprepare": True,
+            },
+        )
+        assert imp1.status_code == 201, imp1.text
+        assert wait_prep(client, cid)["status"] == "ready"
+        assert assessor.calls["P1"] == 2
+        assert draft_engine.calls[("P1", "write")] == 2
+        second_text = client.get(f"/api/cases/{cid}/review").json()["requests"][0]["paragraphs"][0][
+            "text"
+        ]
+        assert "SECOP II" in second_text
+
+        # Si el registro en SECOP II cambia, crea versión 2 bajo el mismo document_id.
+        state["row"] = {**_SAMPLE_SECOP_ROW, "estado_contrato": "liquidado"}
+        imp2 = client.post(
+            f"/api/cases/{cid}/external/import",
+            json={
+                "provider": "secop_ii",
+                "external_id": "CO1.PCCNTR.5104655",
+                "request_id": "P1",
+                "reprepare": False,
+            },
+        )
+        assert imp2.status_code == 201, imp2.text
+        assert imp2.json()["duplicate"] is False
+        assert imp2.json()["document_id"] == imp1.json()["document_id"]
+        assert imp2.json()["version"] == 2
+
+
+def test_overlapping_secop_imports_queue_followup_target(tmp_path: Path):
+    """Hallazgo #19: dos incorporaciones solapadas encolan y actualizan ambas peticiones."""
+    import threading
+    import time
+    from collections import Counter
+
+    from test_draft_service_api import FakeDraftEngine
+
+    entered_p1 = threading.Event()
+    release_p1 = threading.Event()
+    row_a = dict(_SAMPLE_SECOP_ROW)
+    row_b = {**_SAMPLE_SECOP_ROW, "id_contrato": "CO1.PCCNTR.6528601", "nombre_entidad": "ART"}
+
+    def fake_get(url, *, params, headers, timeout):
+        cid = params.get("id_contrato") or params.get("referencia_del_contrato") or ""
+        return SimpleNamespace(
+            status_code=200,
+            json=lambda: [row_b if "6528601" in cid else row_a],
+        )
+
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        page.insert_text(
+            (50, 70),
+            "1. Convenio CO1.PCCNTR.5104655.\n2. Convenio CO1.PCCNTR.6528601.",
+            fontsize=10,
+        )
+        pdf_bytes = doc.tobytes()
+
+    class TwoSecopIdentifier:
+        def identify(self, pages):
+            return Identification(
+                subject="Dos convenios SECOP",
+                requests=[
+                    Request(
+                        id="P1",
+                        label="1",
+                        title="Convenio 5104655",
+                        description="Datos del convenio CO1.PCCNTR.5104655.",
+                        source_refs=[
+                            SourceRef(
+                                page=1,
+                                line_start=1,
+                                line_end=1,
+                                quote=source_quote(pages, 1, 1, 1),
+                            )
+                        ],
+                    ),
+                    Request(
+                        id="P2",
+                        label="2",
+                        title="Convenio 6528601",
+                        description="Datos del convenio CO1.PCCNTR.6528601.",
+                        source_refs=[
+                            SourceRef(
+                                page=1,
+                                line_start=2,
+                                line_end=2,
+                                quote=source_quote(pages, 1, 2, 2),
+                            )
+                        ],
+                    ),
+                ],
+            )
+
+    class BlockingAssessor:
+        def __init__(self):
+            self.calls = Counter()
+
+        def assess(self, request, candidates):
+            self.calls[request["id"]] += 1
+            if request["id"] == "P1" and self.calls["P1"] == 2:
+                entered_p1.set()
+                assert release_p1.wait(10)
+            chosen = next((c for c in candidates if "SECOP II" in c["title"]), candidates[0])
+            return {
+                "request_id": request["id"],
+                "status": "references_found",
+                "summary": "OK",
+                "supports": [{**chosen, "reason": "Soporte.", "role": "fact"}],
+                "missing": [],
+                "warnings": [],
+            }
+
+    assessor = BlockingAssessor()
+    draft_engine = FakeDraftEngine()
+    app = create_app(
+        Settings(data_dir=tmp_path / "data", api_key="", draft_with_advisory_checks=True),
+        extractor=PDFExtractor(),
+        identifier=TwoSecopIdentifier(),
+        source_assessor=assessor,
+        draft_engine=draft_engine,
+        external_connectors={"secop_ii": SecopIIConnector(http_get=fake_get)},
+    )
+
+    def wait_idle(client, cid):
+        deadline = time.time() + 25
+        while time.time() < deadline:
+            job = client.get(f"/api/cases/{cid}/preparation").json()
+            if (
+                job.get("status") not in {"running", "queued"}
+                and cid not in app.state.preparation.active
+                and cid not in app.state.preparation.wake_requests
+            ):
+                return job
+            time.sleep(0.1)
+        raise AssertionError("Preparation timed out")
+
+    with TestClient(app) as client:
+        case = client.post(
+            "/api/cases",
+            files={"file": ("dos_secop.pdf", pdf_bytes, "application/pdf")},
+        ).json()
+        cid = case["id"]
+        app.state.library.add(
+            "base.txt",
+            "Registro base de convenios 5104655 y 6528601.".encode(),
+            title="Base",
+            origin="QA",
+            category="case_evidence",
+            case_id=cid,
+        )
+        app.state.service.run(cid)
+        cur = client.get(f"/api/cases/{cid}").json()
+        cur = client.post(f"/api/cases/{cid}/confirm", json={"version": cur["version"]}).json()
+        client.post(f"/api/cases/{cid}/preparation", json={"version": cur["version"]})
+        assert wait_idle(client, cid)["status"] == "ready"
+
+        # Importación 1 (P1) entra y queda bloqueada en el evaluador.
+        imp1 = client.post(
+            f"/api/cases/{cid}/external/import",
+            json={
+                "provider": "secop_ii",
+                "external_id": "CO1.PCCNTR.5104655",
+                "request_id": "P1",
+                "reprepare": True,
+            },
+        )
+        assert imp1.status_code == 201
+        assert entered_p1.wait(10)
+
+        # Importación 2 (P2) llega mientras P1 sigue activa: debe encolarse y luego ejecutarse.
+        try:
+            imp2 = client.post(
+                f"/api/cases/{cid}/external/import",
+                json={
+                    "provider": "secop_ii",
+                    "external_id": "CO1.PCCNTR.6528601",
+                    "request_id": "P2",
+                    "reprepare": True,
+                },
+            )
+            assert imp2.status_code == 201
+            assert imp2.json()["preparation_queued"] is True
+        finally:
+            release_p1.set()
+
+        assert wait_idle(client, cid)["status"] == "ready"
+        assert assessor.calls["P1"] >= 2
+        assert assessor.calls["P2"] == 2
+        final_rev = {
+            r["request_id"]: r for r in client.get(f"/api/cases/{cid}/review").json()["requests"]
+        }
+        assert any("SECOP II" in s["title"] for s in final_rev["P1"]["available_supports"])
+        assert any("SECOP II" in s["title"] for s in final_rev["P2"]["available_supports"])

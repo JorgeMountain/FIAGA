@@ -180,12 +180,18 @@ def _ensure_audit_table(conn: sqlite3.Connection) -> None:
             doc_id TEXT NOT NULL,
             prev_validity TEXT NOT NULL,
             new_validity TEXT NOT NULL,
+            validity_origin TEXT NOT NULL DEFAULT 'inferred',
             reason TEXT NOT NULL,
             related_doc_ids_json TEXT NOT NULL,
             curated_at TEXT NOT NULL
         )
         """
     )
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(validity_audit)")}
+    if "validity_origin" not in cols:
+        conn.execute(
+            "ALTER TABLE validity_audit ADD COLUMN validity_origin TEXT NOT NULL DEFAULT 'inferred'"
+        )
 
 
 def curate_normative_validity(
@@ -292,10 +298,16 @@ def curate_normative_validity(
             ident = norm_identities.get(did)
 
             new_val = "unknown"
+            origin = "inferred"
             reason = "unclassified_normative_document"
             related: list[str] = []
 
-            if did in superseded_procs:
+            if prev_val == "superseded":
+                # Jamás revertir una decisión previa de vigencia sustituida/derogada.
+                new_val = "superseded"
+                origin = "preserved_human_or_prior"
+                reason = "preserved_prior_superseded_validity"
+            elif did in superseded_procs:
                 new_val = "superseded"
                 reason = "superseded_by_newer_procedure_version"
                 related = superseded_procs[did]
@@ -321,6 +333,7 @@ def curate_normative_validity(
                     "title": title,
                     "prev_validity": prev_val,
                     "new_validity": new_val,
+                    "validity_origin": origin,
                     "reason": reason,
                     "related_doc_ids": related,
                 }
@@ -339,13 +352,14 @@ def curate_normative_validity(
                         )
                     m_conn.execute(
                         "INSERT INTO validity_audit("
-                        "doc_id, prev_validity, new_validity, reason, "
+                        "doc_id, prev_validity, new_validity, validity_origin, reason, "
                         "related_doc_ids_json, curated_at"
-                        ") VALUES (?, ?, ?, ?, ?, ?)",
+                        ") VALUES (?, ?, ?, ?, ?, ?, ?)",
                         (
                             dec["doc_id"],
                             dec["prev_validity"],
                             dec["new_validity"],
+                            dec["validity_origin"],
                             dec["reason"],
                             json.dumps(dec["related_doc_ids"], ensure_ascii=False),
                             now_iso,
@@ -360,7 +374,8 @@ def curate_normative_validity(
                         for did, val in by_doc.items():
                             cur = n_conn.execute(
                                 "UPDATE norm_documents SET catalog_validity = ? "
-                                "WHERE source_id_origen = ? OR document_id = ?",
+                                "WHERE (source_id_origen = ? OR document_id = ?) "
+                                "AND COALESCE(catalog_validity, 'unknown') != 'superseded'",
                                 (val, did, did),
                             )
                             updated_norm_docs += cur.rowcount

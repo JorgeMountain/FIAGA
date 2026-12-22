@@ -573,10 +573,18 @@ def ingest_biblioteca_sqlite(
     uri = f"file:{db_path.as_posix()}?mode=ro"
     src_conn = sqlite3.connect(uri, uri=True)
     try:
+        rows = list(
+            src_conn.execute("SELECT id, document_id, version, body FROM sources").fetchall()
+        )
+        max_version_by_doc: dict[str, int] = {}
+        for sid, doc_id, version, _ in rows:
+            key = str(doc_id or sid)
+            ver = int(version or 1)
+            if ver > max_version_by_doc.get(key, -1):
+                max_version_by_doc[key] = ver
+
         records: list[SourceRecord] = []
-        for sid, doc_id, version, body_raw in src_conn.execute(
-            "SELECT id, document_id, version, body FROM sources"
-        ):
+        for sid, doc_id, version, body_raw in rows:
             body = json.loads(body_raw)
             case_id = body.get("case_id")
             if case_id and not include_case_private:
@@ -587,6 +595,11 @@ def ingest_biblioteca_sqlite(
             filename = body.get("filename") or f"{sid}.pdf"
             ext = normalize_ext(Path(filename).suffix, filename) or ".pdf"
             sha = body.get("sha256") or ""
+            key = str(doc_id or sid)
+            ver = int(version or 1)
+            computed_latest = ver == max_version_by_doc.get(key, ver)
+            if "is_latest" in body:
+                computed_latest = bool(body["is_latest"]) and computed_latest
             records.append(
                 SourceRecord(
                     sha256=sha,
@@ -603,7 +616,7 @@ def ingest_biblioteca_sqlite(
                     lane_hint="normative" if is_norm else None,
                     doc_family_hint="norm" if is_norm else None,
                     catalog_validity=body.get("validity") or "unknown",
-                    is_latest=bool(body.get("is_latest", True)),
+                    is_latest=computed_latest,
                     case_id=case_id,
                     external_id=f"biblioteca:{sid}",
                     source_tags={
@@ -718,6 +731,9 @@ def ingest_otrs_tickets(
             )
         )
 
+        ticket_case_id = str(
+            raw_ticket.get("case_id") or raw_ticket.get("CaseID") or f"otrs:{ticket_number}"
+        ).strip()
         articles = raw_ticket.get("Article") or raw_ticket.get("articles") or []
         if isinstance(articles, dict):
             articles = [articles]
@@ -727,7 +743,10 @@ def ingest_otrs_tickets(
             body_text = str(art.get("Body") or art.get("body") or "").strip()
             art_created = str(art.get("CreateTime") or art.get("created_at") or created)
             sender_type = str(art.get("SenderType") or art.get("sender_type") or "")
-            art_sens = str(art.get("sensitivity") or "case_private")
+            art_sens = str(
+                art.get("sensitivity") or raw_ticket.get("sensitivity") or "case_private"
+            )
+            art_case_id = str(art.get("case_id") or ticket_case_id).strip()
 
             if body_text:
                 canonical_text = f"Asunto: {subject}\n\n{body_text}"
@@ -756,6 +775,7 @@ def ingest_otrs_tickets(
                         unit_or_issuer=queue,
                         doc_date=art_created or None,
                         year=ticket_year,
+                        case_id=art_case_id,
                         external_id=f"otrs:{ticket_id or ticket_number}:art:{art_id}",
                         role_hint="ticket_article",
                         source_tags={
@@ -763,6 +783,7 @@ def ingest_otrs_tickets(
                             "article_id": art_id,
                             "sender_type": sender_type,
                             "state": state,
+                            "origin_case_id": art_case_id,
                         },
                         source_updated_at=art_created or changed or None,
                         inline_text=canonical_text,
@@ -788,7 +809,8 @@ def ingest_otrs_tickets(
                             storage_rel = _relative_under_root(str(lp), attachments_root)
                 if not att_sha:
                     continue
-                att_sens = str(att.get("sensitivity") or "case_private")
+                att_sens = str(att.get("sensitivity") or art_sens)
+                att_case_id = str(att.get("case_id") or art_case_id).strip()
                 att_dossier = ExtractedDossier(
                     dossier_type="otrs_ticket",
                     dossier_key=dossier_key,
@@ -813,12 +835,14 @@ def ingest_otrs_tickets(
                         unit_or_issuer=queue,
                         doc_date=art_created or None,
                         year=ticket_year,
+                        case_id=att_case_id,
                         external_id=f"otrs:{ticket_id or ticket_number}:art:{art_id}:att:{att_idx}",
                         role_hint="ticket_attachment",
                         source_tags={
                             "ticket_number": ticket_number,
                             "article_id": art_id,
                             "state": state,
+                            "origin_case_id": att_case_id,
                         },
                         source_updated_at=art_created or changed or None,
                         extra_entities=(ticket_entity,),

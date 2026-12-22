@@ -43,6 +43,7 @@ def test_schema_init_and_settings_corpus_dir(tmp_path: Path, monkeypatch: pytest
     assert report["total_documents"] == 0
 
     custom_dir = tmp_path / "mi_corpus"
+    monkeypatch.setattr("pqrs_claro.config.ROOT", tmp_path)
     monkeypatch.setenv("PQRS_CLARO_CORPUS_DIR", str(custom_dir))
     monkeypatch.setenv("PQRS_CLARO_DATA_DIR", str(tmp_path / "data"))
     settings = Settings.load()
@@ -593,3 +594,50 @@ def test_verify_catches_pii_leak_tampering(tmp_path: Path):
 
     with pytest.raises(CorpusVerificationError, match="Fuga crítica"):
         verify_corpus_master(db_path)
+
+
+def test_biblioteca_import_computes_is_latest_initially_and_on_resync(tmp_path: Path):
+    """Hallazgo #12: solo la última versión por document_id queda is_latest=1."""
+    bib_db = tmp_path / "biblioteca.sqlite"
+    conn = sqlite3.connect(bib_db)
+    conn.execute(
+        "CREATE TABLE sources (id TEXT, document_id TEXT, version INTEGER, body TEXT, pages TEXT)"
+    )
+    sha_v1 = _sha("norma-v1")
+    sha_v2 = _sha("norma-v2")
+    body_v1 = {
+        "title": "Acuerdo 10",
+        "filename": "acuerdo_10_v1.pdf",
+        "category": "institutional_norm",
+        "collection_id": "normativa-z-p1",
+        "sha256": sha_v1,
+        "validity": "current",
+        "size_bytes": 100,
+    }
+    conn.execute(
+        "INSERT INTO sources VALUES (?, ?, ?, ?, ?)",
+        ("src_v1", "doc_acuerdo_10", 1, json.dumps(body_v1), "[]"),
+    )
+    conn.commit()
+
+    out_db = tmp_path / "corpus_master.sqlite"
+    with CorpusCatalog(out_db) as catalog:
+        ingest_biblioteca_sqlite(catalog, bib_db)
+    with open_corpus_master(out_db, readonly=True) as check:
+        rows1 = dict(check.execute("SELECT sha256, is_latest FROM documents").fetchall())
+    assert rows1 == {sha_v1: 1}
+
+    # Llega v2 para el mismo document_id y se resincroniza: v1 debe pasar a is_latest=0.
+    body_v2 = {**body_v1, "filename": "acuerdo_10_v2.pdf", "sha256": sha_v2}
+    conn.execute(
+        "INSERT INTO sources VALUES (?, ?, ?, ?, ?)",
+        ("src_v2", "doc_acuerdo_10", 2, json.dumps(body_v2), "[]"),
+    )
+    conn.commit()
+    conn.close()
+
+    with CorpusCatalog(out_db) as catalog:
+        ingest_biblioteca_sqlite(catalog, bib_db)
+    with open_corpus_master(out_db, readonly=True) as check:
+        rows2 = dict(check.execute("SELECT sha256, is_latest FROM documents").fetchall())
+    assert rows2 == {sha_v1: 0, sha_v2: 1}

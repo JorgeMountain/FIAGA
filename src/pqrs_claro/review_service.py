@@ -531,11 +531,13 @@ class ReviewService:
                         )
                     )
                 )
+                pending_changed = bool(old and pending != old.get("pending", []))
                 if (
                     old
                     and old["base_fingerprint"] == fingerprint
                     and not old["stale"]
                     and not adopting
+                    and not pending_changed
                 ):
                     continue
                 if old:
@@ -696,12 +698,16 @@ class ReviewService:
                     )
                 if resolution.get("document_decision"):
                     resolution = canonical_document_decision(row, item, resolution)
-                if row.get("pre_draft") and resolution["action"] == "resolved":
-                    selected = [
+                selected = (
+                    [
                         s
                         for s in row["available_supports"]
                         if s["chunk_id"] in resolution["cited_chunk_ids"]
                     ]
+                    if resolution["action"] == "resolved"
+                    else []
+                )
+                if row.get("pre_draft") and resolution["action"] == "resolved":
                     if not selected or resolution["cited_fact_ids"]:
                         raise ValueError(
                             "Antes de redactar, confirma con un pasaje documental "
@@ -722,6 +728,35 @@ class ReviewService:
                     raise ValueError(
                         "Un documento pendiente necesita una fuente documental citada."
                     )
+                if (
+                    resolution["action"] == "resolved"
+                    and not resolution.get("document_decision")
+                    and selected
+                ):
+                    linked_chunks = set(item.get("linked_chunk_ids") or [])
+                    linked_sources = set(item.get("linked_source_ids") or [])
+                    cited_chunks = {s["chunk_id"] for s in selected}
+                    cited_sources = {s["source_id"] for s in selected}
+                    if linked_chunks and not (cited_chunks & linked_chunks):
+                        raise ValueError(
+                            "Selecciona el pasaje documental vinculado a este pendiente "
+                            "para confirmarlo."
+                        )
+                    if linked_sources and not (cited_sources & linked_sources):
+                        raise ValueError(
+                            "Selecciona una fuente vinculada a este pendiente; "
+                            "un soporte ajeno no lo respalda."
+                        )
+                    if (
+                        item["kind"] == "document"
+                        and item.get("state") == "document_missing"
+                        and not linked_sources
+                        and not linked_chunks
+                    ):
+                        raise ValueError(
+                            "Aporta el documento faltante al expediente y actualiza las "
+                            "fuentes antes de confirmar este pendiente."
+                        )
                 value = {
                     k: resolution[k]
                     for k in ("action", "note", "cited_chunk_ids", "cited_fact_ids")

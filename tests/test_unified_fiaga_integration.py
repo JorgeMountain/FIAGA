@@ -373,6 +373,20 @@ def test_end_to_end_fiaga_unified_corpus_search_view_draft_reconcile_and_scope(t
         orig_pii = client.get(f"/api/sources/{pii_doc_id}/original?case_id={case_id}")
         assert orig_pii.status_code == 404
 
+        # Hallazgo #16: una fuente `doc_*` de solo lectura rechaza escritura de revisión
+        # en lugar de devolver éxito falso sin persistir.
+        rev_ro = client.put(
+            f"/api/sources/{norm_id}/review",
+            json={
+                "validity": "current",
+                "review_note": "Intento sobre corpus de solo lectura.",
+                "reviewed_by": "QA",
+            },
+        )
+        assert rev_ro.status_code in (400, 409, 422), rev_ro.text
+        after_ro = client.get(f"/api/sources/{norm_id}?case_id={case_id}").json()
+        assert after_ro["source"]["validity"] == "unknown"
+
         # 5. DraftService reconcilia citas normativas, documentales y tabulares sin error.
         _, _, reconciled, _, by_chunk = app.state.drafts._inputs_with_chunks(
             case_id, confirmed_version

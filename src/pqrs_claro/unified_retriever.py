@@ -29,7 +29,7 @@ from openai import OpenAI, OpenAIError
 from pydantic import Field
 
 from .corpus_entities import extract_entities_and_dossiers, fold_ascii
-from .corpus_master import open_corpus_master
+from .corpus_master import doc_id_from_sha256, open_corpus_master
 from .corpus_tabular import open_tabular_store
 from .corpus_text import open_corpus_text
 from .models import StrictModel
@@ -610,9 +610,15 @@ class UnifiedRetriever:
             batch_ids = id_list[start : start + chunk_size]
             id_ph = ",".join("?" for _ in batch_ids)
             params: list[Any] = [*batch_ids, *col_list]
-            case_clause = "AND d.case_id IS NULL"
+            # Los documentos marcados `case_private` pertenecen exclusivamente a su `case_id`.
+            # Los documentos públicos/institucionales de otros expedientes sí pueden consultarse
+            # como antecedentes (conservando `origin_case_id` y rol de antecedente histórico).
+            case_clause = "AND d.sensitivity != 'case_private'"
             if case_id is not None:
-                case_clause = "AND (d.case_id IS NULL OR d.case_id = ?)"
+                case_clause = (
+                    "AND (d.sensitivity != 'case_private' "
+                    "OR (d.case_id IS NOT NULL AND d.case_id = ?))"
+                )
                 params.append(case_id)
             sha_clause = ""
             if input_sha:
@@ -792,6 +798,37 @@ class UnifiedRetriever:
             doc_scores: Counter[str] = Counter()
             matched_dossier_ids: set[str] = set()
 
+            # Adjunta `corpus_master.sqlite` en solo lectura para filtrar permisos y PII
+            # ANTES de aplicar los límites FTS5 (`LIMIT 30` / `LIMIT 35`, hallazgo #17).
+            col_list = sorted(allowed_collections)
+            col_ph = ",".join("?" for _ in col_list)
+            master_uri = f"file:{self.master_db.resolve().as_posix()}?mode=ro"
+            text_conn.execute("ATTACH DATABASE ? AS master", (master_uri,))
+            auth_params: list[Any] = [*col_list]
+            private_case_clause = ""
+            if case_id is not None:
+                private_case_clause = " OR (md.case_id IS NOT NULL AND md.case_id = ?)"
+                auth_params.append(case_id)
+            sha_clause = ""
+            if input_sha:
+                sha_clause = " AND md.sha256 != ?"
+                auth_params.append(input_sha)
+
+            def _auth_exists(doc_col: str) -> str:
+                return (
+                    f"EXISTS (SELECT 1 FROM master.documents md "
+                    f"JOIN master.document_locations ml "
+                    f"  ON ml.doc_id = md.doc_id AND ml.is_active = 1 "
+                    f"WHERE md.doc_id = {doc_col} "
+                    f"  AND ml.collection_id IN ({col_ph}) "
+                    f"  AND md.sensitivity != 'restricted_pii' "
+                    f"  AND ml.sensitivity_override != 'restricted_pii' "
+                    f"  AND md.is_latest = 1 "
+                    f"  AND COALESCE(md.catalog_validity, 'unknown') != 'superseded' "
+                    f"  AND (md.sensitivity != 'case_private'{private_case_clause})"
+                    f"{sha_clause})"
+                )
+
             # Etapa 1A: Lookup determinístico por entidades exactas y dossiers (< 5 ms).
             for etype, norm_val in plan.exact_entities:
                 for r in master_conn.execute(
@@ -818,7 +855,8 @@ class UnifiedRetriever:
                     role_w = _DOSSIER_ROLE_PRIORITY.get(dr["role_in_dossier"], 30) / 10.0
                     doc_scores[dr["doc_id"]] += 10.0 + role_w
 
-            # Etapa 1B: Búsqueda FTS5 a nivel documento (`docs_fts`).
+            # Etapa 1B: Búsqueda FTS5 a nivel documento (`docs_fts`), pre-filtrada por permisos.
+            docs_auth_sql = _auth_exists("docs_fts.doc_id")
             for q_idx, raw_q in enumerate(plan.lexical_queries):
                 for op, boost in (("AND", 2.0), ("OR", 1.0)):
                     fts_expr = sanitize_fts_query(raw_q, operator=op)
@@ -826,15 +864,16 @@ class UnifiedRetriever:
                         continue
                     try:
                         rows = text_conn.execute(
-                            """
+                            f"""
                             SELECT doc_id,
                                    bm25(docs_fts, 0.0, 4.0, 2.0, 3.5, 3.5, 1.5, 2.5) AS score
                             FROM docs_fts
                             WHERE docs_fts MATCH ?
+                              AND {docs_auth_sql}
                             ORDER BY score
                             LIMIT 30
                             """,
-                            (fts_expr,),
+                            [fts_expr, *auth_params],
                         ).fetchall()
                     except sqlite3.OperationalError:
                         continue
@@ -910,18 +949,20 @@ class UnifiedRetriever:
                             block_to_doc[bid] = row["doc_id"]
                             block_scores[bid] += (boost * 2.0) / (15.0 + rank)
 
-                    # 2B: Búsqueda global en `blocks_fts` para no perder citas enterradas.
+                    # 2B: Búsqueda global en `blocks_fts` pre-filtrada por permisos.
+                    blocks_auth_sql = _auth_exists("blocks_fts.doc_id")
                     try:
                         global_rows = text_conn.execute(
-                            """
+                            f"""
                             SELECT block_id, doc_id,
                                    bm25(blocks_fts, 0.0, 0.0, 0.0, 2.5, 1.0) AS score
                             FROM blocks_fts
                             WHERE blocks_fts MATCH ?
+                              AND {blocks_auth_sql}
                             ORDER BY score
                             LIMIT 35
                             """,
-                            (fts_expr,),
+                            [fts_expr, *auth_params],
                         ).fetchall()
                     except sqlite3.OperationalError:
                         global_rows = []
@@ -1010,9 +1051,17 @@ class UnifiedRetriever:
                 literal_quote = "\n".join(lines[l_start - 1 : l_end])
                 if not literal_quote.strip():
                     continue
-                category = _map_doc_to_fiaga_category(
-                    meta["lane"], meta["doc_family"], meta["title"], meta["logical_path"]
-                )
+                other_case_antecedent = bool(meta.get("case_id") and meta["case_id"] != case_id)
+                if other_case_antecedent:
+                    category = (
+                        "historical_response"
+                        if meta["doc_family"] in {"ticket_article", "correspondence", "oficio"}
+                        else "historical_attachment"
+                    )
+                else:
+                    category = _map_doc_to_fiaga_category(
+                        meta["lane"], meta["doc_family"], meta["title"], meta["logical_path"]
+                    )
                 ext = str(meta.get("ext") or "").lower()
                 method_val = row["method"] if row["method"] in {"native", "ocr"} else "native"
                 needs_rev = bool(row["needs_review"] or meta["needs_review"])
@@ -1030,7 +1079,8 @@ class UnifiedRetriever:
                         "filename": meta["original_filename"],
                         "category": category,
                         "collection_id": meta["collection_id"],
-                        "case_id": meta["case_id"],
+                        "case_id": None if other_case_antecedent else meta["case_id"],
+                        "origin_case_id": meta["case_id"],
                         "validity": meta["catalog_validity"],
                         "review_status": "pending",
                         "is_latest": bool(meta["is_latest"]),
@@ -1054,6 +1104,8 @@ class UnifiedRetriever:
                             "heading": row["heading"],
                             "dossiers": meta.get("dossiers", []),
                             "year": meta.get("year"),
+                            "origin_case_id": meta["case_id"],
+                            "is_external_case_antecedent": other_case_antecedent,
                         },
                     }
                 )
@@ -1181,12 +1233,12 @@ class UnifiedRetriever:
             if not unit_scores:
                 return []
 
-            top_uids = [uid for uid, _ in unit_scores.most_common(45)]
+            top_uids = [uid for uid, _ in unit_scores.most_common(120)]
             ph = ",".join("?" for _ in top_uids)
-            col_list = sorted(allowed_collections)
-            col_ph = ",".join("?" for _ in col_list)
 
-            # Comprobación estricta de permisos por edición (`norm_document_editions`).
+            # Recupera las unidades candidatas desde norm_v2 y revalida TODOS los permisos,
+            # colección vigente, is_latest, vigencia y restricciones por expediente contra
+            # `corpus_master.sqlite` (fuente viva de verdad sin requerir reconstruir norm_v2).
             sql = f"""
                 SELECT u.unit_id, u.doc_id, u.article_number, u.article_status,
                        u.article_status_evidence, u.citation_label, u.breadcrumb,
@@ -1202,17 +1254,14 @@ class UnifiedRetriever:
                        d.categoria AS category,
                        d.catalog_validity, d.is_latest, d.extraction_status,
                        d.extraction_revision, d.inferred_doc_status, d.norm_role,
-                       d.effective_period_start, d.effective_period_end,
-                       e.collection_id AS auth_collection_id
+                       d.effective_period_start, d.effective_period_end
                 FROM norm_units u
                 JOIN norm_documents d ON d.doc_id = u.doc_id
-                JOIN norm_document_editions e ON e.canonical_doc_id = d.doc_id
                 WHERE u.unit_id IN ({ph})
-                  AND e.collection_id IN ({col_ph})
                   AND d.is_latest = 1
-                  AND d.catalog_validity != 'superseded'
+                  AND COALESCE(d.catalog_validity, 'unknown') != 'superseded'
             """
-            params: list[Any] = [*top_uids, *col_list]
+            params: list[Any] = [*top_uids]
             if input_sha:
                 sql += " AND d.sha256 != ?"
                 params.append(input_sha)
@@ -1225,40 +1274,32 @@ class UnifiedRetriever:
             if not unit_rows:
                 return []
 
-            # Verifica además contra corpus_master que ningún sha256 sea PII y resuelve
-            # el nombre de archivo real y extensión para compatibilidad con FIAGA.
-            pii_shas = {
-                r[0]
-                for r in master_conn.execute(
-                    "SELECT sha256 FROM documents WHERE sensitivity = 'restricted_pii'"
-                )
-            }
-            norm_src_ids = sorted(
-                {str(uinfo["document_id"] or uinfo["doc_id"]) for uinfo in unit_rows.values()}
+            candidate_master_ids: set[str] = set()
+            for uinfo in unit_rows.values():
+                candidate_master_ids.add(str(uinfo["document_id"] or uinfo["doc_id"]))
+                if uinfo.get("sha256"):
+                    candidate_master_ids.add(doc_id_from_sha256(str(uinfo["sha256"])))
+
+            authorized_master = self._authorize_doc_ids(
+                master_conn,
+                candidate_master_ids,
+                allowed_collections=allowed_collections,
+                case_id=case_id,
+                input_sha=input_sha,
             )
-            master_files: dict[str, tuple[str, str]] = {}
-            if norm_src_ids:
-                m_ph = ",".join("?" for _ in norm_src_ids)
-                for mr in master_conn.execute(
-                    f"""
-                    SELECT d.doc_id, d.ext, l.original_filename
-                    FROM documents d
-                    JOIN document_locations l ON l.doc_id = d.doc_id AND l.is_active = 1
-                    WHERE d.doc_id IN ({m_ph})
-                      AND d.sensitivity != 'restricted_pii'
-                    ORDER BY d.doc_id, l.loc_id
-                    """,
-                    norm_src_ids,
-                ):
-                    if mr["doc_id"] not in master_files:
-                        master_files[mr["doc_id"]] = (
-                            mr["original_filename"],
-                            str(mr["ext"] or ".pdf").lower(),
-                        )
+            if not authorized_master:
+                return []
 
             candidates: list[dict[str, Any]] = []
             for uid, uinfo in unit_rows.items():
-                if uinfo["sha256"] in pii_shas:
+                raw_src_id = str(uinfo["document_id"] or uinfo["doc_id"])
+                sha_doc_id = (
+                    doc_id_from_sha256(str(uinfo["sha256"])) if uinfo.get("sha256") else ""
+                )
+                auth = authorized_master.get(raw_src_id) or authorized_master.get(sha_doc_id)
+                if auth is None:
+                    continue
+                if uinfo.get("sha256") and auth.get("sha256") != uinfo["sha256"]:
                     continue
                 segs = norm_conn.execute(
                     """
@@ -1318,25 +1359,28 @@ class UnifiedRetriever:
                 # Prefiere copias digitales nativas sobre copias OCR cuando existan ambas.
                 score *= 0.80 if (method_val == "ocr" or needs_rev) else 1.25
 
-                src_id = str(uinfo["document_id"] or uinfo["doc_id"])
-                real_fname, real_ext = master_files.get(src_id, (f"{uinfo['title']}.pdf", ".pdf"))
+                src_id = str(auth["doc_id"])
+                real_fname = str(auth.get("original_filename") or f"{uinfo['title']}.pdf")
+                real_ext = str(auth.get("ext") or ".pdf").lower()
                 candidates.append(
                     {
                         "id": src_id,
                         "source_id": src_id,
                         "document_id": src_id,
                         "version": int(uinfo["version"] or 1),
-                        "sha256": uinfo["sha256"],
+                        "sha256": auth["sha256"],
                         "chunk_id": f"{src_id}:{first['page']}:{l_start}:{l_end}",
                         "title": uinfo["title"],
                         "filename": real_fname,
                         "category": _normalize_norm_category(uinfo["category"], uinfo["title"]),
-                        "collection_id": uinfo["auth_collection_id"],
-                        "case_id": None,
-                        "validity": uinfo["catalog_validity"] or "unknown",
+                        "collection_id": auth["collection_id"],
+                        "case_id": auth.get("case_id"),
+                        "validity": auth.get("catalog_validity") or "unknown",
                         "review_status": "pending",
-                        "is_latest": bool(uinfo["is_latest"]),
-                        "extraction_status": uinfo["extraction_status"] or "ready",
+                        "is_latest": bool(auth.get("is_latest")),
+                        "extraction_status": (
+                            auth.get("extract_status") or uinfo["extraction_status"] or "ready"
+                        ),
                         "extraction_revision": uinfo["extraction_revision"] or "norm_v2",
                         "location_kind": "page" if real_ext == ".pdf" else "section",
                         "page": int(first["page"]),

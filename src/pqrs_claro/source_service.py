@@ -780,8 +780,33 @@ class SourceService:
             raise Conflict("No hay un análisis completo con solicitudes fallidas para reintentar.")
         return previous
 
+    _RETAIN_SOURCE_META_FIELDS = (
+        "version",
+        "sha256",
+        "validity",
+        "review_status",
+        "document_status",
+        "verification_status",
+        "validity_from",
+        "validity_until",
+        "collection_id",
+        "category",
+        "extraction_status",
+        "title",
+        "origin",
+    )
+
     def _retain_untargeted_findings(
-        self, case_id, case, previous, target_set, sources, base_inputs, reader_policy
+        self,
+        case_id,
+        case,
+        previous,
+        target_set,
+        sources,
+        base_inputs,
+        reader_policy,
+        *,
+        labels_digest=None,
     ):
         """Conserva hallazgos previos de otras peticiones al actualizar un subconjunto."""
         if not previous or previous.get("status") not in {"ready", "error"}:
@@ -804,14 +829,53 @@ class SourceService:
             return []
         if previous.get("case_version") is not None and previous["case_version"] != case["version"]:
             return []
+        if (
+            labels_digest is not None
+            and previous.get("sector_labels_digest", EMPTY_SECTOR_LABELS_DIGEST) != labels_digest
+        ):
+            return []
+        if (
+            "verifications_fingerprint" in previous
+            and previous["verifications_fingerprint"] != base_inputs.get("verifications")
+        ):
+            return []
+        if (
+            self.uses_unified_retrieval
+            and "corpus_fingerprint" in previous
+            and previous["corpus_fingerprint"] != self.library.corpus.fingerprint()
+        ):
+            return []
         req_ids = {r["id"] for r in case["identification"]["requests"]}
         prev_ids = {r.get("request_id") for r in prev_results}
         if prev_ids != req_ids or not target_set.issubset(req_ids):
             return []
 
         local_by_id = {(s.get("id") or s.get("source_id")): s for s in sources}
+        prev_local_by_id = {
+            (s.get("id") or s.get("source_id")): s for s in (previous.get("source_snapshot") or [])
+        }
         corpus_ids: set[str] = set()
+        corpus_expected_validity: dict[str, str] = {}
         retained = []
+
+        def _local_meta_unchanged(sid: str, ref: dict | None = None) -> bool:
+            cur = local_by_id.get(sid)
+            if not cur:
+                return False
+            if ref is not None:
+                if "version" in ref and cur.get("version") != ref.get("version"):
+                    return False
+                if "sha256" in ref and cur.get("sha256") != ref.get("sha256"):
+                    return False
+                if "validity" in ref and cur.get("validity") != ref.get("validity"):
+                    return False
+            prev_src = prev_local_by_id.get(sid)
+            if prev_src is None:
+                return False
+            return all(
+                cur.get(field) == prev_src.get(field) for field in self._RETAIN_SOURCE_META_FIELDS
+            )
+
         for finding in prev_results:
             if finding["request_id"] in target_set:
                 continue
@@ -819,25 +883,33 @@ class SourceService:
                 sid = support.get("source_id")
                 if isinstance(sid, str) and sid.startswith("doc_"):
                     corpus_ids.add(sid)
-                else:
-                    cur = local_by_id.get(sid)
-                    if (
-                        not cur
-                        or cur.get("version") != support.get("version")
-                        or cur.get("sha256") != support.get("sha256")
-                    ):
-                        return []
+                    if support.get("validity") is not None:
+                        corpus_expected_validity[sid] = support["validity"]
+                elif not _local_meta_unchanged(sid, support):
+                    return []
             for doc in finding.get("candidate_documents", []):
                 sid = doc.get("source_id")
                 if isinstance(sid, str) and sid.startswith("doc_"):
                     corpus_ids.add(sid)
-                else:
-                    cur = local_by_id.get(sid)
-                    if not cur or cur.get("version") != doc.get("version"):
-                        return []
+                elif not _local_meta_unchanged(sid, doc):
+                    return []
+            for item in (*finding.get("checks", []), *finding.get("missing", [])):
+                for sid in item.get("linked_source_ids", []) or []:
+                    if isinstance(sid, str) and sid.startswith("doc_"):
+                        corpus_ids.add(sid)
+                    elif sid in local_by_id or sid in prev_local_by_id:
+                        if not _local_meta_unchanged(sid):
+                            return []
             retained.append(deepcopy(finding))
-        if corpus_ids and self.library.visible_source_ids(case_id, corpus_ids) != corpus_ids:
-            return []
+        if corpus_ids:
+            if self.library.visible_source_ids(case_id, corpus_ids) != corpus_ids:
+                return []
+            corpus = getattr(self.library, "corpus", None)
+            if corpus is not None and corpus_expected_validity:
+                for sid, exp_val in corpus_expected_validity.items():
+                    meta = corpus.get_source(sid, case_id)
+                    if not meta or meta.get("validity") != exp_val:
+                        return []
         return retained
 
     def start(
@@ -977,7 +1049,14 @@ class SourceService:
                 retry_ids = [r["request_id"] for r in previous["results"] if r["status"] == "error"]
             elif targets:
                 retained = self._retain_untargeted_findings(
-                    case_id, case, previous, set(targets), sources, base_inputs, reader_policy
+                    case_id,
+                    case,
+                    previous,
+                    set(targets),
+                    sources,
+                    base_inputs,
+                    reader_policy,
+                    labels_digest=labels_digest,
                 )
                 retry_ids = list(targets) if retained else []
             else:
@@ -1039,7 +1118,12 @@ class SourceService:
                 stale=False,
                 retrieval_attempt=retrieval_attempt,
                 retry_request_ids=retry_ids,
-                target_request_ids=list(targets) if retained else [],
+                target_request_ids=list(targets),
+                retained_untargeted=bool(retained),
+                verifications_fingerprint=base_inputs.get("verifications"),
+                corpus_fingerprint=(
+                    self.library.corpus.fingerprint() if self.uses_unified_retrieval else None
+                ),
                 retry_of_run_id=(
                     previous["id"] if (retry_failed_only or (targets and retained)) else None
                 ),

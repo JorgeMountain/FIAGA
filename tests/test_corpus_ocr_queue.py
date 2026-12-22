@@ -317,4 +317,3 @@ def test_blank_white_duplex_page_does_not_block_ready_or_call_ocr(tmp_path):
     assert rows["nativo_con_blanco"] == ("ready", "native", "native", 0)
     assert rows["todo_blanco"][0] == "needs_ocr"
     assert verify_corpus_text(master, text)["docs_indexed"] == 2
-

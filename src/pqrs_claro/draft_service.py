@@ -11,6 +11,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from .answer_coverage import DETAIL_POLICY_HASH
 from .draft_repair import has_repair_targets
 from .draft_store import DraftStore
+from .evidence_contract import pending_identity
 from .intake_drafting import drafting_context
 from .models import DomainError
 from .performance_metrics import operation, submit_context, track_case
@@ -485,6 +486,10 @@ class DraftService:
             case, source_run, all_findings, fingerprint = self._inputs(case_id, version)
             findings = all_findings
             target_set = set(target_request_ids or [])
+            if isinstance(force_redraft_targets, bool):
+                force_set = set(target_set) if force_redraft_targets else set()
+            else:
+                force_set = {rid for rid in (force_redraft_targets or []) if rid}
             if not findings and not ready_only:
                 raise Conflict(
                     "No hay solicitudes con un análisis de fuentes válido para redactar."
@@ -492,6 +497,7 @@ class DraftService:
             review_snapshots = {}
             if ready_only:
                 rows = {r["request_id"]: r for r in self.reviews.get(case_id)["requests"]}
+                allow_advisory = getattr(self.settings, "draft_with_advisory_checks", False)
                 findings = {
                     rid: self._reviewed_finding(finding, rows[rid])
                     for rid, finding in findings.items()
@@ -500,7 +506,8 @@ class DraftService:
                     and self._ready_for_draft(
                         rows[rid],
                         finding,
-                        force_redraft=bool(force_redraft_targets and rid in target_set),
+                        allow_advisory_checks=allow_advisory,
+                        force_redraft=rid in force_set,
                     )
                 }
                 review_snapshots = {rid: self._review_input(rows[rid]) for rid in findings}
@@ -512,6 +519,7 @@ class DraftService:
             if (
                 not ready_only
                 and not target_set
+                and not force_set
                 and previous
                 and previous["fingerprint"] == fingerprint
                 and previous["status"] in {"ready", "partial"}
@@ -521,7 +529,7 @@ class DraftService:
                 return self.get(case_id)
             retained_results = (
                 self._retained_draft_results(
-                    case, previous, all_findings, set(findings), target_set, fingerprint
+                    case, previous, all_findings, set(findings), target_set | force_set, fingerprint
                 )
                 if ready_only
                 else []
@@ -574,7 +582,17 @@ class DraftService:
         "applicability",
     })
 
-    def _ready_for_draft(self, row, finding, *, force_redraft=False):
+    @staticmethod
+    def _is_open_pending(item) -> bool:
+        res = item.get("resolution")
+        if not res:
+            return True
+        if res.get("status") == "open" or res.get("action") == "open":
+            return True
+        return not res.get("action") and res.get("status") != "resolved"
+
+    @staticmethod
+    def _ready_for_draft(row, finding, *, allow_advisory_checks=False, force_redraft=False):
         if (
             row.get("stale")
             or (row.get("paragraphs") and not (force_redraft and not row.get("edited_by")))
@@ -583,15 +601,11 @@ class DraftService:
             or "analysis_error" in finding.get("evidence_states", [])
         ):
             return False
-        allow_advisory = bool(
-            getattr(self.settings, "draft_with_advisory_checks", False)
-            and finding.get("supports")
-        )
+        allow_advisory = bool(allow_advisory_checks and finding.get("supports"))
         for item in row.get("pending", []):
             if not item.get("blocks_approval", True):
                 continue
-            res = item.get("resolution")
-            if res and res.get("action") != "open":
+            if not DraftService._is_open_pending(item):
                 continue
             if (
                 allow_advisory
@@ -669,17 +683,34 @@ class DraftService:
             state.get("draft") or {"status": "needs_evidence", "paragraphs": [], "pending": []}
         )
         # En modo de redacción con avisos, si el propio redactor detecta una incongruencia
-        # o brecha material bloqueante no resuelta en el pase inicial (sin decisión humana),
+        # o brecha material bloqueante no resuelta para ese pendiente concreto,
         # no publica una respuesta prematura: conserva el pendiente para validación humana.
-        if (
-            suppress_on_hard_pending
-            and not finding.get("human_decisions")
-            and draft.get("paragraphs")
-        ):
+        if suppress_on_hard_pending and draft.get("paragraphs"):
+            resolved_ids = set()
+            for decision in finding.get("human_decisions", []):
+                if not DraftService._is_open_pending(decision):
+                    if decision.get("id"):
+                        resolved_ids.add(decision["id"])
+                    if decision.get("check_key"):
+                        resolved_ids.add(decision["check_key"])
+                    try:
+                        resolved_ids.add(pending_identity(decision))
+                    except Exception:
+                        pass
+
+            def _decided_by_human(item) -> bool:
+                if item.get("id") in resolved_ids or item.get("check_key") in resolved_ids:
+                    return True
+                try:
+                    return pending_identity(item) in resolved_ids
+                except Exception:
+                    return False
+
             hard_pending = any(
                 item.get("blocks_approval", True) is not False
                 and item.get("stage", "evidence") != "fulfillment"
-                and (not item.get("resolution") or item["resolution"].get("action") == "open")
+                and DraftService._is_open_pending(item)
+                and not _decided_by_human(item)
                 and (
                     item.get("reason_code") not in DraftService._ADVISORY_DRAFT_REASONS
                     or item.get("basis") == "contradiction"

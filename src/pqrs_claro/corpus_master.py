@@ -603,12 +603,13 @@ class CorpusCatalog:
         known_collections = {
             row[0] for row in cur.execute("SELECT collection_id FROM collections")
         }
-        existing_docs: dict[str, tuple[str, str, str, str]] = {
-            row[0]: (row[1], row[2], row[3], row[4])
+        existing_docs: dict[str, tuple[str, str, str, str, int]] = {
+            row[0]: (row[1], row[2], row[3], row[4], int(row[5]))
             for row in cur.execute(
-                "SELECT sha256, doc_id, sensitivity, lane, extract_status FROM documents"
+                "SELECT sha256, doc_id, sensitivity, lane, extract_status, is_latest FROM documents"
             )
         }
+        batch_latest_by_sha: dict[str, bool] = {}
         known_dossiers: dict[tuple[str, str], str] = {
             (row[0], row[1]): row[2]
             for row in cur.execute("SELECT dossier_type, dossier_key, dossier_id FROM dossiers")
@@ -659,6 +660,9 @@ class CorpusCatalog:
 
             prev = existing_docs.get(sha)
             promoted_pii = False
+            rec_latest = bool(rec.is_latest)
+            batch_latest_by_sha[sha] = batch_latest_by_sha.get(sha, False) or rec_latest
+            effective_latest = 1 if batch_latest_by_sha[sha] else 0
             if prev is None:
                 cur.execute(
                     """
@@ -682,7 +686,7 @@ class CorpusCatalog:
                         resolved_year,
                         cls.sensitivity,
                         rec.catalog_validity or "unknown",
-                        1 if rec.is_latest else 0,
+                        effective_latest,
                         rec.case_id,
                         cls.extract_status,
                         rec.inline_text if cls.sensitivity != "restricted_pii" else None,
@@ -690,10 +694,12 @@ class CorpusCatalog:
                         now,
                     ),
                 )
-                existing_docs[sha] = (doc_id, cls.sensitivity, cls.lane, cls.extract_status)
+                existing_docs[sha] = (
+                    doc_id, cls.sensitivity, cls.lane, cls.extract_status, effective_latest
+                )
                 stats["docs_new"] += 1
             else:
-                doc_id, prev_sens, prev_lane, prev_status = prev
+                doc_id, prev_sens, prev_lane, prev_status, prev_latest = prev
                 stats["docs_dedup"] += 1
                 merged_sens = most_restrictive_sensitivity(prev_sens, cls.sensitivity)
                 new_lane = prev_lane
@@ -715,6 +721,7 @@ class CorpusCatalog:
                     merged_sens != prev_sens
                     or new_lane != prev_lane
                     or new_status != prev_status
+                    or effective_latest != prev_latest
                     or promoted_pii
                 ):
                     cur.execute(
@@ -723,6 +730,7 @@ class CorpusCatalog:
                         SET sensitivity = ?,
                             lane = ?,
                             extract_status = ?,
+                            is_latest = ?,
                             doc_family = CASE WHEN ? = 'restricted_pii'
                                               THEN 'restricted_pii' ELSE doc_family END,
                             inline_text = CASE WHEN ? = 'restricted_pii'
@@ -734,13 +742,16 @@ class CorpusCatalog:
                             merged_sens,
                             new_lane,
                             new_status,
+                            effective_latest,
                             merged_sens,
                             merged_sens,
                             now,
                             doc_id,
                         ),
                     )
-                    existing_docs[sha] = (doc_id, merged_sens, new_lane, new_status)
+                    existing_docs[sha] = (
+                        doc_id, merged_sens, new_lane, new_status, effective_latest
+                    )
 
             loc_id = stable_id("loc", root_id, norm_logical)
             cur.execute(

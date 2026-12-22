@@ -33,6 +33,7 @@ class PreparationService:
         self.active = set()
         self.initial_review = None
         self.wake_requested = set()
+        self.wake_requests = {}
         with cases.connect() as conn:
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS preparations (case_id TEXT PRIMARY KEY, body TEXT)"
@@ -103,17 +104,46 @@ class PreparationService:
             if case["version"] != version or case["status"] != "confirmed":
                 raise Conflict("El expediente cambió. Revisa las solicitudes antes de continuar.")
             previous = self.get(case_id)
+            targets = [rid for rid in dict.fromkeys(target_request_ids or []) if rid]
+            if targets:
+                valid_ids = {r["id"] for r in case["identification"]["requests"]}
+                targets = [rid for rid in targets if rid in valid_ids]
             if case_id in self.active:
+                # Si llega una actualización dirigida (p. ej. un segundo respaldo SECOP II)
+                # mientras otra preparación está activa, encolamos TANTO los destinos activos
+                # (por si la biblioteca nueva interrumpe la corrida en curso) como los nuevos.
+                if targets or retry_analysis or retry_failed_only:
+                    active_targets = list(previous.get("target_request_ids") or [])
+                    combined = set(targets) | set(active_targets) if targets else None
+                    existing_wake = self.wake_requests.get(case_id)
+                    if existing_wake is None:
+                        self.wake_requests[case_id] = {
+                            "targets": combined,
+                            "force_redraft": bool(
+                                (force_redraft_targets and targets)
+                                or previous.get("force_redraft_targets")
+                            ),
+                            "retry_analysis": bool(retry_analysis),
+                        }
+                    else:
+                        if existing_wake["targets"] is not None and combined is not None:
+                            existing_wake["targets"].update(combined)
+                        else:
+                            existing_wake["targets"] = None
+                        existing_wake["force_redraft"] = bool(
+                            existing_wake["force_redraft"]
+                            or (force_redraft_targets and targets)
+                        )
+                        existing_wake["retry_analysis"] = bool(
+                            existing_wake["retry_analysis"] or retry_analysis
+                        )
+                    return {**previous, "queued_followup": True}
                 return previous
             initial_revision = (
                 self.initial_review.saved(case_id)["revision"]
                 if self.initial_review and self.initial_review.required(case)
                 else None
             )
-            targets = [rid for rid in dict.fromkeys(target_request_ids or []) if rid]
-            if targets:
-                valid_ids = {r["id"] for r in case["identification"]["requests"]}
-                targets = [rid for rid in targets if rid in valid_ids]
             if retry_failed_only:
                 if retry_analysis:
                     raise Conflict("Elige reintentar los errores o actualizar todo el análisis.")
@@ -213,15 +243,13 @@ class PreparationService:
             if mapping.get("stale") or mapping["status"] not in {"ready", "error"}:
                 raise ValueError(mapping.get("error") or "Actualiza la búsqueda de fuentes.")
             self.check(job)
-            effective_targets = (
-                list(mapping.get("target_request_ids") or [])
-                if targets
-                else []
-            )
-            target_set = set(effective_targets)
-            if effective_targets and hasattr(self.drafts, "rebind_retained"):
+            retained_scope = bool(mapping.get("retained_untargeted"))
+            draft_scope_targets = list(targets) if (targets and retained_scope) else []
+            draft_scope_set = set(draft_scope_targets)
+            force_redraft_set = set(targets) if (force_redraft and targets) else set()
+            if draft_scope_targets and hasattr(self.drafts, "rebind_retained"):
                 self.drafts.rebind_retained(
-                    case_id, version, target_request_ids=effective_targets
+                    case_id, version, target_request_ids=draft_scope_targets
                 )
             self.save(job, stage="points")
             # start ya proyecta la revisión con permisos y originales verificados.
@@ -232,15 +260,17 @@ class PreparationService:
             while True:
                 self.check(job)
                 findings = {r["request_id"]: r for r in mapping.get("results", [])}
+                allow_advisory = getattr(self.settings, "draft_with_advisory_checks", False)
                 eligible = [
                     r
                     for r in rows
                     if r["request_id"] in findings
-                    and (not target_set or r["request_id"] in target_set)
+                    and (not draft_scope_set or r["request_id"] in draft_scope_set)
                     and self.drafts._ready_for_draft(
                         r,
                         findings[r["request_id"]],
-                        force_redraft=bool(force_redraft and r["request_id"] in target_set),
+                        allow_advisory_checks=allow_advisory,
+                        force_redraft=bool(force_redraft and r["request_id"] in force_redraft_set),
                     )
                 ]
                 fresh = [
@@ -257,8 +287,10 @@ class PreparationService:
                         case_id,
                         version,
                         ready_only=True,
-                        target_request_ids=effective_targets or None,
-                        force_redraft_targets=force_redraft,
+                        target_request_ids=draft_scope_targets or None,
+                        force_redraft_targets=(
+                            list(force_redraft_set) if force_redraft and force_redraft_set else None
+                        ),
                     )
                 draft = self.wait(self.drafts, job)
                 if draft.get("stale"):
@@ -271,7 +303,9 @@ class PreparationService:
                         case_id,
                         version,
                         before_draft=True,
-                        replace_request_ids=effective_targets if force_redraft else None,
+                        replace_request_ids=(
+                            list(force_redraft_set) if force_redraft and force_redraft_set else None
+                        ),
                     )["requests"]
                 force_redraft = False
             waiting = [r["request_id"] for r in rows if not r["paragraphs"]]
@@ -314,8 +348,23 @@ class PreparationService:
                 self.active.discard(case_id)
                 wake = case_id in self.wake_requested
                 self.wake_requested.discard(case_id)
-                if wake and not self.stop.is_set():
-                    self.start(case_id, self.cases.get(case_id)["version"])
+                queued = self.wake_requests.pop(case_id, None)
+                if not self.stop.is_set():
+                    if queued is not None:
+                        q_targets = (
+                            None
+                            if wake or queued["targets"] is None
+                            else sorted(queued["targets"])
+                        )
+                        self.start(
+                            case_id,
+                            self.cases.get(case_id)["version"],
+                            retry_analysis=queued["retry_analysis"],
+                            target_request_ids=q_targets,
+                            force_redraft_targets=queued["force_redraft"],
+                        )
+                    elif wake:
+                        self.start(case_id, self.cases.get(case_id)["version"])
 
     def recover(self):
         with self.cases.connect() as conn:

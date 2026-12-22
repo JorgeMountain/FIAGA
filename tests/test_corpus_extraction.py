@@ -430,3 +430,32 @@ def test_docx_irregular_vmerge_table_and_ole_misnamed_docx(tmp_path: Path):
     res_ole = extract_docx_file(ole_misnamed, "doc_ole", "b" * 64)
     assert res_ole.status == "pending_conversion"
 
+
+def test_extraction_rejects_file_tampered_between_catalog_and_index(tmp_path: Path):
+    """Hallazgo #11: TXT y CSV alterados después de catalogarse deben rechazarse por SHA-256."""
+    from pqrs_claro.corpus_tabular import extract_tabular_file
+    from pqrs_claro.corpus_text import extract_document_file
+
+    txt_path = tmp_path / "valor.txt"
+    txt_orig = b"El valor oficial pactado es de 10 pesos."
+    txt_sha = hashlib.sha256(txt_orig).hexdigest()
+    txt_path.write_bytes(b"El valor alterado es de 900 pesos.")
+    txt_out = extract_document_file(
+        doc_id="doc_txt_1", sha256=txt_sha, ext=".txt", file_path=txt_path
+    )
+    assert txt_out.status == "error"
+    assert txt_out.error_code == "sha256_mismatch"
+
+    csv_path = tmp_path / "tabla.csv"
+    csv_orig = b"item,valor\nA,10\n"
+    csv_sha = hashlib.sha256(csv_orig).hexdigest()
+    csv_path.write_bytes(b"item,valor\nA,900\n")
+    csv_out = extract_tabular_file(
+        doc_id="doc_csv_1",
+        sha256=csv_sha,
+        filename="tabla.csv",
+        ext=".csv",
+        file_path=csv_path,
+    )
+    assert csv_out.status == "error"
+    assert csv_out.error_code == "sha256_mismatch"

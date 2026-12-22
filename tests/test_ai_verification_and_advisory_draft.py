@@ -181,9 +181,6 @@ def test_ocr_vision_verifier_clears_verified_and_preserves_mismatched_with_cache
 
 
 def test_draft_ready_respects_strict_vs_advisory_checks_policy():
-    strict_svc = SimpleNamespace(settings=Settings(draft_with_advisory_checks=False))
-    advisory_svc = SimpleNamespace(settings=Settings(draft_with_advisory_checks=True))
-
     row_validity = {
         "stale": False,
         "paragraphs": [],
@@ -201,14 +198,22 @@ def test_draft_ready_respects_strict_vs_advisory_checks_policy():
     finding_with_support = {"status": "needs_evidence", "supports": [{"chunk_id": "doc_1:1:1:4"}]}
     finding_empty = {"status": "no_matches", "supports": []}
 
-    # Modo estricto (default): bloquea vigencia sin confirmar.
-    assert DraftService._ready_for_draft(strict_svc, row_validity, finding_with_support) is False
+    # Modo estricto (default): bloquea vigencia sin confirmar (compatible como @staticmethod).
+    assert DraftService._ready_for_draft(row_validity, finding_with_support) is False
     # Modo práctico: redacta automáticamente si ya hay fuente y solo queda aviso de vigencia/OCR.
-    assert DraftService._ready_for_draft(advisory_svc, row_validity, finding_with_support) is True
+    assert (
+        DraftService._ready_for_draft(
+            row_validity, finding_with_support, allow_advisory_checks=True
+        )
+        is True
+    )
     # Pero sin soporte encontrado, NUNCA redacta en blanco/alucinado.
-    assert DraftService._ready_for_draft(advisory_svc, row_validity, finding_empty) is False
+    assert (
+        DraftService._ready_for_draft(row_validity, finding_empty, allow_advisory_checks=True)
+        is False
+    )
 
-    # Discrepancias factuales reales (ej. P8) y documentos faltantes siguen bloqueando redacción.
+    # Discrepancias factuales reales (incluyendo resolution.status='open' normalizada) bloquean.
     row_discrepancy = {
         "stale": False,
         "paragraphs": [],
@@ -217,20 +222,32 @@ def test_draft_ready_respects_strict_vs_advisory_checks_policy():
                 "id": "p2",
                 "kind": "fact",
                 "reason_code": "fact_confirmation",
-                "basis": "content_gap",
+                "basis": "contradiction",
                 "blocks_approval": True,
-                "resolution": None,
+                "resolution": {"status": "open"},
             }
         ],
     }
     assert (
-        DraftService._ready_for_draft(advisory_svc, row_discrepancy, finding_with_support) is False
+        DraftService._ready_for_draft(
+            row_discrepancy, finding_with_support, allow_advisory_checks=True
+        )
+        is False
     )
 
-    # Salvaguarda post-redacción: si DraftEngine emite una incongruencia dura no resuelta
-    # sin decisión humana previa, retiene la respuesta prematura hasta validación humana.
+    # Salvaguarda post-redacción (hallazgo #04): incluso con resolution={'status':'open'}
+    # normalizada y una decisión humana previa sobre OTRO asunto (p. ej. OCR),
+    # retiene el borrador prematuro mientras la discrepancia siga sin decidirse.
     req = {"id": "P8", "label": "8", "title": "ASCON25-726"}
     finding = {"supports": [{"chunk_id": "doc_1:1:1:4"}]}
+    contradiction_item = {
+        "id": "check-contradiction-1",
+        "kind": "fact",
+        "reason_code": "fact_confirmation",
+        "basis": "contradiction",
+        "description": "Confirmar diferencia de 100 frente a 300 pesos.",
+        "resolution": {"status": "open"},
+    }
     state = {
         "checks": {"status": "passed", "issues": [], "local_checks": []},
         "draft": {
@@ -241,14 +258,7 @@ def test_draft_ready_respects_strict_vs_advisory_checks_policy():
                     "cited_chunk_ids": ["doc_1:1:1:4"],
                 }
             ],
-            "pending": [
-                {
-                    "kind": "fact",
-                    "reason_code": "fact_confirmation",
-                    "basis": "contradiction",
-                    "description": "Confirmar código IP-2026-075-042 vs IP-2026-064-041.",
-                }
-            ],
+            "pending": [contradiction_item],
         },
     }
     held = DraftService._result(req, finding, state, suppress_on_hard_pending=True)
@@ -256,10 +266,34 @@ def test_draft_ready_respects_strict_vs_advisory_checks_policy():
     assert held["status"] == "needs_evidence"
     assert len(held["draft"]["pending"]) == 1
 
-    # Tras confirmación humana explícita, no re-bloquea indefinidamente el borrador.
+    # Decisión humana previa sobre otro pendiente (OCR) NO desactiva el bloqueo de la contradicción.
+    unrelated_ocr_finding = {
+        **finding,
+        "human_decisions": [
+            {
+                "id": "check-ocr-unrelated",
+                "kind": "fact",
+                "reason_code": "transcription",
+                "description": "Cotejar OCR de otro documento.",
+                "resolution": {"action": "resolved", "note": "OCR verificado."},
+            }
+        ],
+    }
+    still_held = DraftService._result(
+        req, unrelated_ocr_finding, state, suppress_on_hard_pending=True
+    )
+    assert still_held["draft"]["paragraphs"] == []
+    assert still_held["status"] == "needs_evidence"
+
+    # Solo tras confirmación humana explícita de ESE mismo pendiente permite pasar el borrador.
     decided_finding = {
         **finding,
-        "human_decisions": [{"id": "p2", "resolution": {"action": "confirmed"}}],
+        "human_decisions": [
+            {
+                **contradiction_item,
+                "resolution": {"action": "resolved", "note": "Confirmado 300 pesos."},
+            }
+        ],
     }
     after_human = DraftService._result(
         req, decided_finding, state, suppress_on_hard_pending=True
@@ -278,9 +312,195 @@ def test_draft_ready_respects_strict_vs_advisory_checks_policy():
                     "reason_code": "validity",
                     "basis": "metadata_only",
                     "description": "Comprobar vigencia.",
+                    "resolution": {"status": "open"},
                 }
             ],
         },
     }
     kept = DraftService._result(req, finding, advisory_state, suppress_on_hard_pending=True)
     assert len(kept["draft"]["paragraphs"]) == 1
+
+
+def test_suppressed_draft_pending_syncs_to_review_and_rejects_unrelated_support(tmp_path):
+    from fastapi.testclient import TestClient
+    from test_draft_service_api import FakeDraftEngine, prepared_case
+
+    from pqrs_claro.app import create_app
+
+    class ContradictionDraftEngine(FakeDraftEngine):
+        def write(self, request, finding, plan):
+            self.visit("write", request)
+            return {
+                "status": "needs_review",
+                "paragraphs": [
+                    {
+                        "text": "Monto dudoso de 100 vs 300.",
+                        "cited_chunk_ids": [s["chunk_id"] for s in finding["supports"]],
+                    }
+                ],
+                "pending": [
+                    {
+                        "kind": "fact",
+                        "reason_code": "fact_confirmation",
+                        "basis": "contradiction",
+                        "description": "Aclarar discrepancia entre 100 y 300 pesos.",
+                        "resolution": {"status": "open"},
+                    }
+                ],
+            }
+
+    engine = ContradictionDraftEngine()
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        model="test-model",
+        api_key="",
+        draft_with_advisory_checks=True,
+    )
+    app = create_app(settings, draft_engine=engine)
+    with TestClient(app) as client:
+        case, _ = prepared_case(app, count=1)
+        # Simula inicio previo (etapa 'points' antes de redactar): sin pendientes aún.
+        app.state.reviews.start(case["id"], case["version"], before_draft=True)
+        before = app.state.reviews.get(case["id"])["requests"][0]
+        assert before["paragraphs"] == []
+        assert before["pending"] == []
+
+        # Al redactar, DraftService retiene los párrafos por la contradicción abierta
+        # y ReviewService.start DEBE sincronizar el pendiente aunque no cambie el fingerprint (#05).
+        app.state.drafts.start(case["id"], case["version"], ready_only=True)
+        from test_draft_service_api import wait_drafts
+
+        draft_run = wait_drafts(app, client, case)
+        assert draft_run["results"][0]["draft"]["paragraphs"] == []
+        assert len(draft_run["results"][0]["draft"]["pending"]) == 1
+
+        app.state.reviews.start(case["id"], case["version"], before_draft=True)
+        after = app.state.reviews.get(case["id"])["requests"][0]
+        assert after["paragraphs"] == []
+        assert len(after["pending"]) == 1
+        assert "100 y 300" in after["pending"][0]["description"]
+
+        # Hallazgo #06 (API): rechaza confirmar un pendiente vinculado a otro chunk/fuente.
+        row = app.state.reviews.store.get(case["id"], "P1")
+        row["pending"][0]["linked_source_ids"] = ["fuente-inexistente-B"]
+        row["pending"][0]["linked_chunk_ids"] = ["fuente-inexistente-B:1:1:2"]
+        app.state.reviews.store.save(row, expected=row["revision"], event="test_link")
+        fresh = app.state.reviews.get(case["id"])["requests"][0]
+        bad = client.put(
+            f"/api/cases/{case['id']}/review/requests/P1",
+            json={
+                "revision": fresh["revision"],
+                "edited_by": "Revisora QA",
+                "paragraphs": [],
+                "pending_resolutions": [
+                    {
+                        "pending_id": fresh["pending"][0]["id"],
+                        "action": "resolved",
+                        "note": "Intentando confirmar con soporte ajeno.",
+                        "cited_chunk_ids": [fresh["available_supports"][0]["chunk_id"]],
+                        "cited_fact_ids": [],
+                    }
+                ],
+            },
+        )
+        assert bad.status_code == 422, bad.text
+
+
+def test_curation_preserves_prior_superseded_validity_decision(tmp_path: Path):
+    """Hallazgo #13: la curaduría automática jamás revierte una norma marcada como superseded."""
+    from pqrs_claro.corpus_master import open_corpus_master
+
+    src_dir = tmp_path / "normas"
+    src_dir.mkdir()
+    _make_pdf(
+        src_dir / "Acuerdo_Superior_88_de_2010.pdf",
+        ["ACUERDO SUPERIOR 88 DE 2010\nArtículo 1. Disposición normativa antigua."],
+    )
+    corpus_dir = tmp_path / "corpus"
+    corpus_dir.mkdir()
+    master_db = corpus_dir / "corpus_master.sqlite"
+    text_db = corpus_dir / "corpus_text.sqlite"
+    with CorpusCatalog(master_db) as catalog:
+        ingest_local_folder(
+            catalog,
+            src_dir,
+            root_id="r_norm",
+            label="Normas",
+            collection_id="normativa-z-p1",
+            sensitivity="public_norm",
+            lane_hint="normative",
+        )
+    extract_corpus_text(master_db, text_db, workers=1)
+    with open_corpus_master(master_db) as conn:
+        conn.execute("UPDATE documents SET catalog_validity = 'superseded'")
+        conn.commit()
+
+    curate_normative_validity(master_db, text_db)
+    with open_corpus_master(master_db, readonly=True) as conn:
+        val = conn.execute("SELECT catalog_validity FROM documents").fetchone()[0]
+    assert val == "superseded"
+
+
+def test_ocr_vision_verifier_checks_full_quote_beyond_4000_chars(tmp_path: Path):
+    """Hallazgo #14: un fragmento >4.000 caracteres con error en el sufijo no puede certificarse."""
+    pdf_path = tmp_path / "largo.pdf"
+    _make_pdf(pdf_path, ["Texto escaneado extenso con cifra final 999."])
+    seen_texts: list[str] = []
+
+    class PartAwareClient:
+        class _Responses:
+            @staticmethod
+            def parse(**kwargs):
+                prompt_text = kwargs["input"][0]["content"][0]["text"]
+                seen_texts.append(prompt_text)
+                if "CIFRA_ERRONEA_FINAL" in prompt_text:
+                    return SimpleNamespace(
+                        output_parsed=_VisionOcrVerdict(
+                            status="unreadable_or_mismatch",
+                            confidence=0.45,
+                            mismatches=["Discrepancia en cifra del sufijo"],
+                            summary="Error detectado en la parte final.",
+                        )
+                    )
+                return SimpleNamespace(
+                    output_parsed=_VisionOcrVerdict(
+                        status="verified",
+                        confidence=0.98,
+                        mismatches=[],
+                        summary="Prefijo correcto.",
+                    )
+                )
+
+        responses = _Responses()
+
+    class StubLibrary:
+        def original(self, source_id, case_id):
+            return pdf_path
+
+    long_quote = ("Artículo 1. Disposición verificada de prueba.\n" * 100) + "CIFRA_ERRONEA_FINAL"
+    assert len(long_quote) > 4000
+    verifier = OcrVisionVerifier(
+        api_key="test-key",
+        model="gpt-5-mini",
+        data_dir=tmp_path / "data",
+        library=StubLibrary(),
+        client=PartAwareClient(),
+    )
+    checked = verifier.verify_candidates(
+        "case-long",
+        [
+            {
+                "source_id": "doc_long",
+                "sha256": "b" * 64,
+                "page": 1,
+                "location_kind": "page",
+                "title": "Norma larga",
+                "quote": long_quote,
+                "needs_review": True,
+            }
+        ],
+    )
+    assert len(seen_texts) >= 2
+    assert checked[0]["needs_review"] is True
+    assert checked[0].get("ocr_vision_verified") is not True
+    assert checked[0]["ocr_verification"]["verified"] is False

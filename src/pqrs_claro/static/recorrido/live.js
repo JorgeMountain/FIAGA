@@ -9,9 +9,9 @@ import {renderCaseNavigation} from './live-case-navigation.js?v=phase2';
 import {createProposalPanel} from './live-proposal.js?v=20260919-supports';
 import {createPendingActions} from './live-pending.js?v=secop-ext2';
 import {createResponseEditor} from './live-edit.js?v=20260919-supports';
-import {identification,responses,supports} from './live-views.js?v=secop-target1';
-import {captureRedactionView,restoreRedactionView} from './redaction-workspace.js?v=secop-target1';
-import {pendingGuidance,quickConfirmSupport} from './pending-guidance.js?v=secop-ext2';
+import {identification,responses,supports} from './live-views.js?v=audit-fix1';
+import {captureRedactionView,restoreRedactionView} from './redaction-workspace.js?v=audit-fix1';
+import {pendingGuidance,quickConfirmSupport} from './pending-guidance.js?v=audit-fix1';
 import {createIdentificationActions} from './identification-actions.js';
 import {bindOriginal,focusOriginal} from './original-viewer.js?v=20260911-scroll';
 import {bindSplitPane,focusRequest} from './split-pane.js?v=20260911-scroll';
@@ -254,15 +254,17 @@ export function createLive({open,close,notice,releaseDemo,showMail,onBrowse,onPr
     const form=document.querySelector('#external-search-form');
     const input=document.querySelector('#external-search-query');
     const resultsBox=document.querySelector('#external-search-results');
+    let searchSeq=0;
     const runSearch=async queryText=>{
+      const seq=++searchSeq;
       if(!resultsBox?.isConnected||current?.id!==caseId)return;
       resultsBox.innerHTML='<span class="source-loading"><span class="source-spinner" aria-hidden="true"></span>Consultando SECOP II…</span>';
       try{
         const data=await api(`/api/cases/${encodeURIComponent(caseId)}/external/search`,{
           provider,query:queryText,request_id:requestId,limit:5,
         });
-        if(!resultsBox.isConnected||current?.id!==caseId)return;
-        if(!input.value&&data.query_used)input.value=data.query_used;
+        if(seq!==searchSeq||!resultsBox.isConnected||current?.id!==caseId)return;
+        if(!queryText&&!input.value&&data.query_used)input.value=data.query_used;
         if(!data.results?.length){
           resultsBox.innerHTML=`<p class="external-empty">No se encontraron contratos en SECOP II para «${esc(data.query_used||queryText)}». Prueba con el código <code>CO1.PCCNTR...</code> o el número exacto del convenio.</p>`;
           return;
@@ -292,11 +294,13 @@ export function createLive({open,close,notice,releaseDemo,showMail,onBrowse,onPr
               });
               if(current?.id!==caseId)return;
               close();
-              notice(imported.preparation_started
-                ?(imported.target_request_id
-                  ?'Respaldo oficial de SECOP II incorporado. Actualizando solo esta petición…'
-                  :'Respaldo oficial de SECOP II incorporado. Actualizando respuesta…')
-                :'Respaldo oficial de SECOP II incorporado al expediente.');
+              notice(imported.preparation_queued
+                ?'Respaldo oficial de SECOP II incorporado. Quedó en cola para actualizar esta petición al terminar el proceso en curso.'
+                :imported.preparation_started
+                  ?(imported.target_request_id
+                    ?'Respaldo oficial de SECOP II incorporado. Actualizando solo esta petición…'
+                    :'Respaldo oficial de SECOP II incorporado. Actualizando respuesta…')
+                  :'Respaldo oficial de SECOP II incorporado al expediente.');
               await refresh();
             }catch(err){
               btn.disabled=false;btn.textContent='Incorporar como respaldo';
@@ -305,24 +309,28 @@ export function createLive({open,close,notice,releaseDemo,showMail,onBrowse,onPr
           };
         });
       }catch(err){
-        if(resultsBox.isConnected)resultsBox.innerHTML=`<p role="alert">${esc(err.message)}</p>`;
+        if(seq!==searchSeq||!resultsBox.isConnected||current?.id!==caseId)return;
+        resultsBox.innerHTML=`<p role="alert">${esc(err.message)}</p>`;
       }
     };
     form.onsubmit=event=>{event.preventDefault();void runSearch(input.value.trim());};
     await runSearch('');
   }
-  async function confirmFiagaPending(requestId,pendingIds,{reopen=false,choice='',note=''}={}){
+  async function confirmFiagaPending(requestId,pendingIds,{reopen=false,choice='',note='',expectedRevision=null}={}){
     const caseId=current?.id;
     if(!caseId||!requestId)return;
-    const latest=await api(path('/review'));
-    if(current?.id!==caseId)return;
-    const row=latest.requests?.find(r=>r.request_id===requestId);
-    if(!row)throw new Error('No se encontró esta petición en la revisión vigente.');
+    // Usar estrictamente la revisión y los pendientes visibles para el revisor,
+    // preservando la comprobación optimista de concurrencia del servidor.
+    const row=review.requests?.find(r=>r.request_id===requestId);
+    if(!row)throw new Error('No se encontró esta petición en la revisión visible. Recarga antes de continuar.');
+    if(expectedRevision!==null&&Number.isInteger(expectedRevision)&&row.revision!==expectedRevision){
+      await refresh();
+      throw new Error('La revisión cambió mientras mirabas los pendientes. Revisa la lista actualizada antes de confirmar.');
+    }
     if(row.stale&&!reopen)throw new Error('Las fuentes cambiaron. Actualiza la preparación antes de confirmar.');
     const finding=mapping.results?.find(f=>f.request_id===requestId);
-    const ids=pendingIds==='all'
-      ?(row.pending||[]).filter(p=>(!p.resolution||p.resolution.action==='open')&&quickConfirmSupport(row,finding,p,selectedChunk)?.mode&&quickConfirmSupport(row,finding,p,selectedChunk).mode!=='issued_version').map(p=>p.id)
-      :pendingIds;
+    const ids=Array.isArray(pendingIds)?pendingIds.filter(Boolean):[];
+    if(!ids.length)return;
     const resolutions=[];
     for(const pid of ids){
       const p=(row.pending||[]).find(item=>item.id===pid);
@@ -331,9 +339,9 @@ export function createLive({open,close,notice,releaseDemo,showMail,onBrowse,onPr
         resolutions.push({pending_id:pid,action:'open'});
         continue;
       }
-      if(p.resolution&&p.resolution.action!=='open')continue;
+      if(p.resolution&&p.resolution.action&&p.resolution.action!=='open')continue;
       const spec=quickConfirmSupport(row,finding,p,selectedChunk);
-      if(!spec)throw new Error('Este pendiente no tiene un respaldo documental disponible para confirmar aquí.');
+      if(!spec)throw new Error('Este pendiente no tiene un respaldo documental vinculado para confirmar aquí.');
       if(spec.mode==='provenance_reviewed'){
         resolutions.push({pending_id:pid,action:'resolved',document_decision:'provenance_reviewed',document_source_id:spec.source.source_id});
       }else if(spec.mode==='issued_version'){
@@ -349,14 +357,20 @@ export function createLive({open,close,notice,releaseDemo,showMail,onBrowse,onPr
       }
     }
     if(!resolutions.length)return;
-    const saved=await api(`/api/cases/${encodeURIComponent(caseId)}/review/requests/${encodeURIComponent(requestId)}`,{
-      revision:row.revision,edited_by:reviewerName()||'Administrador',
-      paragraphs:row.paragraphs,pending_resolutions:resolutions,
-    },'PUT');
+    let saved;
+    try{
+      saved=await api(`/api/cases/${encodeURIComponent(caseId)}/review/requests/${encodeURIComponent(requestId)}`,{
+        revision:row.revision,edited_by:reviewerName()||'Administrador',
+        paragraphs:row.paragraphs,pending_resolutions:resolutions,
+      },'PUT');
+    }catch(error){
+      if(error.status===409)await refresh();
+      throw error;
+    }
     if(current?.id!==caseId)return;
     await savedResponse(saved);
     if(!reopen&&saved.pre_draft){
-      const remaining=(saved.pending||[]).some(p=>(!p.resolution||p.resolution.action==='open')&&p.blocks_approval!==false);
+      const remaining=(saved.pending||[]).some(p=>(!p.resolution||p.resolution.action==='open'||p.resolution.status==='open')&&p.blocks_approval!==false);
       notice(remaining?'Confirmación guardada.':'Confirmación guardada. Redactando la respuesta…');
       await refresh();
     }else{
@@ -520,6 +534,7 @@ else if(step===2){view.innerHTML=workspace()?responses(current,job.status?job:{s
       // Draft/review projections each scan the same source catalog. They cannot
       // advance until the source search ends, so do not queue duplicate scans.
       const preparingInputs=job.status==='running'&&['sources','points'].includes(job.stage);
+      const targetedRunning=preparingInputs&&Array.isArray(job.target_request_ids)&&job.target_request_ids.length>0&&!changedCase&&!job.stale&&!mapping.scope_revoked;
       const reuseMapping=job.status==='running'&&job.stage==='points'&&mapping.status==='ready'&&!mapping.stale&&!changedCase;
       const projections=reuseMapping?[]:[['/sources?compact=true',value=>mapping=value]];
       if(!preparingInputs){
@@ -528,7 +543,7 @@ else if(step===2){view.innerHTML=workspace()?responses(current,job.status?job:{s
           projections.push(['/review',value=>review=value]);
         }
       }
-      else {drafts={};review={};}
+      else if(!targetedRunning){drafts={};review={};}
       const correcting=correctionNotice==='waiting';
       if(correcting||(partialRedaction&&target===selectedResponse)){
         // Publish the complete view together. Mixing partial and full results
@@ -839,6 +854,16 @@ else if(step===2){view.innerHTML=workspace()?responses(current,job.status?job:{s
       }
       if(!form.reportValidity())return;
     }
+    // Capturar nota escrita e identificadores visibles ANTES de que run() vuelva a renderizar el DOM.
+    const preCapturedNote=(b.dataset.action==='fiaga-confirm-pending'&&b.dataset.withNote==='true'&&b.dataset.pending)
+      ?(view.querySelector(`[data-fiaga-note="${CSS.escape(b.dataset.pending)}"]`)?.value||'')
+      :'';
+    const preCapturedPendingIds=(b.dataset.action==='fiaga-confirm-all-pending')
+      ?(b.dataset.pendingIds||'').split(',').filter(Boolean)
+      :null;
+    const preCapturedRevision=b.dataset.revision!==undefined&&b.dataset.revision!==''&&Number.isInteger(Number(b.dataset.revision))
+      ?Number(b.dataset.revision)
+      :null;
     run(async()=>{switch(b.dataset.action){
         case 'live-pilot-continue':{
           if(initialForm&&!persistDraft())throw new Error('Guarda o descarga tu borrador antes de continuar.');
@@ -903,12 +928,11 @@ else if(step===2){view.innerHTML=workspace()?responses(current,job.status?job:{s
       case 'live-pending':await pendingActions.decide(data.requests[index].id,b.dataset.pending,b.dataset.decision);break;
       case 'fiaga-confirm-pending':{
         const pid=b.dataset.pending;
-        const noteInput=b.dataset.withNote==='true'?view.querySelector(`[data-fiaga-note="${CSS.escape(pid)}"]`):null;
-        await confirmFiagaPending(data.requests[index].id,[pid],{choice:b.dataset.choice||'',note:noteInput?.value||''});
+        await confirmFiagaPending(data.requests[index].id,[pid],{choice:b.dataset.choice||'',note:preCapturedNote,expectedRevision:preCapturedRevision});
         break;
       }
-      case 'fiaga-confirm-all-pending':await confirmFiagaPending(data.requests[index].id,'all');break;
-      case 'fiaga-reopen-pending':await confirmFiagaPending(data.requests[index].id,[b.dataset.pending],{reopen:true});break;
+      case 'fiaga-confirm-all-pending':await confirmFiagaPending(data.requests[index].id,preCapturedPendingIds||[],{expectedRevision:preCapturedRevision});break;
+      case 'fiaga-reopen-pending':await confirmFiagaPending(data.requests[index].id,[b.dataset.pending],{reopen:true,expectedRevision:preCapturedRevision});break;
       case 'fiaga-external-search':await openExternalSearch(data.requests[index].id,b.dataset.provider||'secop_ii');break;
       case 'live-pending-history':await pendingActions.history(data.requests[index].id);break;
       case 'live-proposal':await proposals.show(data.requests[index].id);break;

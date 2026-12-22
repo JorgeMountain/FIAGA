@@ -292,9 +292,12 @@ class UnifiedCorpusBridge:
             col_ph = ",".join("?" for _ in cols)
             col_clause = f"AND l.collection_id IN ({col_ph})"
             params.extend(cols)
-        case_clause = "AND d.case_id IS NULL"
+        case_clause = "AND d.sensitivity != 'case_private'"
         if case_id is not None:
-            case_clause = "AND (d.case_id IS NULL OR d.case_id = ?)"
+            case_clause = (
+                "AND (d.sensitivity != 'case_private' "
+                "OR (d.case_id IS NOT NULL AND d.case_id = ?))"
+            )
             params.append(case_id)
         val_clause = "" if allow_superseded else "AND d.catalog_validity != 'superseded'"
 
@@ -324,15 +327,28 @@ class UnifiedCorpusBridge:
         return dict(row) if row else None
 
     @staticmethod
-    def _to_source_body(rec: dict[str, Any]) -> dict[str, Any]:
+    def _to_source_body(
+        rec: dict[str, Any], *, current_case_id: str | None = None
+    ) -> dict[str, Any]:
         ext = str(rec.get("ext") or "").lower()
-        category = _map_doc_to_fiaga_category(
-            rec["lane"], rec["doc_family"], rec["title"], rec["logical_path"]
-        )
+        other_case_antecedent = bool(rec.get("case_id") and rec["case_id"] != current_case_id)
+        if other_case_antecedent:
+            category = (
+                "historical_response"
+                if rec.get("doc_family") in {"ticket_article", "correspondence", "oficio"}
+                else "historical_attachment"
+            )
+        else:
+            category = _map_doc_to_fiaga_category(
+                rec["lane"], rec["doc_family"], rec["title"], rec["logical_path"]
+            )
         location_kind = "page" if ext == ".pdf" else "section"
         if rec["lane"] == "tabular":
             category = "historical_attachment"
             location_kind = "section"
+        origin = rec["unit_or_issuer"] or f"Corpus unificado ({rec['collection_id']})"
+        if other_case_antecedent:
+            origin = f"Antecedente de expediente {rec['case_id']} · {origin}"
         return {
             "id": rec["doc_id"],
             "document_id": rec["doc_id"],
@@ -341,9 +357,10 @@ class UnifiedCorpusBridge:
             "title": rec["title"],
             "filename": rec["original_filename"],
             "category": category,
-            "origin": rec["unit_or_issuer"] or f"Corpus unificado ({rec['collection_id']})",
+            "origin": origin,
             "collection_id": rec["collection_id"],
-            "case_id": rec["case_id"],
+            "case_id": None if other_case_antecedent else rec["case_id"],
+            "origin_case_id": rec["case_id"],
             "validity": rec["catalog_validity"] or "unknown",
             "review_status": "pending",
             "is_latest": bool(rec["is_latest"]),
@@ -407,7 +424,7 @@ class UnifiedCorpusBridge:
         finally:
             m_conn.close()
 
-        source = self._to_source_body(rec)
+        source = self._to_source_body(rec, current_case_id=case_id)
         pages: list[dict[str, Any]] = []
         if rec["lane"] == "tabular" and self.tabular_db.is_file():
             t_conn = open_tabular_store(self.tabular_db, readonly=True)
@@ -561,7 +578,9 @@ class UnifiedCorpusBridge:
                             "Un original del corpus unificado cambió o falta en disco."
                         )
 
-        sources_out = [self._to_source_body(records[sid]) for sid in wanted]
+        sources_out = [
+            self._to_source_body(records[sid], current_case_id=case_id) for sid in wanted
+        ]
         source_by_id = {s["id"]: s for s in sources_out}
 
         wanted_chunks_by_doc: dict[str, list[str]] = {}

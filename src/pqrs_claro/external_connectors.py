@@ -62,8 +62,45 @@ def _extract_url(raw: Any) -> str:
     return SECOP_II_DATASET_WEB_URL
 
 
+_RE_EMAIL = re.compile(r"\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b")
+_RE_PERSONAL_ID = re.compile(
+    r"\b(?:c\.?\s*c\.?|c[eé]dula(?:\s+de\s+ciudadan[ií]a)?|identificad[oa]\s+con)\s*"
+    r"(?:n[o°º.]?\s*)?[\d.,-]{5,15}\b",
+    re.IGNORECASE,
+)
+_RE_BOILERPLATE_CLAUSE = re.compile(
+    r"(?:en\s+ejercicio\s+del\s+derecho\s+(?:fundamental\s+)?de\s+petici[oó]n"
+    r"(?:\s+consagrado\s+en\s+[^,.\n]{0,90})?[,.]?|"
+    r"consagrado\s+en\s+el\s+art[ií]culo\s+23(?:\s+de\s+la\s+constituci[oó]n[^,.\n]{0,50})?[,.]?|"
+    r"ley\s+1755\s+de\s+2015[,.]?|"
+    r"solicito\s+(?:comedidamente|respetuosamente|atentamente)?\s*"
+    r"(?:dar\s+respuesta\s+documentada|informar|indicar|confirmar|verificar)?|"
+    r"cordial\s+saludo|respetados\s+se[nñ]ores|se[nñ]ores\s+decanatura|"
+    r"mi\s+nombre\s+es\s+[^,.\n]{2,60}|correo\s+(?:de\s+notificaci[oó]n|electr[oó]nico)\s*:?)",
+    re.IGNORECASE,
+)
+_RE_CONTRACT_CLAUSE = re.compile(
+    r"\b(?:convenio|contrato|interadministrativo|objeto|proyecto|obra|interventor[ií]a|"
+    r"consultor[ií]a|suministro|estudio|patolog[ií]a|restauraci[oó]n|entidad|upme|"
+    r"ministerio|gobernaci[oó]n|municipio|alcald[ií]a|agencia|epm|inv[ií]as|ani|art|"
+    r"[aá]rea\s+metropolitana)\b",
+    re.IGNORECASE,
+)
+_RE_YEAR = re.compile(r"\b((?:199|20[0-3])\d)\b")
+_SECOP_STOPWORDS = frozenset(
+    {
+        "de", "del", "la", "las", "el", "los", "un", "una", "en", "para", "por", "con", "sobre",
+        "que", "cual", "cuales", "como", "segun", "ante", "entre", "desde", "hasta", "sin",
+        "informar", "indicar", "confirmar", "solicitar", "solicito", "peticion", "derecho",
+        "atentamente", "respetados", "senores", "ciudad", "medellin", "facultad", "ingenieria",
+        "universidad", "antioquia", "udea", "nombre", "correo", "notificacion", "respuesta",
+        "documentada", "siguiente", "favor", "aclarar", "verificar", "revisar", "datos",
+    }
+)
+
+
 def extract_suggested_secop_query(*texts: str) -> str:
-    """Extrae el identificador contractual más preciso para consultar en SECOP II."""
+    """Extrae el código contractual o términos clave de objeto, entidad y año para SECOP II."""
     combined = "\n".join(str(t or "") for t in texts if t)
     m_contract = _RE_SECOP_CONTRACT.search(combined)
     if m_contract:
@@ -72,7 +109,53 @@ def extract_suggested_secop_query(*texts: str) -> str:
         m = pattern.search(combined)
         if m:
             return m.group(1).upper()
-    cleaned = " ".join(combined.split())
+
+    # Sin código contractual explícito: depura correos, cédulas y fórmulas de derecho de petición,
+    # y prioriza cláusulas del texto completo que mencionen objeto, entidad o convenio + año.
+    sanitized = _RE_EMAIL.sub(" ", combined)
+    sanitized = _RE_PERSONAL_ID.sub(" ", sanitized)
+    sanitized = _RE_BOILERPLATE_CLAUSE.sub(" ", sanitized)
+    segments = [seg.strip() for seg in re.split(r"[\n.;]+", sanitized) if seg.strip()]
+
+    ranked: list[tuple[int, int, str]] = []
+    for idx, seg in enumerate(segments):
+        score = len(_RE_CONTRACT_CLAUSE.findall(seg)) * 3
+        if _RE_YEAR.search(seg):
+            score += 2
+        if score > 0:
+            ranked.append((score, -idx, seg))
+    ranked.sort(reverse=True)
+
+    chosen_text = " ".join(seg for _, _, seg in ranked[:2]) if ranked else sanitized
+    years = list(dict.fromkeys([*_RE_YEAR.findall(chosen_text), *_RE_YEAR.findall(sanitized)]))
+
+    tokens: list[str] = []
+    seen: set[str] = set()
+    for tok in re.findall(r"[A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9-]{2,}", chosen_text):
+        low = (
+            tok.lower()
+            .replace("á", "a")
+            .replace("é", "e")
+            .replace("í", "i")
+            .replace("ó", "o")
+            .replace("ú", "u")
+        )
+        if low in _SECOP_STOPWORDS or low in seen:
+            continue
+        seen.add(low)
+        tokens.append(tok)
+        if len(" ".join(tokens)) >= 105:
+            break
+
+    for yr in years[:1]:
+        if yr not in seen and len(" ".join([*tokens, yr])) <= 120:
+            tokens.append(yr)
+            seen.add(yr)
+
+    result = " ".join(tokens).strip()
+    if result:
+        return result[:120]
+    cleaned = " ".join(sanitized.split())
     return cleaned[:120]
 
 
@@ -144,7 +227,9 @@ class SecopIIConnector:
         entity = str(raw.get("nombre_entidad") or "Entidad estatal no especificada").strip()
         entity_nit = str(raw.get("nit_entidad") or "").strip()
         provider = str(raw.get("proveedor_adjudicado") or "No reportado").strip()
+        provider_doc_type = str(raw.get("tipodocproveedor") or "").strip().upper()
         provider_doc = str(raw.get("documento_proveedor") or "").strip()
+        provider_nit = provider_doc if provider_doc and provider_doc_type == "NIT" else ""
         status = str(raw.get("estado_contrato") or "No reportado").strip()
         contract_type = str(raw.get("tipo_de_contrato") or "No reportado").strip()
         modality = str(raw.get("modalidad_de_contratacion") or "No reportada").strip()
@@ -166,13 +251,13 @@ class SecopIIConnector:
             f"Plazo: {start_at} a {end_at}"
         )
 
-        # Nota de privacidad: se omiten deliberadamente cédulas de personas naturales
-        # (supervisor, ordenador del gasto/pago). Solo se incluyen datos públicos del contrato.
+        # Nota de privacidad: se omiten cédulas de personas naturales (supervisor,
+        # ordenador del gasto/pago, proveedor persona natural). La hora de consulta
+        # se registra en el origen/metadatos para distinguir duplicados de cambios reales.
         lines = [
             "CONSULTA OFICIAL SECOP II — CONTRATOS ELECTRÓNICOS",
             "Fuente oficial: Colombia Compra Eficiente · Portal Datos Abiertos (datos.gov.co)",
             f"Conjunto de datos: {SECOP_II_CONTRATOS_DATASET} ({SECOP_II_DATASET_WEB_URL})",
-            f"Fecha y hora de consulta: {queried_at}",
             f"Enlace del proceso en SECOP II: {url}",
             "",
             f"ID del contrato SECOP II: {contract_id}",
@@ -180,7 +265,7 @@ class SecopIIConnector:
             f"Proceso de compra: {process_id or 'No registrado'}",
             f"Entidad contratante: {entity}" + (f" (NIT {entity_nit})" if entity_nit else ""),
             f"Contratista / Proveedor adjudicado: {provider}"
-            + (f" (NIT {provider_doc})" if provider_doc else ""),
+            + (f" (NIT {provider_nit})" if provider_nit else ""),
             f"Estado del contrato: {status}",
             f"Tipo de contrato: {contract_type}",
             f"Modalidad de contratación: {modality}",

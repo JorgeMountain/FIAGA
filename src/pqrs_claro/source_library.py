@@ -1107,6 +1107,17 @@ class SourceLibrary:
                 "La fecha inicial de vigencia no puede ser posterior a la fecha de corte."
             )
         with self.lock:
+            with self.connect() as conn:
+                exists_local = conn.execute(
+                    "SELECT 1 FROM sources WHERE id=?", (source_id,)
+                ).fetchone()
+            if not exists_local:
+                if self.corpus is not None and self.corpus.has_source(source_id):
+                    raise DomainError(
+                        "Las fuentes del corpus unificado son de solo lectura y no admiten "
+                        "cambios de vigencia desde esta vista."
+                    )
+                raise KeyError("Fuente no encontrada en este expediente.")
             source = self.get(source_id, case_id)["source"]
             if (
                 source["category"] in {"national_norm", "institutional_norm"}

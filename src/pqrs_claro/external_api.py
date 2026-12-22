@@ -33,9 +33,10 @@ class ExternalImportInput(StrictModel):
     reprepare: bool = True
 
 
-def _safe_filename(external_id: str) -> str:
+def _safe_filename(provider_id: str, external_id: str) -> str:
+    prov = re.sub(r"[^A-Za-z0-9_-]+", "_", provider_id.strip()).strip("_-").upper() or "EXT"
     slug = re.sub(r"[^A-Za-z0-9._-]+", "_", external_id.strip()).strip("._-") or "consulta"
-    return f"SECOP_II_{slug[:80]}.txt"
+    return f"{prov}_{slug[:80]}.txt"
 
 
 def external_router(
@@ -128,36 +129,55 @@ def external_router(
                 f"No se encontró el contrato «{body.external_id}» en {conn.label}."
             )
         evidence_bytes = record["evidence_text"].encode("utf-8")
+        safe_name = _safe_filename(conn.provider_id, record["external_id"])
+        existing_same = [
+            s
+            for s in library.list(case_id)
+            if s.get("case_id") == case_id
+            and s.get("category") == "case_evidence"
+            and s.get("filename") == safe_name
+        ]
+        prior_latest = max(existing_same, key=lambda s: s["version"]) if existing_same else None
         source = library.add(
-            _safe_filename(record["external_id"]),
+            safe_name,
             evidence_bytes,
             title=record["title"],
-            origin=f"{record['provider_label']} · {record['url']}",
+            origin=(
+                f"{record['provider_label']} · {record['url']} · "
+                f"Consultado: {record['queried_at']}"
+            ),
             category="case_evidence",
             case_id=case_id,
+            document_id=prior_latest["document_id"] if prior_latest else None,
         )
+        is_duplicate = bool(prior_latest and source["id"] == prior_latest["id"])
         preparation_started = False
+        preparation_queued = False
         target_ids = [body.request_id] if body.request_id else None
         if body.reprepare and preparation is not None and case.get("status") == "confirmed":
             try:
-                preparation.start(
+                job = preparation.start(
                     case_id,
                     case["version"],
                     target_request_ids=target_ids,
                     force_redraft_targets=bool(target_ids),
                 )
                 preparation_started = True
+                preparation_queued = bool(isinstance(job, dict) and job.get("queued_followup"))
             except Conflict:
                 preparation_started = False
         return {
             "provider": conn.provider_id,
             "external_id": record["external_id"],
             "source_id": source["id"],
+            "document_id": source["document_id"],
+            "version": source["version"],
             "title": source["title"],
-            "duplicate": bool(source.get("duplicate")),
+            "duplicate": is_duplicate,
             "url": record["url"],
             "target_request_id": body.request_id,
             "preparation_started": preparation_started,
+            "preparation_queued": preparation_queued,
         }
 
     return router

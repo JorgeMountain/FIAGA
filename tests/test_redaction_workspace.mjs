@@ -379,8 +379,8 @@ test('en FIAGA permite confirmar pendientes en un clic con barra compacta sobre 
   assert.match(html,/2 de 3 con fuente/);
   assert.match(html,/Confirmar vigencia/);
   assert.match(html,/Cotejar OCR/);
-  assert.match(html,/data-action="fiaga-confirm-pending" data-index="1" data-pending="p-ocr-1">Confirmar OCR/);
-  assert.match(html,/data-action="fiaga-confirm-all-pending" data-index="1">Confirmar todos \(2\)/);
+  assert.match(html,/data-action="fiaga-confirm-pending" data-index="1" data-pending="p-ocr-1"[^>]*>Confirmar OCR/);
+  assert.match(html,/data-action="fiaga-confirm-all-pending" data-index="1"[^>]*>Confirmar todos \(2\)/);
   assert.doesNotMatch(html,/data-action="live-pending"|redaction-pending-card/);
   const pendingPos=html.indexOf('class="fiaga-pool-pending"');
   const sourcePos=html.indexOf('class="redaction-sources fiaga-source-panel"');
@@ -401,7 +401,7 @@ test('en FIAGA permite confirmar pendientes en un clic con barra compacta sobre 
   assert.match(onOther,/Ver fuentes \(1\) · 1 pendiente/);
   assert.doesNotMatch(onOther,/Confirmar diferencia de código IP-2026-075-042/);
   const onSame=redactionWorkspace(current,{status:'waiting_review'},{status:'ready',results:[{request_id:'P1',supports:[disc]}]},{},drafted,{fiaga:true,selectedRequest:'P1'});
-  assert.match(onSame,/data-action="fiaga-confirm-pending" data-index="0" data-pending="p-fact">Confirmar/);
+  assert.match(onSame,/data-action="fiaga-confirm-pending" data-index="0" data-pending="p-fact"[^>]*>Confirmar/);
   assert.match(onSame,/Con nota/);
 
   // Botón contextual "Buscar en SECOP" solo aparece en pendientes contractuales/SECOP, no en normas ni OCR.
@@ -451,4 +451,31 @@ test('en FIAGA permite confirmar pendientes en un clic con barra compacta sobre 
   assert.match(targetedHtml,/id="request-0"[\s\S]*Buscando fuentes[\s\S]*id="request-1"[\s\S]*Por revisar/);
   assert.match(targetedHtml,/Según el artículo 70 de la Ley 30 de 1992\./);
   assert.doesNotMatch(targetedHtml,/Por actualizar/);
+
+  // Hallazgos #06 y #07: confirmación rápida rechaza soportes ajenos, excluye faltantes
+  // y contradicciones de "Confirmar todos" y fija data-pending-ids + data-revision visibles.
+  const actaA={source_id:'doc_acta_a',chunk_id:'doc_acta_a:1:1:3',role:'document',title:'Acta A',page:1,version:1,quote:'Contenido del Acta A'};
+  const strictReview={status:'editing',requests:[
+    {request_id:'P1',revision:4,pre_draft:true,paragraphs:[],available_supports:[actaA,ocr1],pending:[
+      {id:'p-missing-b',kind:'document',reason_code:'document_search',state:'document_missing',blocks_approval:true,description:'Aportar Acta B'},
+      {id:'p-ocr-missing',kind:'fact',reason_code:'transcription',state:'confirmation_pending',blocks_approval:true,linked_chunk_ids:['doc_other:9:1:4'],description:'Cotejar OCR de pasaje ausente'},
+      {id:'p-contra-1',kind:'fact',reason_code:'fact_confirmation',basis:'contradiction',state:'confirmation_pending',blocks_approval:true,linked_source_ids:['doc_ocr'],description:'Contradicción 100 vs 300'},
+      {id:'p-contra-2',kind:'fact',reason_code:'fact_confirmation',basis:'contradiction',state:'confirmation_pending',blocks_approval:true,linked_source_ids:['doc_ocr'],description:'Contradicción fecha A vs B'},
+    ]},
+  ]};
+  const strictHtml=redactionWorkspace(current,{status:'waiting_review'},{status:'ready',results:[{request_id:'P1',supports:[actaA,ocr1]}]},{},strictReview,{fiaga:true,selectedRequest:'P1'});
+  assert.doesNotMatch(strictHtml,/data-pending="p-missing-b"[^>]*>Confirmar/);
+  assert.doesNotMatch(strictHtml,/data-pending="p-ocr-missing"[^>]*>Confirmar/);
+  assert.doesNotMatch(strictHtml,/data-action="fiaga-confirm-all-pending"/);
+  assert.match(strictHtml,/data-pending="p-contra-1" data-revision="4"/);
+
+  // "Confirmar todos" solo aparece en comprobaciones rutinarias elegibles e incluye IDs y revisión visibles.
+  const bulkReview={status:'editing',requests:[
+    {request_id:'P1',revision:7,pre_draft:true,paragraphs:[],available_supports:[ocr1],pending:[
+      {id:'p-ocr-a',kind:'fact',reason_code:'transcription',state:'confirmation_pending',blocks_approval:true,linked_source_ids:['doc_ocr'],description:'Cotejar OCR 1'},
+      {id:'p-ocr-b',kind:'fact',reason_code:'transcription',state:'confirmation_pending',blocks_approval:true,linked_source_ids:['doc_ocr'],description:'Cotejar OCR 2'},
+    ]},
+  ]};
+  const bulkHtml=redactionWorkspace(current,{status:'waiting_review'},{status:'ready',results:[{request_id:'P1',supports:[ocr1]}]},{},bulkReview,{fiaga:true,selectedRequest:'P1'});
+  assert.match(bulkHtml,/data-action="fiaga-confirm-all-pending" data-index="0" data-pending-ids="p-ocr-a,p-ocr-b" data-revision="7">Confirmar todos \(2\)/);
 });

@@ -323,3 +323,167 @@ def test_normative_explicit_article_boost_ranks_exact_article_above_header(tmp_p
         assert "artículo 2" in top["quote"].lower() or "articulo 2" in top["quote"].lower()
 
 
+def test_normative_revalidates_collection_move_and_validity_against_corpus_master(tmp_path: Path):
+    """Hallazgo #03: mover, dar de baja o sustituir una norma en corpus_master surte efecto
+    inmediato sin reconstruir normativa_estructurada.sqlite."""
+    import sqlite3
+
+    corpus_dir = _build_full_synthetic_corpus(tmp_path)
+    master_db = corpus_dir / "corpus_master.sqlite"
+
+    # Mueve la norma de normativa-z-p1 a otra colección sin tocar norm_v2.
+    with CorpusCatalog(master_db) as cat:
+        cat.ensure_collection(
+            "normativa-archivo-b",
+            title="Colección B",
+            domain_lane="normative",
+            default_sensitivity="public_norm",
+        )
+        cat.conn.execute(
+            "UPDATE document_locations SET collection_id = 'normativa-archivo-b' "
+            "WHERE collection_id = 'normativa-z-p1'"
+        )
+        cat.conn.commit()
+
+    with UnifiedRetriever(corpus_dir) as retriever:
+        in_old = retriever.retrieve(
+            "Acuerdo Superior 10 de 1994 prórrogas",
+            allowed_collection_ids={"normativa-z-p1"},
+            lanes=("normative",),
+            use_ai_planner=False,
+            use_ai_reranker=False,
+        )
+        assert in_old.candidates == []
+
+        in_new = retriever.retrieve(
+            "Acuerdo Superior 10 de 1994 prórrogas",
+            allowed_collection_ids={"normativa-archivo-b"},
+            lanes=("normative",),
+            use_ai_planner=False,
+            use_ai_reranker=False,
+        )
+        assert in_new.candidates
+        assert all(c["collection_id"] == "normativa-archivo-b" for c in in_new.candidates)
+
+    # Marcar como superseded en corpus_master también la retira de inmediato.
+    conn = sqlite3.connect(str(master_db))
+    conn.execute("UPDATE documents SET catalog_validity = 'superseded' WHERE lane = 'normative'")
+    conn.commit()
+    conn.close()
+
+    with UnifiedRetriever(corpus_dir) as retriever:
+        after_sup = retriever.retrieve(
+            "Acuerdo Superior 10 de 1994 prórrogas",
+            allowed_collection_ids={"normativa-archivo-b"},
+            lanes=("normative",),
+            use_ai_planner=False,
+            use_ai_reranker=False,
+        )
+        assert after_sup.candidates == []
+
+
+def test_otrs_preserves_origin_case_and_exposes_public_as_antecedent_only(tmp_path: Path):
+    """Hallazgo #01: OTRS conserva `case_id`; lo privado queda aislado y lo público de A
+    se consulta desde B marcado como antecedente histórico con `origin_case_id`."""
+    from pqrs_claro.corpus_connectors import ingest_otrs_tickets
+
+    corpus_dir = tmp_path / "otrs_corpus"
+    corpus_dir.mkdir()
+    master_db = corpus_dir / "corpus_master.sqlite"
+    text_db = corpus_dir / "corpus_text.sqlite"
+
+    tickets = [
+        {
+            "TicketID": "9001",
+            "TicketNumber": "20261219-A",
+            "Title": "Contrato hidraulica importe 120 millones",
+            "Queue": "Ingenieria",
+            "State": "closed",
+            "case_id": "caso-A",
+            "Article": [
+                {
+                    "ArticleID": "1",
+                    "SenderType": "agent",
+                    "Subject": "Respuesta pública contrato hidráulica",
+                    "Body": "Antecedente público del caso A: el importe pactado fue 120 millones.",
+                    "sensitivity": "institutional_general",
+                },
+                {
+                    "ArticleID": "2",
+                    "SenderType": "customer",
+                    "Subject": "Nota privada caso A",
+                    "Body": "Secreto privado del caso A: clave interna 777888.",
+                    "sensitivity": "case_private",
+                },
+            ],
+        }
+    ]
+    with CorpusCatalog(master_db) as catalog:
+        ingest_otrs_tickets(catalog, tickets)
+    extract_corpus_text(master_db, text_db, workers=1)
+
+    with UnifiedRetriever(corpus_dir) as retriever:
+        res_b = retriever.retrieve(
+            "importe pactado contrato hidráulica 120 millones clave interna 777888",
+            allowed_collection_ids={"otrs-pqrs"},
+            case_id="caso-B",
+            lanes=("documental",),
+            use_ai_planner=False,
+            use_ai_reranker=False,
+        )
+        quotes = " ".join(c["quote"] for c in res_b.candidates)
+        assert "777888" not in quotes
+        assert "120 millones" in quotes
+        pub = next(c for c in res_b.candidates if "120 millones" in c["quote"])
+        assert pub["origin_case_id"] == "caso-A"
+        assert pub["category"] == "historical_response"
+        assert pub["retrieval_metadata"]["is_external_case_antecedent"] is True
+
+
+def test_documental_permission_filter_applies_before_fts_limit(tmp_path: Path):
+    """Hallazgo #17: 55 coincidencias fuera del ámbito no deben ocultar la única autorizada."""
+    src_denied = tmp_path / "privada"
+    src_allowed = tmp_path / "permitida"
+    src_denied.mkdir()
+    src_allowed.mkdir()
+    for i in range(55):
+        (src_denied / f"fuera_{i:02d}.txt").write_text(
+            f"Documento {i} sobre hidrometria hidrometria hidrometria cuenca baja especial.",
+            encoding="utf-8",
+        )
+    (src_allowed / "autorizado.txt").write_text(
+        "Informe autorizado de hidrometria de la cuenca baja con valor oficial 42.",
+        encoding="utf-8",
+    )
+    corpus_dir = tmp_path / "scope_limit_corpus"
+    corpus_dir.mkdir()
+    master_db = corpus_dir / "corpus_master.sqlite"
+    text_db = corpus_dir / "corpus_text.sqlite"
+    with CorpusCatalog(master_db) as catalog:
+        ingest_local_folder(
+            catalog,
+            src_denied,
+            root_id="r_denied",
+            label="Privada",
+            collection_id="coleccion-bloqueada",
+        )
+        ingest_local_folder(
+            catalog,
+            src_allowed,
+            root_id="r_allowed",
+            label="Permitida",
+            collection_id="coleccion-permitida",
+        )
+    extract_corpus_text(master_db, text_db, workers=1)
+
+    with UnifiedRetriever(corpus_dir) as retriever:
+        res = retriever.retrieve(
+            "hidrometria cuenca baja",
+            allowed_collection_ids={"coleccion-permitida"},
+            lanes=("documental",),
+            use_ai_planner=False,
+            use_ai_reranker=False,
+        )
+        assert res.candidates
+        assert all(c["collection_id"] == "coleccion-permitida" for c in res.candidates)
+        assert any("valor oficial 42" in c["quote"] for c in res.candidates)

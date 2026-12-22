@@ -2,7 +2,7 @@ import {esc} from './views.js';
 import {icon} from './inbox-icons.js';
 import {expedienteHeading} from './expediente-workspace.js?v=stage-progress1';
 import {pendingCards,isLater,isOpen} from './live-pending-view.js?v=secop-ext2';
-import {pendingBadgeLabel,pendingGuidance,quickConfirmSupport,suggestsExternalSecop,suggestsExternalSecopForRequest} from './pending-guidance.js?v=secop-ext2';
+import {allowsBulkQuickConfirm,pendingBadgeLabel,pendingGuidance,quickConfirmSupport,suggestsExternalSecop,suggestsExternalSecopForRequest} from './pending-guidance.js?v=audit-fix1';
 import {analysisErrorDetail,failedDrafts,failedRequests,hasCompleteMapping,retryFailedAction,secondaryChecksNote,preparationErrorNotice,queueRetryPayload} from './source-analysis-feedback.js';
 import {stageProgress} from './stage-progress.js?v=stage-progress1';
 import {responseReading} from './response-reading.js?v=reading-confirmation1';
@@ -133,11 +133,12 @@ function responseRow(item,selected,{canRetry=false,retryAction=''}={}){
 function poolPending(item,queueRetry,selectedChunk=null){
   const resolved=(item.row?.pending||[]).filter(p=>!isOpen(p));
   if(!item.pending.length&&!resolved.length)return '';
+  const rowRevision=item.row?.revision??'';
   const quickItems=[];
   const rows=item.pending.map(p=>{
     const guide=pendingGuidance(p);
     const spec=quickConfirmSupport(item.row,item.finding,p,selectedChunk);
-    if(spec&&spec.mode!=='issued_version')quickItems.push(p.id);
+    if(spec&&allowsBulkQuickConfirm(p))quickItems.push(p.id);
     const secopBtn=suggestsExternalSecop(item,p)
       ?`<button type="button" class="fiaga-confirm-btn fiaga-external-btn" data-action="fiaga-external-search" data-provider="secop_ii" data-index="${item.index}" data-pending="${esc(p.id)}">Buscar en SECOP</button>`
       :'';
@@ -147,10 +148,10 @@ function poolPending(item,queueRetry,selectedChunk=null){
     }else if(isLater(p)){
       actionHtml='<span class="fiaga-pending-tag">Actuación posterior · Pool</span>';
     }else if(spec?.mode==='issued_version'){
-      actionHtml=`<span class="fiaga-pending-actions">${spec.allowIssued?`<button type="button" class="fiaga-confirm-btn primary" data-action="fiaga-confirm-pending" data-index="${item.index}" data-pending="${esc(p.id)}" data-choice="issued">Versión expedida</button>`:''}<button type="button" class="fiaga-confirm-btn" data-action="fiaga-confirm-pending" data-index="${item.index}" data-pending="${esc(p.id)}" data-choice="draft">Borrador</button>${secopBtn}</span>`;
+      actionHtml=`<span class="fiaga-pending-actions">${spec.allowIssued?`<button type="button" class="fiaga-confirm-btn primary" data-action="fiaga-confirm-pending" data-index="${item.index}" data-pending="${esc(p.id)}" data-revision="${esc(rowRevision)}" data-choice="issued">Versión expedida</button>`:''}<button type="button" class="fiaga-confirm-btn" data-action="fiaga-confirm-pending" data-index="${item.index}" data-pending="${esc(p.id)}" data-revision="${esc(rowRevision)}" data-choice="draft">Borrador</button>${secopBtn}</span>`;
     }else if(spec){
-      const noteToggle=guide.allowNote?`<details class="fiaga-note-box" data-redaction-disclosure="note-${esc(p.id)}"><summary>Con nota</summary><div class="fiaga-note-row"><input type="text" maxlength="2000" data-fiaga-note="${esc(p.id)}" placeholder="Aclaración opcional antes de confirmar"><button type="button" class="fiaga-confirm-btn primary" data-action="fiaga-confirm-pending" data-index="${item.index}" data-pending="${esc(p.id)}" data-with-note="true">Confirmar</button></div></details>`:'';
-      actionHtml=`<span class="fiaga-pending-actions">${secopBtn}<button type="button" class="fiaga-confirm-btn primary" data-action="fiaga-confirm-pending" data-index="${item.index}" data-pending="${esc(p.id)}">${esc(guide.actionLabel||'Confirmar')}</button></span>${noteToggle}`;
+      const noteToggle=guide.allowNote?`<details class="fiaga-note-box" data-redaction-disclosure="note-${esc(p.id)}"><summary>Con nota</summary><div class="fiaga-note-row"><input type="text" maxlength="2000" data-fiaga-note="${esc(p.id)}" placeholder="Aclaración opcional antes de confirmar"><button type="button" class="fiaga-confirm-btn primary" data-action="fiaga-confirm-pending" data-index="${item.index}" data-pending="${esc(p.id)}" data-revision="${esc(rowRevision)}" data-with-note="true">Confirmar</button></div></details>`:'';
+      actionHtml=`<span class="fiaga-pending-actions">${secopBtn}<button type="button" class="fiaga-confirm-btn primary" data-action="fiaga-confirm-pending" data-index="${item.index}" data-pending="${esc(p.id)}" data-revision="${esc(rowRevision)}">${esc(guide.actionLabel||'Confirmar')}</button></span>${noteToggle}`;
     }else{
       actionHtml=`<span class="fiaga-pending-actions">${secopBtn}<span class="fiaga-pending-tag">Sin soporte · Pool</span></span>`;
     }
@@ -158,11 +159,11 @@ function poolPending(item,queueRetry,selectedChunk=null){
     return `<li class="fiaga-pending-row"><div class="fiaga-pending-copy"><strong>${esc(p.description)}</strong>${why}</div><div class="fiaga-pending-controls">${actionHtml}</div></li>`;
   }).join('');
   const confirmAll=quickItems.length>=2
-    ?`<button type="button" class="fiaga-confirm-btn primary" data-action="fiaga-confirm-all-pending" data-index="${item.index}">Confirmar todos (${quickItems.length})</button>`
+    ?`<button type="button" class="fiaga-confirm-btn primary" data-action="fiaga-confirm-all-pending" data-index="${item.index}" data-pending-ids="${esc(quickItems.join(','))}" data-revision="${esc(rowRevision)}">Confirmar todos (${quickItems.length})</button>`
     :'';
   return `<section class="fiaga-pool-pending" aria-label="Pendientes de la petición">
     ${rows?`<div class="fiaga-pool-pending-head"><h3>${item.pending.length===1?'Pendiente por confirmar':`${item.pending.length} pendientes por confirmar`}</h3>${confirmAll}</div><ul class="fiaga-pending-list">${rows}</ul>`:''}
-    ${resolved.length?`<details class="fiaga-resolved-box" data-redaction-disclosure="done-${esc(item.request.id)}"><summary>Confirmados (${resolved.length})</summary><ul>${resolved.map(p=>`<li><div><strong>${esc(p.description)}</strong><p>${esc(p.resolution.note||'Decisión guardada')}</p></div>${!item.stale?`<button type="button" class="text-button" data-action="fiaga-reopen-pending" data-index="${item.index}" data-pending="${esc(p.id)}">Reabrir</button>`:''}</li>`).join('')}</ul><button type="button" class="text-button" data-action="live-pending-history" data-index="${item.index}">Historial de decisiones</button></details>`:''}
+    ${resolved.length?`<details class="fiaga-resolved-box" data-redaction-disclosure="done-${esc(item.request.id)}"><summary>Confirmados (${resolved.length})</summary><ul>${resolved.map(p=>`<li><div><strong>${esc(p.description)}</strong><p>${esc(p.resolution.note||'Decisión guardada')}</p></div>${!item.stale?`<button type="button" class="text-button" data-action="fiaga-reopen-pending" data-index="${item.index}" data-pending="${esc(p.id)}" data-revision="${esc(rowRevision)}">Reabrir</button>`:''}</li>`).join('')}</ul><button type="button" class="text-button" data-action="live-pending-history" data-index="${item.index}">Historial de decisiones</button></details>`:''}
   </section>`;
 }
 
@@ -236,18 +237,19 @@ export function redactionWorkspace(current,job={},mapping={},drafts={},review={}
   return `<section class="expediente-later redaction-workspace ${selected?.row?.pre_draft&&selected.pending.length?'pending-focus':''}">${expedienteHeading(current,2,{title:'Redacción de respuestas',subtitle:'Revisa las respuestas junto a sus fuentes.',canContinue:options.canContinue,navigation:options.navigation,showMail:options.showMail,reviewing:!running,activeLabel:loadingSaved?'Cargando avance':running?'En preparación':hasErrors?'Requiere atención':rows.some(r=>r.paragraphs.length||r.pending.length)?'Tu revisión':'Por preparar'})}${redactionProgress(job,rows,{historical:options.initialPending,loadingSaved,navigation:options.navigation,warning:hasErrors})}${options.initialPending?'<div class="redaction-resume"><span><strong>Avance anterior conservado.</strong> Puedes consultar las respuestas guardadas. La revisión de contenido y tipos del flujo actual aún no está registrada.</span><button type="button" data-action="live-identification">Revisar identificación</button></div>':''}${options.refreshError?`<div class="alert" role="alert">${esc(options.refreshError)} <button data-action="live-refresh">Actualizar estado</button></div>`:''}${preparationErrorNotice(job,queueRetry&&!options.initialPending)}${correctionMessage(options.correctionNotice,running,options.checkingCorrection,queueRetry)}${retry}${canResume&&options.correctionNotice!=='waiting'&&!loadingSaved&&!options.initialPending?`<div class="redaction-resume"><span>${job.status==='waiting_review'?(options.fiaga?'Revisa las respuestas y los pendientes que deben atender las dependencias.':'Resuelve los pendientes de cada petición para continuar.'):'El avance guardado se conserva.'}</span><button type="button" data-action="live-resume">${job.status==='idle'?'Continuar preparación':'Actualizar preparación'}</button></div>`:''}<div class="redaction-columns"><section class="redaction-responses redaction-panel" aria-labelledby="redaction-list-title"><div class="redaction-panel-heading"><h2 id="redaction-list-title">Respuestas del expediente</h2><p>Revisa y edita cada respuesta con el apoyo de sus fuentes.</p></div><div class="redaction-list" data-redaction-scroll="responses" tabindex="0" aria-label="Respuestas del expediente; desplázate para leerlas">${rows.map(r=>responseRow(r,r===selected,{canRetry:canRetryRow(r),retryAction:rowRetryAction(r)})).join('')||'<p class="redaction-inline-note">No hay peticiones identificadas.</p>'}</div></section>${contextPanel(current,selected,mapping,contextOptions)}</div>${responseReading(review,{loading:options.partialRedaction,reviewer:options.reviewer,busy:options.confirmingReading,error:options.readingError})}<div class="redaction-footer stage-actions" role="group" aria-label="Acciones de Redacción"><div class="redaction-save stage-actions-secondary"><button type="button" class="text-button" data-action="live-save-responses-and-queue"${options.savingResponses?' disabled':''}>${options.savingResponses?'Guardando cambios…':'Guardar y volver a la bandeja'}</button>${options.saveError?'<p class="alert" role="alert" tabindex="-1" data-redaction-save-error>'+esc(options.saveError)+'</p>':''}</div><div class="stage-actions-primary"><button type="button" class="primary" data-action="live-continue-draft"${review.reading_confirmation?.confirmed?'':' disabled'}>Continuar al borrador ${icon('arrow-right')}</button><p>${review.reading_confirmation?.confirmed?'La revisión del oficio continúa en el borrador.':'Confirma la revisión conjunta para continuar.'}</p></div></div></section>`;
 }
 
-// Polling must not collapse petitions, move the reading position, or steal keyboard focus.
+// Polling must not collapse petitions, move the reading position, erase typed notes, or steal keyboard focus.
 export function captureRedactionView(view){
   const frame=view.querySelector('.redaction-workspace');
   if(!frame)return null;
   const active=document.activeElement;
-  return {disclosures:[...frame.querySelectorAll('[data-redaction-disclosure]')].map(e=>[e.dataset.redactionDisclosure,e.open]),details:[...frame.querySelectorAll('[data-response-id]')].map(e=>[e.dataset.responseId,e.open]),scroll:[...frame.querySelectorAll('[data-redaction-scroll]')].map(e=>[e.dataset.redactionScroll,e.scrollTop]),focus:frame.contains(active)?{action:active.dataset.action,index:active.dataset.index,response:active.tagName==='SUMMARY'?active.parentElement.dataset.responseId:null,workflow:active.dataset.workflowFocus}:null};
+  return {disclosures:[...frame.querySelectorAll('[data-redaction-disclosure]')].map(e=>[e.dataset.redactionDisclosure,e.open]),notes:[...frame.querySelectorAll('[data-fiaga-note]')].map(e=>[e.dataset.fiagaNote,e.value]),details:[...frame.querySelectorAll('[data-response-id]')].map(e=>[e.dataset.responseId,e.open]),scroll:[...frame.querySelectorAll('[data-redaction-scroll]')].map(e=>[e.dataset.redactionScroll,e.scrollTop]),focus:frame.contains(active)?{action:active.dataset.action,index:active.dataset.index,fiagaNote:active.dataset.fiagaNote||null,response:active.tagName==='SUMMARY'?active.parentElement.dataset.responseId:null,workflow:active.dataset.workflowFocus}:null};
 }
 export function restoreRedactionView(view,saved){
   if(!saved)return;
-  const details=new Map(saved.details),scroll=new Map(saved.scroll),disclosures=new Map(saved.disclosures||[]);
+  const details=new Map(saved.details),scroll=new Map(saved.scroll),disclosures=new Map(saved.disclosures||[]),notes=new Map(saved.notes||[]);
   view.querySelectorAll('[data-redaction-disclosure]').forEach(e=>{if(disclosures.has(e.dataset.redactionDisclosure))e.open=disclosures.get(e.dataset.redactionDisclosure);});
+  view.querySelectorAll('[data-fiaga-note]').forEach(e=>{if(notes.has(e.dataset.fiagaNote))e.value=notes.get(e.dataset.fiagaNote);});
   view.querySelectorAll('[data-response-id]').forEach(e=>{if(details.has(e.dataset.responseId))e.open=details.get(e.dataset.responseId);});
   view.querySelectorAll('[data-redaction-scroll]').forEach(e=>e.scrollTop=scroll.get(e.dataset.redactionScroll)||0);
-  if(saved.focus){const f=saved.focus;const target=f.workflow?[...view.querySelectorAll('[data-workflow-focus]')].find(e=>e.dataset.workflowFocus===f.workflow):f.response?[...view.querySelectorAll('[data-response-id]')].find(e=>e.dataset.responseId===f.response)?.querySelector('summary'):f.action?[...view.querySelectorAll('[data-action]')].find(e=>e.dataset.action===f.action&&e.dataset.index===f.index):null;target?.focus({preventScroll:true});}
+  if(saved.focus){const f=saved.focus;const target=f.fiagaNote?[...view.querySelectorAll('[data-fiaga-note]')].find(e=>e.dataset.fiagaNote===f.fiagaNote):f.workflow?[...view.querySelectorAll('[data-workflow-focus]')].find(e=>e.dataset.workflowFocus===f.workflow):f.response?[...view.querySelectorAll('[data-response-id]')].find(e=>e.dataset.responseId===f.response)?.querySelector('summary'):f.action?[...view.querySelectorAll('[data-action]')].find(e=>e.dataset.action===f.action&&e.dataset.index===f.index):null;target?.focus({preventScroll:true});}
 }

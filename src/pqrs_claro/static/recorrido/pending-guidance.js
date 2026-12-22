@@ -118,6 +118,15 @@ export function pendingBadgeLabel(pending=[]){
   return pendingGuidance(blocking[0]).shortLabel||'Revisar pendientes';
 }
 
+export function allowsBulkQuickConfirm(p={}){
+  if(!p||p.state==='analysis_error'||p.state==='document_missing')return false;
+  if(p.stage==='fulfillment'&&p.blocks_approval===false)return false;
+  if(p.kind==='document'||p.basis==='contradiction')return false;
+  const code=inferReasonCode(p);
+  if(['issued_version','provenance','document_search','analysis_error','fulfillment'].includes(code))return false;
+  return true;
+}
+
 export function quickConfirmSupport(row,finding,p,selectedChunk=null){
   if(!row||row.stale||!p||p.state==='analysis_error')return null;
   if(p.stage==='fulfillment'&&p.blocks_approval===false)return null;
@@ -142,14 +151,21 @@ export function quickConfirmSupport(row,finding,p,selectedChunk=null){
       ||list.find(s=>findingChunkIds.has(s.chunk_id))
       ||list[0];
   };
-  let chosen=null;
+  // Si el pendiente identifica pasajes o fuentes concretas, exigir esa correspondencia exacta.
   if(p.linked_chunk_ids?.length){
-    chosen=pick(usable.filter(s=>p.linked_chunk_ids.includes(s.chunk_id)));
+    const chosen=pick(usable.filter(s=>p.linked_chunk_ids.includes(s.chunk_id)));
+    return chosen?{mode:'resolved',source:chosen}:null;
   }
-  if(!chosen&&p.linked_source_ids?.length){
-    chosen=pick(usable.filter(s=>p.linked_source_ids.includes(s.source_id)));
+  if(p.linked_source_ids?.length){
+    const chosen=pick(usable.filter(s=>p.linked_source_ids.includes(s.source_id)));
+    return chosen?{mode:'resolved',source:chosen}:null;
   }
-  if(!chosen&&findingChunkIds.size){
+  // Un documento faltante sin vínculo a una fuente del mapa nunca se confirma con otro archivo.
+  if(p.kind==='document'||p.state==='document_missing'||code==='document_search'){
+    return null;
+  }
+  let chosen=null;
+  if(findingChunkIds.size){
     chosen=pick(usable.filter(s=>findingChunkIds.has(s.chunk_id)));
   }
   if(!chosen&&findingSourceIds.size){

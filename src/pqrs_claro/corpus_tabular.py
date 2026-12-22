@@ -15,6 +15,7 @@ import json
 import os
 import re
 import sqlite3
+import tempfile
 import zipfile
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -561,6 +562,41 @@ def extract_csv_file(
     )
 
 
+def _snapshot_verified_tabular(
+    file_path: Path, expected_sha256: str, ext: str
+) -> tuple[Path | None, str | None]:
+    """Copia el archivo tabular a un temporal privado verificando SHA-256 antes de leer."""
+    expected = (expected_sha256 or "").strip().lower()
+    hasher = hashlib.sha256()
+    suffix = ext if ext and ext.startswith(".") else ".bin"
+    tmp_path: Path | None = None
+    try:
+        with open(_win_long(file_path), "rb") as src:
+            with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as dst:
+                tmp_path = Path(dst.name)
+                while True:
+                    chunk = src.read(65536)
+                    if not chunk:
+                        break
+                    hasher.update(chunk)
+                    dst.write(chunk)
+    except OSError:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        return None, "missing"
+    actual = hasher.hexdigest().lower()
+    if len(expected) == 64 and actual != expected:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return None, "sha256_mismatch"
+    return tmp_path, None
+
+
 def extract_tabular_file(
     *,
     doc_id: str,
@@ -577,17 +613,38 @@ def extract_tabular_file(
         return TabularOutcome(
             doc_id, sha256, filename, ext_low, status="error", error_code="missing"
         )
-    if ext_low in {".xlsx", ".xlsm"}:
-        return extract_xlsx_file(
-            file_path, doc_id, sha256, filename, ext_low, max_rows_per_sheet=max_rows_per_sheet
+    if ext_low not in {".xlsx", ".xlsm", ".csv", ".tsv"}:
+        return TabularOutcome(
+            doc_id, sha256, filename, ext_low, status="unsupported", error_code=f"ext:{ext_low}"
         )
-    if ext_low in {".csv", ".tsv"}:
+    verified_path, err = _snapshot_verified_tabular(file_path, sha256, ext_low)
+    if err or verified_path is None:
+        return TabularOutcome(
+            doc_id, sha256, filename, ext_low, status="error", error_code=err or "missing"
+        )
+    try:
+        if ext_low in {".xlsx", ".xlsm"}:
+            return extract_xlsx_file(
+                verified_path,
+                doc_id,
+                sha256,
+                filename,
+                ext_low,
+                max_rows_per_sheet=max_rows_per_sheet,
+            )
         return extract_csv_file(
-            file_path, doc_id, sha256, filename, ext_low, max_rows_per_sheet=max_rows_per_sheet
+            verified_path,
+            doc_id,
+            sha256,
+            filename,
+            ext_low,
+            max_rows_per_sheet=max_rows_per_sheet,
         )
-    return TabularOutcome(
-        doc_id, sha256, filename, ext_low, status="unsupported", error_code=f"ext:{ext_low}"
-    )
+    finally:
+        try:
+            verified_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _worker_tabular_job(job: tuple[str, str, str, str, str | None, int]) -> TabularOutcome:

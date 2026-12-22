@@ -22,6 +22,7 @@ import json
 import os
 import re
 import sqlite3
+import tempfile
 import textwrap
 import zipfile
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -749,6 +750,41 @@ def _strip_html(raw_html: str) -> str:
     return "\n".join(ln for ln in lines if ln)
 
 
+def _snapshot_verified_file(
+    file_path: Path, expected_sha256: str, ext: str
+) -> tuple[Path | None, str | None]:
+    """Copia el archivo a un temporal privado verificando su SHA-256 en un solo paso."""
+    expected = (expected_sha256 or "").strip().lower()
+    hasher = hashlib.sha256()
+    suffix = ext if ext and ext.startswith(".") else ".bin"
+    tmp_path: Path | None = None
+    try:
+        with open(_win_long(file_path), "rb") as src:
+            with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as dst:
+                tmp_path = Path(dst.name)
+                while True:
+                    chunk = src.read(65536)
+                    if not chunk:
+                        break
+                    hasher.update(chunk)
+                    dst.write(chunk)
+    except OSError:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        return None, "missing"
+    actual = hasher.hexdigest().lower()
+    if len(expected) == 64 and actual != expected:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return None, "sha256_mismatch"
+    return tmp_path, None
+
+
 def extract_document_file(
     *,
     doc_id: str,
@@ -777,21 +813,37 @@ def extract_document_file(
         return ExtractionOutcome(doc_id=doc_id, sha256=sha256, status="error", error_code="missing")
 
     ext_low = (ext or "").lower()
-    if ext_low == ".pdf":
-        return extract_pdf_file(file_path, doc_id, sha256)
-    if ext_low == ".docx":
-        return extract_docx_file(file_path, doc_id, sha256)
-    if ext_low == ".pptx":
-        return extract_pptx_file(file_path, doc_id, sha256)
-    if ext_low == ".rtf":
-        return extract_rtf_file(file_path, doc_id, sha256)
-    if ext_low == ".odt":
-        return extract_odt_file(file_path, doc_id, sha256)
-    if ext_low in {".txt", ".md", ".json", ".jsonl", ".xml", ".html", ".htm", ".eml"}:
-        return extract_plain_file(file_path, ext_low, doc_id, sha256)
-    return ExtractionOutcome(
-        doc_id=doc_id, sha256=sha256, status="unsupported", error_code=f"ext:{ext_low}"
-    )
+    supported = {
+        ".pdf", ".docx", ".pptx", ".rtf", ".odt",
+        ".txt", ".md", ".json", ".jsonl", ".xml", ".html", ".htm", ".eml",
+    }
+    if ext_low not in supported:
+        return ExtractionOutcome(
+            doc_id=doc_id, sha256=sha256, status="unsupported", error_code=f"ext:{ext_low}"
+        )
+
+    verified_path, err = _snapshot_verified_file(file_path, sha256, ext_low)
+    if err or verified_path is None:
+        return ExtractionOutcome(
+            doc_id=doc_id, sha256=sha256, status="error", error_code=err or "missing"
+        )
+    try:
+        if ext_low == ".pdf":
+            return extract_pdf_file(verified_path, doc_id, sha256)
+        if ext_low == ".docx":
+            return extract_docx_file(verified_path, doc_id, sha256)
+        if ext_low == ".pptx":
+            return extract_pptx_file(verified_path, doc_id, sha256)
+        if ext_low == ".rtf":
+            return extract_rtf_file(verified_path, doc_id, sha256)
+        if ext_low == ".odt":
+            return extract_odt_file(verified_path, doc_id, sha256)
+        return extract_plain_file(verified_path, ext_low, doc_id, sha256)
+    finally:
+        try:
+            verified_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _worker_extract_job(job: tuple[str, str, str, str | None, str | None]) -> ExtractionOutcome:
