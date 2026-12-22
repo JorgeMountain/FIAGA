@@ -1,6 +1,7 @@
 import { el, button, dateLabel, textLines } from "./ui.js";
 import { createVerifications } from "./verifications.js";
 import { requestSecopPanel } from "./recorrido/secop-lookups.js";
+import { fieldCoverageNote } from "./recorrido/source-analysis-feedback.js";
 import { watchSourceScope, announceScopeReduction, syncLegacySelection } from "./source-scope.js";
 
 function driveUrl(value) {
@@ -858,8 +859,9 @@ export function createSources({
       panel.append(field("Solicitud que quieres comprobar", selector));
       const result = results.find((item) => item.request_id === selected?.id);
       const secop = selected && requestSecopPanel(mapping, selected.id, current.id);
-      const activity = secop ? el("div") : null;
-      if (activity) activity.innerHTML = secop;
+      const coverage = fieldCoverageNote(result, mapping);
+      const activity = secop || coverage ? el("div") : null;
+      if (activity) activity.innerHTML = (secop || "") + coverage;
       if (selected)
         panel.append(
           el(
