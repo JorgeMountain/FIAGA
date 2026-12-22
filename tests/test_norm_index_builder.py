@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from pqrs_claro.corpus_norm_bridge import build_normative_index_from_corpus
 from pqrs_claro.norm_index_builder import (
     ALLOWED_OCR_TIERS,
     ALLOWED_TEXT_ORIGINS,
@@ -373,6 +374,83 @@ def _create_synthetic_library(db_path: Path) -> Path:
     conn.commit()
     conn.close()
     return db_path
+
+
+@pytest.mark.parametrize("only_official", [False, True])
+def test_multiple_collections_and_prefix_collisions_preserve_citations(
+    tmp_path: Path, only_official: bool
+) -> None:
+    master, text, out = (tmp_path / name for name in ("master.db", "text.db", "norm.db"))
+    first, second, legacy = "doc_abcdef1111", "doc_abcdef2222", "doc_9999993333"
+    sources = {first: "Alfa", second: "Beta", legacy: "Gamma"}
+    official = "consejo-superior-oficial"
+    m, t = sqlite3.connect(master), sqlite3.connect(text)
+    try:
+        m.executescript("""
+            CREATE TABLE documents(doc_id,sha256,title,unit_or_issuer,catalog_validity,
+                is_latest,extract_status,extractor_version,lane,sensitivity,case_id);
+            CREATE TABLE document_locations(doc_id,loc_id,collection_id,logical_path,
+                original_filename,is_active);
+        """)
+        t.execute("CREATE TABLE document_pages(doc_id,page_no,method,needs_review,literal_text)")
+        for did, name in sources.items():
+            # Varias partes obligan a mantener la relación entre unidades padre e hijas.
+            literal = f"Guía {name}\nArtículo 1. Objeto.\n" + f"Disposición {name}.\n" * 250
+            m.execute(
+                "INSERT INTO documents VALUES(?,?,?,NULL,'current',1,'ready','v1',"
+                "'normative','public_norm',NULL)",
+                (did, hashlib.sha256(literal.encode()).hexdigest(), f"Guía {name}"),
+            )
+            t.execute("INSERT INTO document_pages VALUES(?,1,'native',0,?)", (did, literal))
+            m.execute(
+                "INSERT INTO document_locations VALUES(?,1,'archivo','archivo','guia.pdf',1)",
+                (did,),
+            )
+        # La colección ganadora es el alias, pero las citas deben usar el ID del maestro.
+        m.execute(
+            "INSERT INTO document_locations VALUES(?,2,?,'oficial','guia.pdf',1)",
+            (first, official),
+        )
+        m.commit()
+        t.commit()
+    finally:
+        m.close()
+        t.close()
+    config = BuildConfig(include_collections=(official,) if only_official else ())
+    report = build_normative_index_from_corpus(master, text, out, config=config)
+    assert report["norm_v2_report"]["verification"]["passed"]
+    assert report["staging_export"] == {"unique_normative_docs": 3, "exported_sources": 4}
+    conn = sqlite3.connect(out)
+    try:
+        docs = dict(conn.execute("SELECT doc_id,coleccion_origen FROM norm_documents"))
+        assert docs.keys() == ({first} if only_official else set(sources))
+        assert docs[first] == official
+        editions = conn.execute(
+            "SELECT canonical_doc_id,source_id_origen,collection_id FROM norm_document_editions "
+            "WHERE document_id=? ORDER BY source_id_origen",
+            (first,),
+        ).fetchall()
+        expected = [(first, first + "__col_2", official)]
+        if not only_official:
+            expected.insert(0, (first, first, "archivo"))
+        assert editions == expected
+        parts = conn.execute("""
+            SELECT u.doc_id, u.unit_id, p.doc_id, n.doc_id, s.source_id, s.literal_text, f.doc_id
+            FROM norm_units u
+            JOIN norm_units p ON p.unit_id=u.parent_unit_id
+            JOIN norm_structure_nodes n ON n.node_id=u.node_id
+            JOIN norm_unit_segments s ON s.unit_id=u.unit_id
+            JOIN norm_units_fts f ON f.unit_id=u.unit_id
+        """).fetchall()
+        assert {row[0] for row in parts} == docs.keys()
+        for doc, uid, parent, node, origin, literal, fts in parts:
+            assert doc == parent == node == origin == fts
+            assert sources[doc] in literal
+            prefix = doc[:10] if only_official or doc == legacy else doc
+            assert uid.startswith(prefix + ":u")
+        assert not conn.execute("PRAGMA foreign_key_check").fetchall()
+    finally:
+        conn.close()
 
 
 def test_spanish_diaeresis_not_penalized_as_ocr_noise() -> None:

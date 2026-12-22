@@ -430,7 +430,7 @@ def test_legacy_saved_read_requires_new_context_and_coverage_policy(source_app, 
     assert second["status"] == "ready" and assessor.calls == {"P1": 2, "P2": 2}
 
 
-@pytest.mark.parametrize("previous_version", [10, 12, 14, 15])
+@pytest.mark.parametrize("previous_version", [10, 12, 14, 15, 16])
 def test_saved_reader_results_stay_visible_without_reusing_them_for_new_work(
     source_app, pdf_bytes, monkeypatch, previous_version,
 ):
