@@ -378,7 +378,8 @@ def augment_candidates(
                 # Los bloques de normas sin estructurar se vectorizan como texto.
                 # Acotar la segunda consulta al subconjunto normativo autorizado.
                 permitted = allowed & _allowed_ids(
-                    master, allowed_collections, case_id, input_sha, ("normative",), allow_norms=True
+                    master, allowed_collections, case_id, input_sha, ("normative",),
+                    allow_norms=True,
                 )
                 norm_lanes = tuple(lane for lane in lanes if lane != "tabular")
                 if permitted:

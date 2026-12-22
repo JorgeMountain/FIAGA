@@ -105,7 +105,8 @@ def _secop_result(finding):
 def _source_result(finding):
     fields = ("source_id", "chunk_id", "title", "filename", "quote", "page", "line_start",
               "line_end", "role", "version", "sha256", "document_id", "needs_review",
-              "sheet_name", "location_kind", "excel_row_num", "tabular_query", "sap_citation", "dossier_citation")
+              "sheet_name", "location_kind", "excel_row_num", "tabular_query", "sap_citation",
+              "dossier_citation")
     return {
         "sources": [{k: src[k] for k in fields if k in src} for src in finding["supports"]],
         "source_status": finding["status"], "source_summary": finding.get("summary") or "",

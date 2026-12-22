@@ -358,7 +358,8 @@ def catalog(db, folder, group_loader=vector_groups):
                f.source_id is not null piloto_financiero,f.doc_id doc_derivado,
                f.extract_sha sha_derivada,
                case when d.doc_family='financial_extract' then
-                    case when d.title like 'Localizador financiero %' or d.title like 'Localizador OCR %' then 'referencia'
+                    case when d.title like 'Localizador financiero %'
+                         or d.title like 'Localizador OCR %' then 'referencia'
                          else 'contenido' end end clase_extracto
           from m.documents d left join loc l using(doc_id)
           left join tx.document_text_meta t on t.doc_id=d.doc_id and t.sha256=d.sha256

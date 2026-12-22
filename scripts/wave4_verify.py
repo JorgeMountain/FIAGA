@@ -38,7 +38,12 @@ def check(folder):
         }
     wave5 = "archivo_4_extractos" in roots
     wave6 = "archivo_5_extractos" in roots
-    root = "archivo_6_extractos" if wave6 else "archivo_5_extractos" if wave5 else "archivo_4_extractos"
+    if wave6:
+        root, subfolders = "archivo_6_extractos", ("complete",)
+    elif wave5:
+        root, subfolders = "archivo_5_extractos", ("batch", "hojas")
+    else:
+        root, subfolders = "archivo_4_extractos", ("recovery",)
     roots[root] = (folder.parent / "extractos").resolve()
     checks = set()
     with closing(_readonly(folder / "corpus_master.sqlite")) as db:
@@ -51,7 +56,7 @@ def check(folder):
         if any(ledger.get(sid) != val for sid, val in prev.items()):
             raise ValueError("Una procedencia previa se ha perdido.")
         expected = {}
-        for subfolder in (("complete",) if wave6 else ("batch", "hojas") if wave5 else ("recovery",)):
+        for subfolder in subfolders:
             manifest = folder.parent / subfolder / "manifest.json"
             for item in json.loads(manifest.read_text(encoding="utf-8-sig")):
                 sid = item["source_id"]
