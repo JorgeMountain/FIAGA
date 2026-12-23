@@ -12,6 +12,7 @@ from pydantic import Field, ValidationError
 
 from .config import DEFAULT_SOURCE_SERVICE_TIER
 from .evidence_contract import apply_evidence_contract, requested_delivery_task
+from .information_requests import awaiting_condition
 from .models import DomainError, StrictModel
 from .performance_metrics import metrics_http_client, provider_call
 from .request_intent import PENDING_TASK_GUIDANCE
@@ -294,6 +295,9 @@ de aplicabilidad, no prueba de inexistencia ni entrega de archivos.
 requested_document_target, si existe, sólo resuelve una referencia literal y única del
 escrito a su objeto documental. No es evidencia: comprueba encabezado, versión, ámbito
 y usos autorizados. status ambiguous/unresolved requiere identidad, nunca presume ausencia.
+Si se pide una copia solo en caso afirmativo y la condición no está comprobada, conserva
+en missing el hecho por confirmar y la copia condicionada por separado. No presupongas
+que el documento exista ni exijas identificarlo sin resolver la condición.
 
 INCONGRUENCIAS MATERIALES ENTRE FUENTES (obligatorio detener antes de redactar):
 Si detectas una contradicción o incongruencia material sobre el MISMO proyecto, contrato,
@@ -657,10 +661,12 @@ class OpenAISourceAssessor:
     """Responses API estructurada, sin almacenar respuestas ni reintentos ilimitados."""
 
     def __init__(
-        self, api_key: str, model: str, *, service_tier: str = DEFAULT_SOURCE_SERVICE_TIER
+        self, api_key: str, model: str, *, service_tier: str = DEFAULT_SOURCE_SERVICE_TIER,
+        provenance_checker=None,
     ) -> None:
         self.model = model
         self.service_tier = service_tier
+        self.provenance_checker = provenance_checker
         self.client = OpenAI(api_key=api_key, timeout=80.0, max_retries=2,
                              http_client=metrics_http_client())
 
@@ -1067,7 +1073,10 @@ class OpenAISourceAssessor:
                     "warnings": [readable(value) for value in parsed.warnings],
                 }
             )
-            result = self._materialize(selection, request, candidates)
+            result = self._materialize(
+                selection, request, candidates,
+                provenance_checker=getattr(self, "provenance_checker", None),
+            )
             if selection.supports and not selection.coverage and not selection.missing:
                 raise DomainError("La evaluación no explicó qué contenido respaldan las fuentes.")
             if (not selection.coverage_complete and not selection.missing
@@ -1088,7 +1097,8 @@ class OpenAISourceAssessor:
 
     @staticmethod
     def _materialize(
-        selection: _SourceSelection, request: dict[str, Any], candidates: list[dict[str, Any]]
+        selection: _SourceSelection, request: dict[str, Any], candidates: list[dict[str, Any]],
+        *, provenance_checker=None,
     ) -> dict:
         index = {candidate["chunk_id"]: candidate for candidate in candidates}
         if len(index) != len(candidates):
@@ -1206,6 +1216,7 @@ class OpenAISourceAssessor:
                 )
             # El modelo jamás puede reescribir las citas o las referencias.
             supports.append({**source, "reason": reason, "role": role})
+            supports[-1].pop("provenance_receipt", None)
             title = str(source.get("title") or source.get("filename") or source["source_id"])
             if is_historical:
                 add_warning(
@@ -1250,12 +1261,23 @@ class OpenAISourceAssessor:
                 is_historical
                 and source.get("verification_status") in {"reported_by_user", "documented"}
             ):
-                message = f"Revisar la procedencia y el contenido de «{title}»."
-                add_warning(message)
-                add_missing(
-                    "clarification", message, reason_code="provenance", basis="metadata_only",
-                    catalog_check="review_status",
+                receipt = (
+                    provenance_checker(request.get("case_id"), source)
+                    if provenance_checker else None
                 )
+                if receipt:
+                    supports[-1]["provenance_receipt"] = receipt
+                    add_warning(
+                        f"FIAGA cotejó el origen, la huella y el pasaje de «{title}». "
+                        "Este cotejo automático no certifica su vigencia ni su autenticidad."
+                    )
+                else:
+                    message = f"Revisar la procedencia y el contenido de «{title}»."
+                    add_warning(message)
+                    add_missing(
+                        "clarification", message, reason_code="provenance", basis="metadata_only",
+                        catalog_check="review_status",
+                    )
             validity_check = validity_check_outcome(source, request)
             if validity_check["required"]:
                 message = validity_check["message"]
@@ -1292,7 +1314,7 @@ class OpenAISourceAssessor:
                     support.get("category"), document_kind, request=request, source=support)
                 for support in supports
             )
-            if not located:
+            if not located and not awaiting_condition(request, missing):
                 if target["status"] in {"ambiguous", "unresolved"}:
                     add_missing(
                         "clarification",
@@ -1567,6 +1589,15 @@ class OpenAISourceAssessor:
                 }
             )
         sufficiency = validated_coverage(selection, request, supports)
+        # La designación y la posesión, por sí solas, no prueban que la persona
+        # consultada seguía en el puesto en una fecha posterior.
+        from .institutional_acts import current_office_gap
+
+        gap = current_office_gap(request, supports, sufficiency, missing)
+        if gap:
+            missing.append(gap)
+            status = "needs_evidence"
+            summary = "Evaluación preliminar: " + gap["why_unresolved"]
         missing.extend(uncertainty_pending(sufficiency["uncertainties"]))
         missing, gap_decisions = classify_proposed_gaps(missing, supports, sufficiency)
         for decision in gap_decisions:

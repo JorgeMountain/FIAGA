@@ -22,6 +22,9 @@ import sqlite3
 import time
 from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from contextvars import copy_context
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Lock
@@ -56,7 +59,9 @@ from .retrieval_query import (
 from .retrieval_tabular import TabularLane
 from .unified_vector_candidates import augment_candidates
 
-UNIFIED_RETRIEVER_VERSION = "unified_v3.5"
+_LANE_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="unified-lanes")
+
+UNIFIED_RETRIEVER_VERSION = "unified_v3.6"
 
 
 class _AIQueryPlanSchema(StrictModel):
@@ -539,6 +544,44 @@ class UnifiedRetriever(DocumentalLane, NormativeLane, TabularLane):
             lane_candidates: dict[str, list[dict[str, Any]]] = {}
             lane_timings: dict[str, float] = {}
 
+            # Cada tarea abre su propia conexión de lectura. La fusión respeta siempre
+            # el orden documental, normativo, tabular y por último semántico.
+            def table_lane():
+                start = time.perf_counter()
+                with closing(open_corpus_master(self.master_db, readonly=True)) as db:
+                    rows = self._search_tabular(
+                        db, plan, dossier=dossier, allowed_collections=allowed_cols,
+                        case_id=case_id, input_sha=input_sha,
+                    )
+                return rows, round((time.perf_counter() - start) * 1000, 2)
+
+            vector_options = dict(
+                lanes=lanes or ("documental", "normative", "tabular"),
+                normative_intent="normative" in plan.lanes,
+                tabular_intent="tabular" in plan.lanes,
+                allowed_collections=allowed_cols,
+                case_id=case_id,
+                input_sha=input_sha,
+                reference_date=reference_date,
+                limit=max(30, limit),
+                max_per_doc=max_per_doc,
+            )
+
+            def semantic_lane():
+                start = time.perf_counter()
+                with closing(open_corpus_master(self.master_db, readonly=True)) as db:
+                    result = augment_candidates(
+                        self, db, query, [], defer_merge=True, **vector_options
+                    )
+                return result, round((time.perf_counter() - start) * 1000, 2)
+
+            vector_task = None
+            table_task = None
+            if self.use_vectors and self.vector_search is None:
+                vector_task = _LANE_POOL.submit(copy_context().run, semantic_lane)
+            if "tabular" in plan.lanes and self.tabular_db.is_file():
+                table_task = _LANE_POOL.submit(copy_context().run, table_lane)
+
             if "documental" in plan.lanes and self.text_db.is_file():
                 tl0 = time.perf_counter()
                 lane_candidates["documental"] = self._search_documental(
@@ -592,17 +635,8 @@ class UnifiedRetriever(DocumentalLane, NormativeLane, TabularLane):
                         lane_candidates["documental"][:0] = topical
                 lane_timings["normative_ms"] = round((time.perf_counter() - tl0) * 1000, 2)
 
-            if "tabular" in plan.lanes and self.tabular_db.is_file():
-                tl0 = time.perf_counter()
-                lane_candidates["tabular"] = self._search_tabular(
-                    master_conn,
-                    plan,
-                    dossier=dossier,
-                    allowed_collections=allowed_cols,
-                    case_id=case_id,
-                    input_sha=input_sha,
-                )
-                lane_timings["tabular_ms"] = round((time.perf_counter() - tl0) * 1000, 2)
+            if table_task is not None:
+                lane_candidates["tabular"], lane_timings["tabular_ms"] = table_task.result()
 
             from .field_routing import prioritize_supports
 
@@ -615,6 +649,22 @@ class UnifiedRetriever(DocumentalLane, NormativeLane, TabularLane):
                 if acts_found:
                     lane_candidates.setdefault("documental", [])[:0] = acts_found
 
+            if (self.related_documents and "documental" in plan.lanes
+                    and self.text_db.is_file() and (not lanes or "documental" in lanes)):
+                from .document_links import related
+
+                started = time.perf_counter()
+                docs = lane_candidates.setdefault("documental", [])
+                links = related(
+                    self, master_conn, query, docs, allowed_cols,
+                    case_id, input_sha, reference_date, dossier,
+                )
+                if links:
+                    # Conservar primero el documento ancla, seguido de sus complementos.
+                    reserved = [c for c in docs if c["retrieval_metadata"].get("coverage_priority")]
+                    docs[:] = [*reserved, *links, *docs]
+                lane_timings["related_ms"] = round((time.perf_counter() - started) * 1000, 2)
+
             prioritize_supports(plan.raw_query, lane_candidates.get("documental", []))
             fused = self._fuse_and_cap_lanes(
                 lane_candidates,
@@ -624,23 +674,20 @@ class UnifiedRetriever(DocumentalLane, NormativeLane, TabularLane):
                 result_limit=limit,
             )
 
-            vector_start = time.perf_counter()
-            fused, vector_diagnostics = augment_candidates(
-                self,
-                master_conn,
-                query,
-                fused,
-                lanes=lanes or ("documental", "normative", "tabular"),
-                normative_intent="normative" in plan.lanes,
-                tabular_intent="tabular" in plan.lanes,
-                allowed_collections=allowed_cols,
-                case_id=case_id,
-                input_sha=input_sha,
-                reference_date=reference_date,
-                limit=max(30, limit),
-                max_per_doc=max_per_doc,
-            )
-            lane_timings["vector_ms"] = round((time.perf_counter() - vector_start) * 1000, 2)
+            if vector_task is not None:
+                from .unified_vector_candidates import merge_deferred
+
+                (semantic, vector_diagnostics), lane_timings["vector_ms"] = vector_task.result()
+                fused, vector_diagnostics = merge_deferred(
+                    self, query, fused, semantic, vector_diagnostics,
+                    limit=vector_options["limit"], max_per_doc=max_per_doc,
+                )
+            else:
+                vector_start = time.perf_counter()
+                fused, vector_diagnostics = augment_candidates(
+                    self, master_conn, query, fused, **vector_options
+                )
+                lane_timings["vector_ms"] = round((time.perf_counter() - vector_start) * 1000, 2)
             from .article_context import complete_articles
             from .financial_access import prioritize_details
 

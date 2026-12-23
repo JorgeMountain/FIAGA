@@ -1,4 +1,4 @@
-"""Una sola ampliación guiada por un vacío y una pista de los originales."""
+"""Ampliaciones limitadas a vacíos con pistas distintas en originales verificados."""
 
 import re
 
@@ -9,7 +9,8 @@ _DOCUMENT = re.compile(
     r"\b(?:otrosi(?:es)?|adicion(?:es)?|modificacion(?:es)?|prorrogas?|"
     r"acta (?:de )?(?:inicio|recibo|suspension|reinicio|liquidacion|terminacion)|"
     r"informes? (?:de )?(?:supervision|interventoria)|minuta|liquidacion|"
-    r"articulo\s+\d{1,4})\b"
+    r"acta (?:de )?posesion|acta (?:de )?evaluacion|criterios de evaluacion|"
+    r"plan de actividades|anexo\s+\d+|articulo\s+\d{1,4})\b"
 )
 _NORM = re.compile(
     r"\b(ley|acuerdo(?: superior| academico)?|decreto|resolucion(?: rectoral| decanal)?)"
@@ -92,7 +93,10 @@ def followup_query(request, finding, *, feedback=None):
     source = "\n".join(
         row.get("quote", "")
         for row in finding["supports"]
-        if not row.get("needs_review") and row.get("category") != "historical_petition"
+        if not row.get("needs_review")
+        and row.get("category") not in {"historical_petition", "historical_response"}
+        and not row.get("sheet_name") and not row.get("tabular_query")
+        and not (row.get("retrieval_metadata") or {}).get("review_only")
     )
     anchors = _keys(source)
     if not anchors:
@@ -126,7 +130,10 @@ def _covered(finding):
     }
 
 
-def supplement(request, first, candidates, query, retrieve, assess, check_scope, *, external=()):
+def supplement(
+    request, first, candidates, query, retrieve, assess, check_scope, *,
+    external=(), accepted=None, seen=(),
+):
     trace = {"status": "no_new_candidates", "added_candidates": 0, "added_supports": 0}
     retained = {**first, "second_search": trace}
     try:
@@ -134,11 +141,14 @@ def supplement(request, first, candidates, query, retrieve, assess, check_scope,
         old = {r["chunk_id"] for r in candidates}
         # La búsqueda local puede incluir la misma constancia que encontró el lector.
         by_chunk = {r["chunk_id"]: r for r in [*(external or ()), *extra]}
-        new = [r for key, r in by_chunk.items() if key not in old]
+        new = [r for key, r in by_chunk.items() if key not in old and key not in seen]
         if not new:
             return retained
         protected = {r["chunk_id"] for r in first.get("supports", [])}
         keep = [r for r in candidates if r["chunk_id"] in protected]
+        if len(keep) >= 24 or {r["chunk_id"] for r in keep} != protected:
+            trace["status"] = "retained"
+            return retained
         rest = [r for r in candidates if r["chunk_id"] not in protected]
         merged = (keep + new + rest)[:24]
         trace["added_candidates"] = sum(r["chunk_id"] not in old for r in merged)
@@ -147,16 +157,24 @@ def supplement(request, first, candidates, query, retrieve, assess, check_scope,
         updated = assess(request, merged)
         if check_scope:
             check_scope()
-        chosen = {s["chunk_id"] for s in updated.get("supports", [])}
+        chosen = {s["chunk_id"]: s for s in updated.get("supports", [])}
         if (
             updated.get("status") == "error"
             or not _covered(first) <= _covered(updated)
-            or not protected <= chosen
+            or not protected <= chosen.keys()
+            or not chosen.keys() <= {c["chunk_id"] for c in merged}
+            or any(
+                prior.get(k) != chosen[prior["chunk_id"]].get(k)
+                for prior in first.get("supports", [])
+                for k in ("source_id", "sha256", "page", "line_start", "line_end", "quote")
+            )
         ):
             # Nunca trasladar índices de cobertura o citas entre dos evaluaciones.
             trace["status"] = "retained"
             return retained
-        trace.update(status="completed", added_supports=len(chosen - protected))
+        if accepted is not None:
+            accepted.extend(merged)
+        trace.update(status="completed", added_supports=len(chosen.keys() - protected))
         return {**updated, "second_search": trace}
     except Exception:
         if check_scope:
@@ -164,6 +182,6 @@ def supplement(request, first, candidates, query, retrieve, assess, check_scope,
         trace["status"] = "failed"
         retained["warnings"] = [
             *first.get("warnings", []),
-            "No se completó la búsqueda adicional. Se conservó la primera.",
+            "No se completó la búsqueda adicional. Se conservó la evaluación anterior.",
         ]
         return retained

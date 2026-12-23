@@ -235,7 +235,12 @@ export function createLive({open,close,notice,releaseDemo,showMail,onBrowse,onPr
   const intake=createEvidenceUpload({open,close,notice,getCase:()=>current,getData:()=>({requests:data?.requests||[]}),render:()=>{},changed:()=>{},onUpdated:async receipt=>{
     const originId=receipt.case_id||current?.id,originVersion=current?.version;
     if(!originId||current?.id!==originId)return;
-    try{await api(`/api/cases/${originId}/preparation`,{version:originVersion});if(current?.id===originId)await refresh();}catch(error){notice('El archivo se guardó. '+error.message);}
+    try{
+      if(!receipt.preparation_started&&!receipt.search_error&&receipt.extraction_status!=='error'){
+        await api(`/api/cases/${originId}/preparation`,{version:originVersion});
+      }
+      if(current?.id===originId)await refresh();
+    }catch(error){notice('El archivo se guardó. '+error.message);}
   }});
   const proposals=createProposalPanel({open,close,notice,getCase:()=>current,onSaved:async row=>{
     if(current?.id!==row.case_id)return;

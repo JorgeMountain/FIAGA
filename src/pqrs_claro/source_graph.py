@@ -8,7 +8,7 @@ from typing import Any, Protocol, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
-from .directed_search import followup_query, supplement
+from .directed_search import _covered, followup_query, supplement
 from .independent_support import assess_with_independent_support
 from .performance_metrics import operation
 from .source_library import digest
@@ -84,21 +84,60 @@ def build_source_graph(
         if check_scope:
             check_scope()
         external = review_external(request, finding) if review_external else []
-        if not finding.get("second_search"):
+        if finding.get("second_search"):
+            return {"finding": finding}
+
+        # El estado de recuperación inicial se conserva para comparar checkpoints.
+        # Cada ronda usa todos los soportes aceptados por la lectura anterior.
+        candidates = state["candidates"]
+        seen = {c["chunk_id"] for c in candidates}
+        rounds = []
+        queries = set()
+        for number in (2, 3):
             feedback = field_preview(request, finding) if field_preview else None
             query = (followup_query(request, finding, feedback=feedback)
                      if followup is not None else None)
-            if query or external:
-                def directed(req, text):
-                    rows = followup(req, text)
-                    return field_filter(req, feedback, rows) if field_filter else rows
+            fingerprint = frozenset((query or "").casefold().split())
+            if fingerprint in queries:
+                query = None
+            if number == 3 and not query:
+                break
+            if not query and not external:
+                break
+            queries.add(fingerprint)
 
-                with operation("sources.second_search", request_id=request["id"]):
-                    finding = supplement(
-                        request, finding, state["candidates"], query, directed, read,
-                        check_scope, external=external)
-                if review_external:
-                    review_external(request, finding)
+            def directed(req, text, context=feedback):
+                rows = followup(req, text)
+                return field_filter(req, context, rows) if field_filter else rows
+
+            accepted = []
+            before = _covered(finding)
+            stage = "sources.second_search" if number == 2 else "sources.third_search"
+            with operation(stage, request_id=request["id"]):
+                finding = supplement(
+                    request, finding, candidates, query, directed, read, check_scope,
+                    external=external, accepted=accepted, seen=seen,
+                )
+            trace = finding["second_search"]
+            gained = len(_covered(finding) - before)
+            rounds.append(dict(number=number, newly_covered=gained, **trace))
+            external = review_external(request, finding) if review_external else []
+            if (
+                trace["status"] != "completed" or not (trace["added_supports"] or gained)
+                or finding.get("status") != "needs_evidence"
+            ):
+                break
+            candidates = accepted
+            seen.update(c["chunk_id"] for c in accepted)
+            if check_scope:
+                check_scope()
+        if rounds:
+            finding["second_search"] = {
+                "status": rounds[-1]["status"],
+                "added_candidates": sum(r["added_candidates"] for r in rounds),
+                "added_supports": sum(r["added_supports"] for r in rounds),
+                "rounds": rounds,
+            }
         return {"finding": finding}
 
     graph = StateGraph(SourceState)

@@ -375,6 +375,12 @@ class DraftService:
                         )
                     seen.add(chunk_id)
                     extra = {"reason": support.get("reason", ""), "role": support.get("role")}
+                    if receipt := support.get("provenance_receipt"):
+                        if self.library.provenance_receipt(case_id, support) != receipt:
+                            raise Conflict(
+                                "Cambió la procedencia de una cita. Actualiza las fuentes."
+                            )
+                        extra["provenance_receipt"] = receipt
                     if support.get("tabular_query") and chunk.get("lane") == "tabular":
                         extra["tabular_query"] = support["tabular_query"]
                     if support.get("sap_citation") and chunk.get("lane") == "tabular":
@@ -700,6 +706,20 @@ class DraftService:
         ):
             return False
         allow_advisory = bool(allow_advisory_checks and finding.get("supports"))
+        # Si la vigencia en el cargo sigue abierta, redactar solo los hechos de
+        # designación/posesión ya verificados. No gastar otra lectura para afirmar
+        # una continuidad que la prueba no cubre.
+        if (
+            allow_advisory and not row.get("edited_by")
+            and all(DraftService._is_open_pending(p) for p in row.get("pending", []))
+            and any(p.get("reason_code") == "applicability" and p.get("basis") == "content_gap"
+                    for p in row.get("pending", []))
+            and any((s.get("provenance_receipt") or {}).get("origin") == "institutional_extract"
+                    for s in finding.get("supports", []))
+        ):
+            limited = evidence_partial(row.get("request_snapshot"), finding, row["pending"])
+            if limited:
+                return limited
         for item in row.get("pending", []):
             if not item.get("blocks_approval", True):
                 continue

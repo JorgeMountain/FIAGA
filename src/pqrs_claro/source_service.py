@@ -14,6 +14,7 @@ from .evidence_contract import apply_evidence_contract, catalog_audit, group_che
 from .performance_metrics import operation, submit_context, track_case
 from .ra_parallel import MAX_PARALLEL_SEARCHES, ParallelSearch
 from .ra_titles import search_titles
+from .reading_budget import choose
 from .request_intent import classify_request_intent
 from .secop_listing import confirmed_receipt
 from .secop_preparation import (
@@ -60,9 +61,9 @@ from .source_semantic import (
 from .source_validity import effective_case_reference_date
 from .storage import Conflict, now
 
-SOURCE_ANALYSIS_VERSION = 38
+SOURCE_ANALYSIS_VERSION = 39
 # Version the prompt, schema and validation policy used by a reader checkpoint.
-SOURCE_READER_POLICY_VERSION = 18
+SOURCE_READER_POLICY_VERSION = 19
 # Only searches whose catalog includes a bounded edition depend on this policy.
 VALIDITY_PERIOD_POLICY_VERSION = 2
 INTERACTIVE_SEMANTIC_BUDGET_SECONDS = 15
@@ -1304,6 +1305,7 @@ class SourceService:
                 owned_assessor = assessor = OpenAISourceAssessor(
                     self.settings.api_key, self.settings.model,
                     service_tier=self.settings.source_service_tier,
+                    provenance_checker=getattr(self.library, "provenance_receipt", None),
                 )
             ocr_verifier = self.ocr_verifier
             if (
@@ -1393,14 +1395,18 @@ class SourceService:
                         **({"followup": followup} if followup else {}),
                     )
                 check_scope()
+                ids = set(contract_ids(request_text(request)))
+                selected = [row for row in selected if not is_constancia(row)
+                            or ids.intersection(contract_ids(row.get("title", "")))]
+                # La detección se apoya en todos los indicios cotejables y solapa la red
+                # con la lectura visual. Un hallazgo ambiguo no acredita el contrato.
+                secop.discover(request, selected, followup)
+                if owned_assessor is not None and self.uses_unified_retrieval:
+                    selected = choose(request, selected, followup=bool(followup))
                 if ocr_verifier is not None and any(c.get("needs_review") for c in selected):
                     with operation("sources.ocr_vision_verify", request_id=request["id"]):
                         selected = ocr_verifier.verify_candidates(case_id, selected)
                     check_scope()
-                ids = set(contract_ids(request_text(request)))
-                selected = [row for row in selected if not is_constancia(row)
-                            or ids.intersection(contract_ids(row.get("title", "")))]
-                secop.discover(request, selected, followup)
                 if not followup:
                     run.setdefault("first_local_ms", round((time.monotonic() - started) * 1000))
                 return selected

@@ -13,6 +13,9 @@ from decimal import Decimal, InvalidOperation, localcontext
 from .corpus_entities import fold_ascii
 from .corpus_master import open_corpus_master
 from .corpus_tabular import open_tabular_store
+from .generation_cache import Versions
+
+_CALCULATIONS = Versions(limit=16, ttl=180)
 
 _MONTHS = {
     key: number
@@ -302,6 +305,21 @@ def query_sheet(
         if any(c is not None and c not in known for c in requested):
             raise ValueError("Se solicitó una columna que no existe en la hoja.")
         left, right = _range(date_from, date_to, start_column, end_column)
+        # La autorización se repite incluso para cálculos recientes sobre la misma hoja.
+        from .unified_retriever import _stable_files
+
+        files = (engine.master_db, engine.tabular_db)
+        stamp = _stable_files(*files)
+        cache_key = None
+        if stamp is not None and limit <= 200:
+            cache_key = (stamp, case_id, input_sha, sheet_id, location["collection_id"],
+                         sheet["sha256"], limit, sum_column, tuple(sums), tuple(group),
+                         tuple(distinct), tuple(sorted(eq.items())), tuple(sorted(ct.items())),
+                         date_from is not None, date_to is not None, left, right,
+                         start_column, end_column)
+            cached = _CALCULATIONS.get(cache_key)
+            if cached is not None and before == versions() and _stable_files(*files) == stamp:
+                return cached
         total = _Totals(sums)
         groups = {}
         rows = []
@@ -386,4 +404,7 @@ def query_sheet(
         )
         if before != versions():
             raise ValueError("El catálogo o la hoja cambió durante el cálculo. Repita la consulta.")
+        if (cache_key and scanned <= 2500 and len(groups) <= 100
+                and _stable_files(*files) == stamp and len(str(result)) <= 256000):
+            _CALCULATIONS.store(cache_key, result)
         return result

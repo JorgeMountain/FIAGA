@@ -114,6 +114,10 @@ export function createEvidenceUpload({open, close, render, notice, getData, chan
       const payload=new FormData(form);if(!payload.get('document_id'))payload.delete('document_id');
       if(targetCaseId){payload.set('case_id',targetCaseId);payload.set('version',targetVersion);}payload.set('shared',shared);
       if(requestId)payload.set('request_id',requestId);
+      if(context?.pendingId&&context.reviewRevision){
+        payload.set('pending_id',context.pendingId);
+        payload.set('review_revision',context.reviewRevision);
+      }
       uploading=true;form.querySelectorAll('button,input,select').forEach(b=>b.disabled=true);
       form.querySelector('#evidence-error').textContent='';form.querySelector('#evidence-progress').textContent='Guardando y leyendo el archivo…';
       try {

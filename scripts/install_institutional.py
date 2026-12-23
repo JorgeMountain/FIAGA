@@ -21,7 +21,8 @@ from scripts.wave2 import ensure_stage, readonly
 
 ROOT = "archivo_7d_actos"
 COLLECTION = "actos-institucionales"
-FAMILY = {"appointment": "institutional_act", "locator": "institutional_locator"}
+FAMILY = {"appointment": "institutional_act", "possession": "institutional_act",
+          "locator": "institutional_locator"}
 LABEL = "Actos administrativos y circulares · extractos del archivo institucional"
 
 
@@ -81,7 +82,7 @@ def records(directory, manifest):
         )
 
 
-def install(folder, directory, manifest):
+def install(folder, directory, manifest, *, root_id=ROOT):
     config = ensure_stage(folder)
     source = Path(config["source"])
     if _stamp(source) != config["stamp"]:
@@ -93,7 +94,7 @@ def install(folder, directory, manifest):
             raise ValueError("La copia contiene una base enlazada.")
     items = list(records(directory, manifest))
     with closing(readonly(master)) as db:
-        if db.execute("SELECT 1 FROM storage_roots WHERE root_id=?", (ROOT,)).fetchone():
+        if db.execute("SELECT 1 FROM storage_roots WHERE root_id=?", (root_id,)).fetchone():
             raise ValueError("El lote ya fue instalado.")
         if db.execute(
             "SELECT 1 FROM documents WHERE sha256 IN (SELECT value FROM json_each(?))",
@@ -102,7 +103,7 @@ def install(folder, directory, manifest):
             raise ValueError("Un extracto ya existe en otra colección.")
     with CorpusCatalog(master) as catalog, closing(init_corpus_text(text)) as target:
         catalog.register_root(
-            root_id=ROOT,
+            root_id=root_id,
             label=LABEL,
             connector_type="local_folder",
             base_path=str(directory.resolve()),
@@ -117,11 +118,11 @@ def install(folder, directory, manifest):
                 "el original. Una designación por sí sola no acredita continuidad en el cargo."
             ),
         )
-        run = catalog.start_ingest_run(ROOT)
+        run = catalog.start_ingest_run(root_id)
         stats = catalog.upsert_records(
-            root_id=ROOT, run_id=run, records=items, deactivate_missing=False
+            root_id=root_id, run_id=run, records=items, deactivate_missing=False
         )
-        catalog.finish_ingest_run(run, ROOT, stats, status="completed")
+        catalog.finish_ingest_run(run, root_id, stats, status="completed")
         count = 0
         unique = {item.sha256: item for item in items}
         for row in unique.values():

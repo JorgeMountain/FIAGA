@@ -13,6 +13,41 @@ _TOPIC = re.compile(
 )
 
 
+def current_office_gap(request, supports, sufficiency, missing):
+    """Acotar la cobertura al ejercicio en la fecha, conservando las citas del acto."""
+    if not supports or not all(
+        (s.get("doc_family") or (s.get("retrieval_metadata") or {}).get("doc_family"))
+        == "institutional_act"
+        and (s.get("provenance_receipt") or {}).get("origin") == "institutional_extract"
+        for s in supports
+    ):
+        return None
+    if any(item.get("reason_code") == "fact_confirmation" for item in missing):
+        return None
+    current = re.compile(
+        r"\b(?:actual(?:mente)?|a la fecha|hoy|en ejercicio|quien (?:ejerce|ocupa|desempena))\b"
+    )
+    query = flat(request.get("description") or "")
+    if not _OFFICE.search(query) or not current.search(query):
+        return None
+    requirements = sufficiency.get("request_requirements", [])
+    targeted = {r["id"] for r in requirements if current.search(flat(r["text"]))}
+    if not targeted and len(requirements) == 1:
+        targeted.add(requirements[0]["id"])
+    msg = "Los actos de vinculación no demuestran la continuidad en la fecha consultada."
+    for check in sufficiency.get("requirement_checks", []):
+        if check["requirement_id"] in targeted and check.get("status") == "supported":
+            check.update(status="pending", explanation=msg, missing_indexes=[len(missing)])
+    sufficiency["coverage_complete"] = False
+    return dict(
+        kind="fact", reason_code="fact_confirmation", stage="evidence", basis="content_gap",
+        description="Confirmar con la dependencia quién ejercía el cargo en la fecha solicitada.",
+        affected_claim="Ejercicio efectivo del cargo en la fecha de la petición.",
+        why_unresolved=msg, linked_source_ids=list(dict.fromkeys(s["source_id"] for s in supports)),
+        linked_chunk_ids=[s["chunk_id"] for s in supports],
+    )
+
+
 def appointments(engine, master, query, scope, case_id, input_sha, reference_date):
     """Reservar hasta dos actos, nunca inferir posesión ni continuidad en el cargo."""
     text = flat(query)

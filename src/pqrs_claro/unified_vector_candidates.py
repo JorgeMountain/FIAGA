@@ -318,6 +318,7 @@ def augment_candidates(
     reference_date,
     limit,
     max_per_doc,
+    defer_merge=False,
 ):
     """Mantener íntegra la vía léxica si el índice adicional está ausente o caducó."""
     if not engine.use_vectors:
@@ -404,20 +405,30 @@ def augment_candidates(
                     )
         if tabular_intent:
             semantic = _balance_tables(semantic)
+        summary = {
+            "status": "ready", **diagnostics, "min_cosine": MIN_COSINE,
+            "verified_hits": len(semantic),
+        }
+        if defer_merge:
+            return semantic, summary
+        return merge_deferred(engine, query, lexical, semantic, summary,
+                              limit=limit, max_per_doc=max_per_doc)
+    except Exception as error:
+        return lexical, {"status": "fallback", "error_type": type(error).__name__}
+
+
+def merge_deferred(engine, query, lexical, semantic, summary, *, limit, max_per_doc):
+    if summary.get("status") != "ready":
+        return lexical, summary
+    try:
         if semantic:
             engine.protect_literal_articles(query, lexical)
         merged = _merge(
-            lexical,
-            semantic,
-            limit=limit,
-            max_per_doc=max_per_doc,
+            lexical, semantic, limit=limit, max_per_doc=max_per_doc,
             deduplicate=engine.dynamic_caps,
         )
         return merged, {
-            "status": "ready",
-            **diagnostics,
-            "min_cosine": MIN_COSINE,
-            "verified_hits": len(semantic),
+            **summary,
             "added": sum(c["retrieval_metadata"].get("fusion") == "vector" for c in merged),
         }
     except Exception as error:

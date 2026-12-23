@@ -26,8 +26,9 @@ from typing import Any
 from .corpus_master import open_corpus_master
 from .corpus_tabular import open_tabular_store
 from .corpus_text import open_corpus_text
+from .generation_cache import Versions
 from .models import DomainError
-from .unified_retriever import _map_doc_to_fiaga_category
+from .unified_retriever import _map_doc_to_fiaga_category, _stable_files
 
 _RE_TEXT_CHUNK = re.compile(r"^(doc_[0-9a-f]+):(\d+):(\d+):(\d+)$")
 _RE_TAB_CHUNK = re.compile(r"^(doc_[0-9a-f]+):s(\d+):r(\d+)$")
@@ -58,11 +59,31 @@ class UnifiedCorpusBridge:
         self.text_db = self.corpus_dir / "corpus_text.sqlite"
         self.tabular_db = self.corpus_dir / "tabular_store.sqlite"
         self.norm_db = self.corpus_dir / "normativa_estructurada.sqlite"
+        self._summaries = Versions(limit=40)
+
+    def _summary(self, key, compute, paths):
+        """Solo metadatos. La entrega de originales siempre revalida acceso y SHA."""
+        stamp = _stable_files(*paths)
+        if stamp is None:
+            return compute()
+        cached = self._summaries.get((key, stamp))
+        if cached is not None and _stable_files(*paths) == stamp:
+            return cached
+        value = compute()
+        if _stable_files(*paths) == stamp:
+            self._summaries.store((key, stamp), value)
+        return value
 
     def is_ready(self) -> bool:
         return self.master_db.is_file() and self.text_db.is_file()
 
     def fingerprint(self) -> dict[str, Any]:
+        paths = (self.master_db, self.text_db, self.norm_db, self.tabular_db,
+                 self.corpus_dir / "sap_links.sqlite", self.corpus_dir / "document_links.sqlite")
+        return self._summary("fingerprint", self._fingerprint,
+                             tuple(path for path in paths if path.is_file()))
+
+    def _fingerprint(self) -> dict[str, Any]:
         """Huella determinística y rápida del estado actual del corpus en disco."""
         files: dict[str, Any] = {}
         for key, path in (
@@ -71,6 +92,7 @@ class UnifiedCorpusBridge:
             ("tabular", self.tabular_db),
             ("norm", self.norm_db),
             ("sap", self.corpus_dir / "sap_links.sqlite"),
+            ("links", self.corpus_dir / "document_links.sqlite"),
         ):
             if path.is_file():
                 st = path.stat()
@@ -117,6 +139,9 @@ class UnifiedCorpusBridge:
         }
 
     def collections(self) -> list[dict[str, Any]]:
+        return self._summary("collections", self._collections, (self.master_db,))
+
+    def _collections(self) -> list[dict[str, Any]]:
         """Lista colecciones no-PII del corpus en el formato esperado por la UI de FIAGA."""
         if not self.master_db.is_file():
             return []
@@ -227,6 +252,12 @@ class UnifiedCorpusBridge:
         )
         if not cols or not self.master_db.is_file():
             return 0
+        return self._summary(
+            ("count", case_id, tuple(cols)), lambda: self._count(case_id, cols),
+            (self.master_db,),
+        )
+
+    def _count(self, case_id, cols):
         m_conn = open_corpus_master(self.master_db, readonly=True)
         try:
             ph = ",".join("?" for _ in cols)
@@ -311,7 +342,8 @@ class UnifiedCorpusBridge:
                    d.is_latest, d.case_id, d.extract_status, d.extractor_version,
                    d.needs_review, d.extracted_at, d.created_at,
                    l.collection_id, l.logical_path, l.storage_path, l.original_filename,
-                   r.base_path
+                   r.base_path, r.root_id, r.connector_type, r.is_readonly, r.config_json,
+                   l.source_tags_json, d.doc_date
             FROM documents d
             JOIN document_locations l ON l.doc_id = d.doc_id AND l.is_active = 1
             LEFT JOIN storage_roots r ON r.root_id = l.root_id

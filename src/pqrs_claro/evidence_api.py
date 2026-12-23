@@ -17,7 +17,7 @@ class RetryEvidence(BaseModel):
     version: int = Field(ge=1)
 
 
-def evidence_router(library, sources, cases):
+def evidence_router(library, sources, cases, preparation=None):
     router = APIRouter()
     with library.connect() as conn:
         conn.execute(
@@ -50,9 +50,31 @@ def evidence_router(library, sources, cases):
             save(receipt)
             return receipt
         try:
-            current_case(receipt["case_id"], receipt["case_version"], receipt["request_id"])
-            run = sources.start(receipt["case_id"], receipt["case_version"])
-            receipt.update(search_status=run["status"], search_run_id=run.get("id"))
+            case = current_case(receipt["case_id"], receipt["case_version"], receipt["request_id"])
+            request_id = receipt.get("request_id")
+            if (
+                request_id and not receipt["shared"] and preparation is not None
+                and (
+                    (case.get("receipt") or {}).get("workflow") == "fiaga"
+                    or preparation.get(case["id"])["status"] != "idle"
+                )
+            ):
+                # Un solo coordinador inicia la búsqueda y la redacción. Si ya hay una
+                # preparación, su cola reúne los puntos afectados por las cargas.
+                job = preparation.start(
+                    case["id"], case["version"], target_request_ids=[request_id],
+                    force_redraft_targets=True,
+                )
+                if job["status"] == "error":
+                    raise Conflict(job.get("error") or "Reintenta la preparación.")
+                receipt.update(
+                    search_status=job["status"], preparation_started=True,
+                    preparation_queued=bool(job.get("queued_followup")),
+                    target_request_ids=[request_id],
+                )
+            else:
+                run = sources.start(receipt["case_id"], receipt["case_version"])
+                receipt.update(search_status=run["status"], search_run_id=run.get("id"))
         except (Conflict, ValueError) as exc:
             # El archivo ya está guardado. Reintentar la búsqueda no vuelve a cargarlo.
             receipt.update(search_status="needs_retry", search_error=str(exc))
@@ -68,6 +90,8 @@ def evidence_router(library, sources, cases):
         case_id: str | None = Form(None),
         version: int | None = Form(None),
         request_id: str | None = Form(None),
+        pending_id: str | None = Form(None, max_length=300),
+        review_revision: int | None = Form(None, ge=1),
         shared: bool = Form(False),
         document_id: str | None = Form(None),
     ):
@@ -86,6 +110,17 @@ def evidence_router(library, sources, cases):
             if request_id and not case_id:
                 raise ValueError("Selecciona el expediente de la solicitud.")
             case = current_case(case_id, version, request_id) if case_id else None
+            if pending_id is not None or review_revision is not None:
+                if not (case_id and request_id and pending_id and review_revision
+                        and not shared and preparation):
+                    raise ValueError("El respaldo de un pendiente debe vincularse a su petición.")
+                row = preparation.reviews.store.get(case_id, request_id)
+                if not row or row["revision"] != review_revision or row.get("stale") or not any(
+                    p["id"] == pending_id
+                    and (p.get("resolution") or {}).get("action", "open") == "open"
+                    for p in row["pending"]
+                ):
+                    raise Conflict("El pendiente cambió. Vuelve a consultarlo antes de cargar.")
             scope = None if shared else case_id
             if category == "case_evidence" and scope is None:
                 raise ValueError("El soporte debe conservar su alcance privado.")
@@ -162,6 +197,8 @@ def evidence_router(library, sources, cases):
                     case_id=case_id,
                     case_version=version,
                     request_id=request_id,
+                    pending_id=pending_id,
+                    review_revision=review_revision,
                     source_id=source["id"],
                     title=source["title"],
                     source_version=source["version"],

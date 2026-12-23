@@ -3,6 +3,7 @@
 from fastapi import APIRouter, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from .information_requests import with_information_request
 from .review_models import FactInput, ResponseReading, ReviewApprove, ReviewEdit
 
 
@@ -52,15 +53,16 @@ def review_router(service):
         row = service.edit(case_id, request_id, body)
         if row.get("pre_draft") and body.pending_resolutions and hasattr(service, "preparation"):
             service.preparation.decision_saved(case_id)
-        return row
+        return with_information_request(row)
 
     @router.post("/requests/{request_id}/facts", status_code=201)
     def add_fact(case_id: str, request_id: str, body: FactInput):
-        return service.add_fact(case_id, request_id, body)
+        return with_information_request(service.add_fact(case_id, request_id, body))
 
     @router.delete("/requests/{request_id}/facts/{fact_id}")
     def remove_fact(case_id: str, request_id: str, fact_id: str, body: RemoveFact):
-        return service.remove_fact(case_id, request_id, fact_id, body.revision, body.edited_by)
+        row = service.remove_fact(case_id, request_id, fact_id, body.revision, body.edited_by)
+        return with_information_request(row)
 
     @router.post("/requests/{request_id}/assess", status_code=202)
     def assess(case_id: str, request_id: str, body: AssessReview):

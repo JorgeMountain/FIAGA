@@ -12,6 +12,7 @@ from .answer_coverage import DETAIL_POLICY_HASH, has_current_details, validate_u
 from .document_decisions import canonical_document_decision
 from .evidence_contract import normalize_pending, pending_identity
 from .independent_support import secondary_source_ids
+from .information_requests import with_information_request
 from .models import DomainError
 from .performance_metrics import track_case
 from .procedure_scope import PROCEDURE_SCOPE_POLICY_HASH
@@ -151,7 +152,14 @@ class ReviewService:
             if ("case", case["id"]) not in verified:
                 self.cases.original(case["id"])
                 verified.add(("case", case["id"]))
-            for source_id in {s["source_id"] for s in row["available_supports"]}:
+            for support in row["available_supports"]:
+                source_id = support["source_id"]
+                if receipt := support.get("provenance_receipt"):
+                    # El original de un extracto es un PDF distinto del texto
+                    # indexado. Comprobar ambos antes de revisar o aprobar.
+                    if self.library.provenance_receipt(case["id"], support) != receipt:
+                        return False
+                    verified.add(("source", source_id))
                 if ("source", source_id) not in verified:
                     self.library.original(source_id, case["id"])
                     verified.add(("source", source_id))
@@ -287,7 +295,8 @@ class ReviewService:
             else "editing"
         )
         return dict(
-            case_id=case_id, status=status, stale=stale, requests=requests,
+            case_id=case_id, status=status, stale=stale,
+            requests=[with_information_request(row) for row in requests],
             approved_count=count, total_count=total,
             reading_confirmation=reading_state(case, requests, self.store.reading(case_id),
                                                 fiaga_prepared=fiaga_prepared),
@@ -347,7 +356,7 @@ class ReviewService:
 
             if row:
                 if not row.get("stale"):
-                    review.update(status=row["status"], requests=[row])
+                    review.update(status=row["status"], requests=[with_information_request(row)])
                 else:
                     review.update(status="stale", stale=True)
             if not row or (row.get("pre_draft") and not row.get("paragraphs")):

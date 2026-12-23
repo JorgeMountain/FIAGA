@@ -282,7 +282,7 @@ class PreparationService:
                     rid for rid, old in saved.items()
                     if old.get("edited_by") or old.get("status") == "approved"
                 }
-                review_changed = changes & protected
+                review_changed = (changes | force_redraft_set) & protected
                 force_redraft_set.difference_update(protected)
                 force_redraft = bool(force_redraft_set)
             if draft_scope_targets and hasattr(self.drafts, "rebind_retained"):

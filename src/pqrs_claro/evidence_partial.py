@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 
 from .independent_support import secondary_source_ids
+from .information_requests import awaiting_condition
 from .source_scope import _plain_lexical_text as plain
 from .source_scope import source_in_scope, tokenize
 from .source_sufficiency import coverage_uses
@@ -116,6 +117,25 @@ def _contract(query, text):
     )
 
 
+def _possession(source, text, reference_date):
+    """La fecha de efectos y el ejercicio actual son afirmaciones diferentes."""
+    if (source.get("provenance_receipt") or {}).get("origin") != "institutional_extract":
+        return None
+    if "acta de posesion" not in plain(source.get("title") or ""):
+        return None
+    effects = re.search(
+        r"La presente acta surte efectos a partir del (\d{1,2} de \w+ de \d{4})\b", text, re.I
+    )
+    effective = effects and parse_date_text(effects[1])
+    cutoff = parse_date_text(reference_date)
+    if not effective or not cutoff or effective[1] > cutoff[0]:
+        return None
+    return (
+        f"El acta de posesión precisa «{effects[0]}». "
+        "Esta fecha establece el inicio de los efectos del acta."
+    )
+
+
 def _norm_excerpt(query, source, text, supported):
     if source.get("validity") in {"superseded", "repealed"}:
         return None
@@ -165,6 +185,10 @@ def _excerpt(request, source, text, supported):
     if category == "historical_attachment" and family == "contract_record":
         return _contract(query, text)
     if family == "institutional_act" or category == "case_evidence":
+        if family == "institutional_act":
+            possession = _possession(source, text, request.get("reference_date"))
+            if possession:
+                return possession
         appointment = _appointment(query, text, request.get("reference_date"), source["quote"])
         if appointment:
             return appointment
@@ -189,7 +213,9 @@ def evidence_partial(request, finding, pending):
         or request.get("id") != finding.get("request_id")
         or not request.get("request_requirements")
         or request["request_requirements"] != summary.get("request_requirements")
-        or (finding.get("analysis_diagnostic") or {}).get("code") != "validated"
+        or (finding.get("analysis_diagnostic") or {}).get("code") not in {
+            "validated", "validated_after_repair",
+        }
         or finding.get("status") != "needs_evidence"
         or finding.get("error")
         or "analysis_error" in finding.get("evidence_states", [])
@@ -245,24 +271,42 @@ def evidence_partial(request, finding, pending):
             fragments.append((source, excerpt))
         if not fragments or len(fragments) != len(citations):
             continue
-        # No encadenar un titular, una fecha o una atribución de documentos distintos.
-        if len({s["source_id"] for s, _ in fragments}) != 1:
-            continue
-        source = fragments[0][0]
-        body = " […] ".join(t for _, t in fragments)
-        text = _excerpt(request, source, body, supported)
-        if not text or text in seen or _RESTRICTED.search(plain(text)):
-            continue
-        seen.add(text)
-        paragraphs.append(
-            dict(
-                text=text, cited_chunk_ids=list(dict.fromkeys(s["chunk_id"] for s, _ in fragments))
+        # Una afirmación puede citar el instrumento y su otrosí. Solo extraer
+        # hechos autosuficientes de cada original, sin trasladar atributos entre ellos.
+        groups = {}
+        for source, quote in fragments:
+            groups.setdefault(source["source_id"], []).append((source, quote))
+        for group in groups.values():
+            source = group[0][0]
+            if len(groups) > 1:
+                family = source.get("doc_family") or (source.get("retrieval_metadata") or {}).get(
+                    "doc_family"
+                )
+                if family not in {"contract_record", "institutional_act"} or not all(
+                    s.get("provenance_receipt") for s, _ in group
+                ):
+                    continue
+            body = " […] ".join(t for _, t in group)
+            text = _excerpt(request, source, body, supported and len(groups) == 1)
+            if not text or text in seen or _RESTRICTED.search(plain(text)):
+                continue
+            seen.add(text)
+            paragraphs.append(
+                dict(text=text, cited_chunk_ids=list(dict.fromkeys(
+                    s["chunk_id"] for s, _ in group
+                )))
             )
-        )
+            if len(paragraphs) == 4:
+                break
         if len(paragraphs) == 4:
             break
     if not paragraphs:
         return None
+    if awaiting_condition(request, pending):
+        paragraphs[-1]["text"] += (
+            " La solicitud de copia está condicionada a una respuesta afirmativa. "
+            "Aún falta confirmar ese supuesto e identificar, en su caso, los documentos."
+        )
     return {
         "draft": dict(
             status="needs_evidence", paragraphs=paragraphs, pending=pending, evidence_partial=True
