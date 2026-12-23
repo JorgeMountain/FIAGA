@@ -19,8 +19,10 @@ from openai import OpenAI
 from pqrs_claro import tabular_answers
 from pqrs_claro.draft_service import DraftService
 from pqrs_claro.external_connectors import SECOP_II_CONTRATOS_DATASET, SecopIIConnector
+from pqrs_claro.ocr_vision_verifier import OcrVisionVerifier
 from pqrs_claro.retrieval_tabular import TabularLane
 from pqrs_claro.secop_lookup import _MESSAGES, SecopLookups
+from pqrs_claro.source_assessment import OpenAISourceAssessor
 from pqrs_claro.source_service import SourceService
 from pqrs_claro.unified_retriever import UnifiedRetriever
 
@@ -104,6 +106,8 @@ class LiveTrace:
         self._start = perf_counter()
         try:
             self._watch(SourceService, "run", "sources")
+            self._watch(OcrVisionVerifier, "verify_candidates", "ocr_check")
+            self._watch(OpenAISourceAssessor, "assess", "assess")
             self._watch(DraftService, "run", "drafting")
             self._watch(UnifiedRetriever, "retrieve", "rag", _rag)
             self._watch(TabularLane, "_search_tabular", "tabular_search", _rows)

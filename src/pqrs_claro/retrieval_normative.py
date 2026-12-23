@@ -30,6 +30,24 @@ def _normalize_norm_category(raw_category: str | None, title: str, logical_path:
     return _map_doc_to_fiaga_category("normative", "norm", title, logical_path)
 
 
+def _named_articles(query, titles):
+    """Asociar el artículo con el título que lo sigue, sin inferir un número de acto."""
+    matches = re.findall(
+        r"\bart(?:iculo|\.)\s*(\d{1,4}[a-z]?)\s+del\s+"
+        r"(reglamento|estatuto|manual)\s+(?:estudiantil\s+)?de\s+"
+        r"(?:la\s+|los\s+|las\s+)?([a-z]{4,})\b",
+        fold_ascii(query).lower(),
+    )
+    for number, kind, topic in dict.fromkeys(matches):
+        pattern = re.compile(
+            rf"\b{kind}\s+(?:estudiantil\s+)?de\s+(?:la\s+|los\s+|las\s+)?{topic}\b"
+        )
+        for doc in titles:
+            title = re.sub(r"[_+\-./]+", " ", fold_ascii(doc["titulo_original_bd"] or "").lower())
+            if pattern.search(title):
+                yield doc["doc_id"], number
+
+
 class NormativeLane:
     """Recupera unidades normativas y completa artículos con bloques documentales autorizados."""
 
@@ -87,7 +105,10 @@ class NormativeLane:
             direct_norm_docs: set[str] = set()
             by_norm = _articles_by_norm(plan.raw_query) if self.dynamic_caps else {}
             exact_articles: dict[str, set[str]] = defaultdict(set)
-            if title_refs:
+            by_title = self.dynamic_caps and requested_articles and re.search(
+                r"\b(?:reglamento|estatuto|manual)\b", plan.raw_query, re.I
+            )
+            if title_refs or by_title:
                 all_norm_docs = norm_conn.execute(
                     """
                     SELECT doc_id, titulo_original_bd, titulo_completo, numero_norma, anio
@@ -95,6 +116,12 @@ class NormativeLane:
                     WHERE is_latest = 1 AND catalog_validity != 'superseded'
                     """
                 ).fetchall()
+                if by_title:
+                    for did, number in _named_articles(plan.raw_query, all_norm_docs):
+                        if number in requested_articles:
+                            doc_scores_norm[did] += 2.4
+                            direct_norm_docs.add(did)
+                            exact_articles[did].add(number)
                 for kind, num, yr in title_refs:
                     num_pat = re.compile(rf"(?<!\d)0*{re.escape(num)}(?!\d)")
                     mod_pat = re.compile(

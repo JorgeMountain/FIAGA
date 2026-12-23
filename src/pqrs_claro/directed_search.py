@@ -12,17 +12,38 @@ _DOCUMENT = re.compile(
     r"articulo\s+\d{1,4})\b"
 )
 _NORM = re.compile(
-    r"\b(?:ley|acuerdo(?: superior)?|decreto|resolucion)\s+(?:no\.?\s*)?"
-    r"\d{1,6}(?:\s+de\s+\d{4})?\b"
+    r"\b(ley|acuerdo(?: superior| academico)?|decreto|resolucion(?: rectoral| decanal)?)"
+    r"\s+(?:(?:no\.?|n[º°]|numero)\s*)?(\d{1,6})(?:\s+de\s+(\d{4}))?\b"
 )
 
 
 def _keys(text):
     return list(
         dict.fromkeys(
-            [*contract_ids(text), *_references(text), *_NORM.findall(_plain_lexical_text(text))]
+            [
+                *contract_ids(text),
+                *_references(text),
+                *(m[0] for m in _NORM.finditer(_plain_lexical_text(text))),
+            ]
         )
     )
+
+
+def _relevant_keys(keys, gaps):
+    """Una norma citada como fundamento incidental no dirige la búsqueda de un anexo."""
+    named = [m.groups() for m in _NORM.finditer(_plain_lexical_text(gaps))]
+    result = []
+    for key in keys:
+        match = _NORM.fullmatch(key)
+        if match:
+            kind, number, year = match.groups()
+            if not any(
+                kind == target and int(number) == int(n) and (not year or not y or year == y)
+                for target, n, y in named
+            ):
+                continue
+        result.append(key)
+    return result
 
 
 def followup_query(request, finding, *, feedback=None):
@@ -88,8 +109,11 @@ def followup_query(request, finding, *, feedback=None):
         for g in gaps
         for k in ("description", "why_unresolved", "affected_claim")
     )
+    # El vínculo debe constar en el pasaje y corresponder al faltante.
+    # Nunca construir una ampliación solo con una norma sugerida por la IA.
+    new = _relevant_keys(new, gap_text)
     wanted = list(dict.fromkeys(_DOCUMENT.findall(_plain_lexical_text(gap_text))))
-    if not new and not wanted:
+    if not new and not (wanted and linked):
         return None
     return " ".join([*linked[:3], *new[:2], *wanted[:3]])[:300]
 

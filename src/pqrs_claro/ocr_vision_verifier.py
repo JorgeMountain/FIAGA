@@ -16,6 +16,8 @@ import logging
 import os
 import sqlite3
 import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
@@ -25,12 +27,13 @@ from openai import OpenAI, OpenAIError
 from pydantic import Field
 
 from .models import StrictModel
-from .performance_metrics import metrics_http_client
+from .performance_metrics import metrics_http_client, provider_call
 
 logger = logging.getLogger(__name__)
 
 _PROMPT_VERSION = "ocr_vision_v3"
 MAX_VISION_CHARS = 4000
+_VISION_CAPACITY = threading.BoundedSemaphore(3)
 
 _VISION_INSTRUCTIONS = (
     "Eres un verificador jurídico-documental de OCR para la Facultad de Ingeniería (UdeA). "
@@ -125,6 +128,9 @@ class OcrVisionVerifier:
         self.db_path = Path(data_dir) / "ocr_vision_cache.sqlite"
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
+        # El semáforo también limita peticiones de expedientes concurrentes.
+        # Solo las llamadas de red salen del hilo que abrió el PDF.
+        self._vision_pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="fiaga-vision")
         self._init_db()
 
     def _init_db(self) -> None:
@@ -160,6 +166,7 @@ class OcrVisionVerifier:
             return self._client
 
     def close(self) -> None:
+        self._vision_pool.shutdown(wait=True)
         with self.lock:
             if self._owns_client and self._client is not None:
                 close_fn = getattr(self._client, "close", None)
@@ -236,19 +243,22 @@ class OcrVisionVerifier:
             },
         ]
         try:
-            response = client.responses.parse(
-                model=self.model,
-                store=False,
-                instructions=_VISION_INSTRUCTIONS,
-                input=[{"role": "user", "content": user_content}],
-                text_format=_VisionOcrVerdict,
-            )
+            with _VISION_CAPACITY:
+                response = provider_call(
+                    "sources.ocr_vision",
+                    client.responses.parse,
+                    model=self.model,
+                    store=False,
+                    instructions=_VISION_INSTRUCTIONS,
+                    input=[{"role": "user", "content": user_content}],
+                    text_format=_VisionOcrVerdict,
+                )
             parsed: _VisionOcrVerdict | None = response.output_parsed
             if parsed is None:
                 return None
             return parsed.model_dump()
         except (OpenAIError, Exception) as exc:
-            logger.warning("Cotejo OCR con Vision omitido por error: %s", exc)
+            logger.warning("Cotejo OCR con Vision omitido (%s).", type(exc).__name__)
             return None
 
     def _verify_one(
@@ -339,6 +349,7 @@ class OcrVisionVerifier:
         target_set = set(pages_to_check)
         rendered_pages: dict[tuple[str, int], str | None] = {}
         verdicts: dict[str, dict[str, Any]] = {}
+        pending = {}
 
         for cand in candidates:
             if not cand.get("needs_review"):
@@ -351,7 +362,7 @@ class OcrVisionVerifier:
             sha = str(cand.get("sha256") or sid)
             quote = str(cand.get("quote") or "")
             key = _cache_key(sha, page_no, quote, self.model)
-            if key in verdicts:
+            if key in verdicts or key in pending:
                 continue
             cached = self._get_cached(key)
             if cached is not None:
@@ -372,7 +383,20 @@ class OcrVisionVerifier:
             if not image_b64:
                 continue
             title = str(cand.get("title") or cand.get("filename") or sid)
-            verdict = self._verify_one(title, page_no, quote, image_b64)
+            pending[key] = (
+                sha,
+                page_no,
+                self._vision_pool.submit(
+                    copy_context().run, self._verify_one, title, page_no, quote, image_b64
+                ),
+            )
+
+        for key, (sha, page_no, task) in pending.items():
+            try:
+                verdict = task.result()
+            except Exception as exc:
+                logger.warning("No se completó el cotejo de página (%s).", type(exc).__name__)
+                continue
             if verdict is not None:
                 self._save_cached(key, sha, page_no, verdict)
                 verdicts[key] = verdict

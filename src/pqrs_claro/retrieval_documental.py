@@ -553,6 +553,12 @@ class DocumentalLane:
                         "heading": row["heading"],
                         "dossiers": meta.get("dossiers", []),
                         "year": meta.get("year"),
+                        **(
+                            {"issued_on": meta.get("doc_date"),
+                             "review_only": meta["doc_family"] == "institutional_locator"}
+                            if meta["doc_family"] in {"institutional_act", "institutional_locator"}
+                            else {}
+                        ),
                         "origin_case_id": meta["case_id"],
                         "is_external_case_antecedent": other_case_antecedent,
                     },

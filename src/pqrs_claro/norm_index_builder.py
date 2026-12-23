@@ -359,6 +359,12 @@ def classify_ocr_quality(full_text: str, n_pages: int, noise: dict) -> str:
     return "auto_tier_b"
 
 
+_DECREE_HEADING = re.compile(
+    r"^\s*decreto(?:\s+ley)?\s+(?:n[.°º]?\s*)?0*(\d+)\s+"
+    r"de(?:l?\s+\d{1,2}\s+de\s+[a-záéíóú]+\s+de)?\s+(\d{4})(?!\d)", re.I
+)
+
+
 def canonical_key(sid: str, title: str, p1: str, cat: str) -> str:
     """Calcula clave canónica determinística para agrupar ediciones del mismo acto."""
     t = re.sub(r"\b(\d{4})x(\d{2})x(\d{2})\b", r"\1/\2/\3", (title or "").strip())
@@ -371,6 +377,9 @@ def canonical_key(sid: str, title: str, p1: str, cat: str) -> str:
         return f"resolucion_rectoral:{int(m_rr.group(1))}"
     head = (t + "\n" + p1[:600]).lower()
     if cat == "national_norm":
+        decree = _DECREE_HEADING.match(p1) or _DECREE_HEADING.match(t)
+        if decree:
+            return f"decreto:{int(decree[1])}:{decree[2]}"
         if "constitucion" in t.lower():
             return "constitucion:1991"
         ml = re.search(r"ley[_\s]+(\d+)[_\s]+(?:de\s+)?(\d{4})", head)
@@ -715,7 +724,17 @@ def extract_metadata_v2(
     nombre_corto = ""
     objeto = extract_por_el_cual_clause(p12)
 
-    if categoria == "norma_nacional":
+    # El decreto puede citar una ley en su preámbulo. La mención no identifica el acto.
+    cover = (cleaned_pages[0].get("raw_text") or p1) if cleaned_pages else ""
+    decree = _DECREE_HEADING.match(cover) or _DECREE_HEADING.match(raw_title)
+    if categoria == "norma_nacional" and decree:
+        tipo_norma = "decreto"
+        numero_norma = str(int(decree[1]))
+        anio = int(decree[2])
+        organo = "Emisor por verificar"
+        nombre_corto = f"Decreto {numero_norma} de {anio}"
+        titulo_completo = nombre_corto
+    elif categoria == "norma_nacional":
         is_const = ("constitucion" in raw_title.lower()) or (
             not re.search(r"\bley\b", raw_title, re.I)
             and bool(re.search(r"constitución\s+política\s+de\s+1991", p1[:500], re.I))

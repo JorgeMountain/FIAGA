@@ -24,9 +24,21 @@ _RE_NATIONAL_NORM = re.compile(
     r"sentencia\s+[ctsu]-\d+)\b",
     re.I,
 )
+_UNIVERSITY_ACT = re.compile(
+    r"^\s*(?:\d{1,4}[ \t]*\r?\n\s*)?"
+    r"(?:versi[oó]n actualizada por la secretar[ií]a general[^\n]{0,65}\n\s*)?"
+    r"(?:universidad\s+de\s+antioquia\s+)?"
+    r"(?:consejo\s+superior\s+universitario\s+)?"
+    r"(?:acuerdo\s+(?:superior|acad[ée]mico)|resoluci[oó]n\s+rectoral)\s+\d+\b",
+    re.I,
+)
 
 
 def _infer_norm_category(title: str, logical_path: str, page1_text: str) -> str:
+    # Un glosario o una concordancia nacional en portada no cambia la naturaleza
+    # de un acto universitario identificado de forma explícita en el título.
+    if _UNIVERSITY_ACT.match(title) or _UNIVERSITY_ACT.match(page1_text[:500]):
+        return "institutional_norm"
     probe = f"{title} {logical_path} {page1_text[:500]}"
     if _RE_NATIONAL_NORM.search(probe):
         return "national_norm"

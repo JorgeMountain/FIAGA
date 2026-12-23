@@ -56,7 +56,7 @@ from .retrieval_query import (
 from .retrieval_tabular import TabularLane
 from .unified_vector_candidates import augment_candidates
 
-UNIFIED_RETRIEVER_VERSION = "unified_v3.4"
+UNIFIED_RETRIEVER_VERSION = "unified_v3.5"
 
 
 class _AIQueryPlanSchema(StrictModel):
@@ -606,6 +606,15 @@ class UnifiedRetriever(DocumentalLane, NormativeLane, TabularLane):
 
             from .field_routing import prioritize_supports
 
+            if not dossier and self.text_db.is_file() and (not lanes or "documental" in lanes):
+                from .institutional_acts import appointments
+
+                acts_found = appointments(
+                    self, master_conn, query, allowed_cols, case_id, input_sha, reference_date
+                )
+                if acts_found:
+                    lane_candidates.setdefault("documental", [])[:0] = acts_found
+
             prioritize_supports(plan.raw_query, lane_candidates.get("documental", []))
             fused = self._fuse_and_cap_lanes(
                 lane_candidates,
@@ -636,6 +645,11 @@ class UnifiedRetriever(DocumentalLane, NormativeLane, TabularLane):
             from .financial_access import prioritize_details
 
             fused = prioritize_details(fused)
+            if reference_date:
+                fused = [
+                    row for row in fused
+                    if (row["retrieval_metadata"].get("issued_on") or "") <= reference_date
+                ]
             if dossier:
                 from .act_evidence import qualify
 
@@ -841,7 +855,8 @@ class UnifiedRetriever(DocumentalLane, NormativeLane, TabularLane):
         for c in lane_candidates.get("documental", ()):
             if len(selected) >= min(result_limit, pool_limit, 3):
                 break
-            if c["retrieval_metadata"].get("act_heading"):
+            if (c["retrieval_metadata"].get("act_heading")
+                    or c["retrieval_metadata"].get("appointment")):
                 add_candidate(c, reserve=True)
 
         if self.dynamic_caps and not _extract_requested_articles([plan.raw_query]):

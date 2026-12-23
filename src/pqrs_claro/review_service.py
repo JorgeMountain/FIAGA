@@ -586,6 +586,7 @@ class ReviewService:
                         edited_by=None,
                         check_thread_id=None,
                         pre_draft=not bool(draft.get("paragraphs")),
+                        evidence_partial=bool(draft.get("evidence_partial")),
                         source_checks=deepcopy(finding.get("checks", [])),
                         evidence_states=deepcopy(finding.get("evidence_states", [])),
                         verifications=deepcopy(finding.get("verifications", [])),
@@ -598,6 +599,7 @@ class ReviewService:
                         paragraphs=[{**p, "cited_fact_ids": []} for p in draft["paragraphs"]],
                         draft_run_id=draft_run["id"],
                         pre_draft=False,
+                        evidence_partial=bool(draft.get("evidence_partial")),
                     )
                 self.store.save(
                     row,
@@ -707,10 +709,15 @@ class ReviewService:
                     if resolution["action"] == "resolved"
                     else []
                 )
-                if row.get("pre_draft") and resolution["action"] == "resolved":
+                if (
+                    (row.get("pre_draft") or (
+                        row.get("evidence_partial") and item["kind"] == "document"
+                    ))
+                    and resolution["action"] == "resolved"
+                ):
                     if not selected or resolution["cited_fact_ids"]:
                         raise ValueError(
-                            "Antes de redactar, confirma con un pasaje documental "
+                            "Confirma este punto con un pasaje documental "
                             "o agrega la evidencia al expediente."
                         )
                     if item["kind"] == "document" and not any(
