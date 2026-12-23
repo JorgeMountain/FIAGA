@@ -722,6 +722,14 @@ class OpenAISourceAssessor:
             for alias, candidate in candidates_by_alias.items()
         ]
         for candidate in api_candidates:
+            # La validación local conserva una mención de un adjunto histórico como
+            # contexto. No ofrecer una entrega que ese mismo pasaje no puede probar.
+            if (
+                document_kind and "document" in candidate["allowed_roles"]
+                and candidate.get("category") in {"historical_attachment", "historical_response"}
+                and not document_matches(request, candidate, document_kind)
+            ):
+                candidate["allowed_roles"].remove("document")
             candidate["allowed_coverage_uses"] = {
                 role: coverage_uses(candidate, role) for role in candidate["allowed_roles"]
             }

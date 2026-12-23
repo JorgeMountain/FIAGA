@@ -97,9 +97,12 @@ def choose_sheet(engine, scope, *, interadmin):
             master, allowed, scope["case_id"], scope["input_sha"], ("tabular",), allow_norms=False
         )
         # Un extracto de filas admisibles nunca representa el inventario completo.
-        ids = set(ids).difference(row[0] for row in master.execute(
-            "SELECT doc_id FROM documents WHERE doc_family='financial_extract'"
-        ))
+        ids = set(ids).difference(
+            row[0]
+            for row in master.execute(
+                "SELECT doc_id FROM documents WHERE doc_family='financial_extract'"
+            )
+        )
         if not ids:
             return None
         candidates = []
@@ -239,6 +242,36 @@ def _reconcile(rows, cols, inventory):
         value_conflicts=price_diff,
         date_conflicts=date_diff,
         matched_paid=_stats(matched, cols)["paid_count"],
+    )
+
+
+def reference_counts(report):
+    """Contar textos distintos en las filas incluidas sin inferir contratos únicos."""
+    cols = report["columns"]
+    refs, parties = set(), set()
+    blanks = 0
+    groups = defaultdict(set)
+    missing = Counter()
+    for row in report["rows"]:
+        if row.get("reason"):
+            continue
+        data = row["data"]
+        party = str(data.get(cols["party"]) or "").strip()
+        if party:
+            parties.add(party)
+        label = str(data.get(cols["party"]) or "Sin contraparte informada").strip()
+        key = (row["year"], label)
+        raw = data.get(cols["id"])
+        ref = str(raw).strip() if raw is not None else ""
+        if norm(ref):
+            refs.add(ref)
+            groups[key].add(ref)
+        else:
+            blanks += 1
+            missing[key] += 1
+    return (
+        dict(distinct=len(refs), missing=blanks, parties=len(parties)),
+        {k: (len(groups[k]), missing[k]) for k in groups.keys() | missing.keys()},
     )
 
 

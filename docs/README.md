@@ -28,6 +28,7 @@ para colaborar están en [CONTRIBUTING.md](../CONTRIBUTING.md).
 ## Fuentes e integraciones
 
 - [Olas 7A y 7B, arquitectura y comparación de 73 consultas](OLA_7.md).
+- [Ola 7C, PQRS independientes y controles con Excel y SECOP II en vivo](OLA_7C.md).
 - [Reconstruir el corpus de la ola 6 en una copia independiente](reconstruccion-corpus.md).
 - [Consultas de Excel, subtotales y cruce con SECOP II](CONSULTAS_TABULARES.md).
 

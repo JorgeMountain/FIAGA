@@ -10,6 +10,7 @@ from .annex_formats import _deterministic, _public
 from .models import DomainError
 from .secop_export import _CONTACT, _PERSON, _text, _workbook
 from .tabular_engine import parse_amount, parse_date
+from .tabular_report import reference_counts
 
 _REVIEW = "Dato para revisión"
 _ROLE = re.compile(r"\b(?:nombre|cargo|firm[óo]|firmante|supervisor\w*|representante)\b", re.I)
@@ -215,6 +216,7 @@ def export_report(report: dict) -> bytes:
     cut = "Corte provisional" if report.get("provisional") else "Período"
     period = f"{cut} del {report['start']} al {report['end']}"
     subtitle = f"{period}  ·  Cobertura parcial  ·  No sumar al inventario de SECOP II"
+    _, by_party = reference_counts(report)
     sheets = {
         "Resumen anual": (
             "Matriz institucional   |   Suscripciones por año",
@@ -225,8 +227,17 @@ def export_report(report: dict) -> bytes:
         "Por contraparte": (
             "Matriz institucional   |   Año de suscripción y contraparte",
             subtitle,
-            (_SUMMARY[0], ("Entidad contraparte", 44), *_SUMMARY[1:]),
-            [_subtotal(g, reserved_parties=reserved_parties) for g in report["groups"]],
+            (
+                _SUMMARY[0],
+                ("Entidad contraparte", 44),
+                *_SUMMARY[1:],
+                ("Referencias distintas en origen", 31),
+                ("Filas sin referencia", 22),
+            ),
+            [
+                [*_subtotal(g, reserved_parties=reserved_parties), *by_party[g["year"], g["party"]]]
+                for g in report["groups"]
+            ],
         ),
     }
     for name, items, review in (("En período", included, False), ("Pendientes", pending, True)):

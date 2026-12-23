@@ -15,7 +15,7 @@ from .field_routing import BY_NAME
 from .secop_listing import _period, summary_text
 from .secop_partial import _date_label, pesos
 from .source_scope import _plain_lexical_text
-from .tabular_report import build_report, choose_sheet
+from .tabular_report import build_report, choose_sheet, reference_counts
 
 _LOG = logging.getLogger(__name__)
 _AUX = ThreadPoolExecutor(max_workers=2, thread_name_prefix="expediente-finanzas")
@@ -120,7 +120,7 @@ def _period_plan(request):
     return dict(start=start.isoformat(), end=end.isoformat(), provisional=provisional)
 
 
-def _summary(report, *, include_period=True):
+def _summary(report, *, include_period=True, include_references=True):
     summary = {
         k: report[k]
         for k in (
@@ -146,6 +146,8 @@ def _summary(report, *, include_period=True):
         from .field_review import period_process_count
 
         summary["period_process_count"] = period_process_count(report)
+    if include_references:
+        summary["references"] = reference_counts(report)[0]
     return summary
 
 
@@ -511,6 +513,27 @@ def table_paragraphs(finding):
     lines = [info]
     if trace["purpose"] == "detail":
         total = s["totals"]
+        if counts := s.get("references"):
+            lines.append(
+                f"En las filas incluidas se cuentan {counts['parties']} nombres de contraparte "
+                f"y {counts['distinct']} referencias distintas según el texto registrado. "
+                f"Filas sin referencia identificable: {counts['missing']}. "
+                "Estas cifras no confirman el número de convenios únicos."
+            )
+        if total["value_count"]:
+            subtotal = (
+                f"El subtotal de las cuantías registradas en el periodo es "
+                f"{pesos(total['value'])} ({total['value_count']} de {total['count']} filas). "
+            )
+            missing = total["count"] - total["value_count"]
+            if missing:
+                subtotal += f"Falta la cuantía de {missing} fila{'s' if missing != 1 else ''}. "
+            lines.append(
+                subtotal + "Este subtotal corresponde a la matriz y no acredita pagos "
+                "ni el valor total de todos los convenios solicitados."
+            )
+        else:
+            lines.append("No hay cuantías verificables para calcular el subtotal del periodo.")
         if "period_process_count" in s:
             message = (
                 f"De las {total['count']} filas con firma en el periodo, "
@@ -605,7 +628,11 @@ def report_for_attachment(library, case_id, support):
         support["source_id"] != report["doc_id"]
         or support["sha256"] != report["sha256"]
         or _hash(report) != trace["report_hash"]
-        or _summary(report, include_period="period_process_count" in trace.get("summary", {}))
+        or _summary(
+            report,
+            include_period="period_process_count" in trace.get("summary", {}),
+            include_references="references" in trace.get("summary", {}),
+        )
         != trace.get("summary")
         or _hash(trace["summary"]) != trace.get("summary_hash")
     ):

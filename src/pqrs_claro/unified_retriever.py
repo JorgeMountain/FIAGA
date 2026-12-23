@@ -56,7 +56,7 @@ from .retrieval_query import (
 from .retrieval_tabular import TabularLane
 from .unified_vector_candidates import augment_candidates
 
-UNIFIED_RETRIEVER_VERSION = "unified_v3.3"
+UNIFIED_RETRIEVER_VERSION = "unified_v3.4"
 
 
 class _AIQueryPlanSchema(StrictModel):

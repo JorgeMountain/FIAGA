@@ -8,6 +8,7 @@ import sqlite3
 from collections import Counter, defaultdict
 from typing import Any
 
+from .contract_copies import named_copy_blocks
 from .corpus_entities import fold_ascii
 from .field_routing import route
 from .retrieval_local import DossierQuery
@@ -378,6 +379,15 @@ class DocumentalLane:
                     ):
                         block_to_doc[bid] = did
                         block_scores[bid] += 5.5
+            copies = {}
+            if not dossier:
+                copies = named_copy_blocks(
+                    text_conn, plan.raw_query, docs_auth_sql, auth_params, reference_date
+                )
+                for did, blocks in copies.items():
+                    for bid in blocks:
+                        block_to_doc[bid] = did
+                        block_scores[bid] += 0.4
             if not block_scores:
                 return []
 
@@ -413,7 +423,8 @@ class DocumentalLane:
                 did = block_to_doc[bid]
                 if did in related:
                     anchors.setdefault(did, bid)
-            top_bids = list(dict.fromkeys([*anchors.values(), *score_map]))[:45]
+            copy_ids = [bid for did in copies if did in auth_docs for bid in copies[did]]
+            top_bids = list(dict.fromkeys([*copy_ids, *anchors.values(), *score_map]))[:45]
             if not top_bids:
                 return []
 
@@ -421,13 +432,15 @@ class DocumentalLane:
                 if did in auth_docs:
                     auth_docs[did]["dossier_link"] = link
             return self._materialize_blocks(
-                text_conn, top_bids, auth_docs, score_map, dossier, case_id
+                text_conn, top_bids, auth_docs, score_map, dossier, case_id, copy_ids=copy_ids
             )
         finally:
             text_conn.close()
 
     @staticmethod
-    def _materialize_blocks(text_conn, top_bids, auth_docs, score_map, dossier, case_id):
+    def _materialize_blocks(
+        text_conn, top_bids, auth_docs, score_map, dossier, case_id, *, copy_ids=()
+    ):
         """Releer las líneas del original incluso si la pista solo procede del índice vectorial."""
         ph = ",".join("?" for _ in top_bids)
         rows = text_conn.execute(
@@ -443,6 +456,7 @@ class DocumentalLane:
         ).fetchall()
 
         candidates: list[dict[str, Any]] = []
+        priorities = {}
         for row in rows:
             did = row["doc_id"]
             meta = auth_docs.get(did)
@@ -544,7 +558,13 @@ class DocumentalLane:
                     },
                 }
             )
+            if row["block_id"] in copy_ids:
+                candidate = candidates[-1]
+                candidate["retrieval_metadata"]["coverage_priority"] = True
+                priorities[candidate["chunk_id"]] = copy_ids.index(row["block_id"])
         candidates.sort(key=lambda c: (-c["retrieval_score"], c["chunk_id"]))
+        if priorities:
+            candidates.sort(key=lambda c: priorities.get(c["chunk_id"], len(copy_ids)))
         if dossier:
             # Un cruce indirecto solo resulta útil acompañado por la cita original.
             # Si la segunda comprobación descartó su soporte, se retira también el cruce.
