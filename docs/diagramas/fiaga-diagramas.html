@@ -118,6 +118,27 @@ footer{height:51px;border-top:1px solid var(--line);justify-content:space-betwee
 #ragIndex i{font-style:normal;color:#9e89be}
 #ragIndex button:last-child{border-left:1px solid var(--line);padding-left:20px;color:#bbaaca}
 #ragIndex button:last-child:is([aria-current],:hover){color:#fff}
+#poolIndex{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:8px 22px;padding:8px 12px;border-bottom:1px solid var(--line);background:#20192d;font-size:13px;color:#ded2ee}
+#poolIndex strong{color:var(--mint);font-weight:600}
+#poolIndex button{font-weight:540;min-height:30px}
+#poolIndex button:hover,#poolIndex button[aria-pressed=true]{color:white;text-decoration:underline;text-underline-offset:4px}
+#poolIndex #tryPool{color:var(--mint);border-left:1px solid var(--line);padding-left:20px}
+.node.role .select{font-size:17.5px;line-height:1.2}
+.node.role small{display:block;color:#e2cfff;font-size:13px;font-weight:500;letter-spacing:.015em;margin:3px 0 0}
+.node.role.ia{border-color:#c3a1ef;background:linear-gradient(160deg,#592985,#42205e)}
+.node.role.ia small{font:13px/1.2 Consolas,monospace}
+.node.role.ia.active{background:#613590;border-color:white}
+.poolCase{margin:12px 0}
+.poolCase label,.poolCase dt{color:#d8c3f5;font-weight:600;font-size:13px}
+.poolCase select{font:inherit;background:#31253f;border:1px solid #8565ae;width:100%;border-radius:7px;padding:8px;color:var(--ink);margin:6px 0}
+.poolCase dd{margin:3px 0 12px;line-height:1.5}
+.poolCase dl{margin:10px 0 0}
+@media(max-width:775px){
+ #poolIndex{gap:10px;padding:4px 6px;font-size:12px}
+ #poolIndex strong,#poolIndex .wideText{display:none}
+ #poolIndex #tryPool{padding-left:10px}
+ #app:has(#poolIndex:not([hidden])) #info{height:43%}
+}
 .node.phase{border:1.7px solid #d2afff;background:linear-gradient(140deg,#572b81,#442165);border-radius:17px}
 .node.phase .select{font-size:20px;gap:14px}
 .phaseNum{border-right:1px solid #d7b3ff65;font-weight:600;color:#e0caff;font-size:14px;letter-spacing:.02em;padding:3px 14px 3px 0}
@@ -137,9 +158,9 @@ footer{height:51px;border-top:1px solid var(--line);justify-content:space-betwee
  #ragIndex{min-height:42px;gap:clamp(7px,3vw,23px);font-size:12px}
  #ragIndex button:last-child,#ragIndex i,#ragIndex .wideText{display:none}
  #ragIndex b{width:19px;height:19px;font-size:11px}
- #app:has(#ragIndex:not([hidden])) footer{height:82px;flex-wrap:wrap;align-content:center}
- #app:has(#ragIndex:not([hidden])) #sections{order:-1;display:flex;width:100%;gap:3px;font-size:12px}
- #app:has(#ragIndex:not([hidden])) #sections button{font-size:clamp(10px,2.9vw,12px);padding:5px 3px}
+ #app:has(#sections:not([hidden])) footer{height:82px;flex-wrap:wrap;align-content:center}
+ #app #sections:not([hidden]){order:-1;display:flex;width:100%;gap:3px;font-size:12px}
+ #app #sections:not([hidden]) button{font-size:clamp(10px,2.9vw,12px);padding:5px 3px}
 }
 @media(max-width:1120px){#levels button{padding:6px 8px}.mapLink span{display:none}nav{gap:14px}}
 @media(max-width:1190px){#sections small{display:none}#sections button{padding:6px}}
@@ -155,6 +176,16 @@ footer{height:51px;border-top:1px solid var(--line);justify-content:space-betwee
  #app:has(#levels:not([hidden])) .mapLink span{display:none}
  #levels button{font-size:12px;padding:5px 8px}
  #sections{display:none}
+ #app:has(#poolChoice) #info{height:50%}
+ #info:has(#poolChoice) h2{font-size:17px}
+ .poolCase,.poolCase p,.poolCase dl,.poolCase dd,.poolCase .caseNote{margin-block:5px}
+ .poolCase .caseNote{padding:7px 9px}
+}
+@media(max-width:365px){
+ #app:has(#poolIndex:not([hidden])) footer{padding:0 4px}
+ #app:has(#poolIndex:not([hidden])) footer .icon{width:27px}
+ #app:has(#poolIndex:not([hidden])) #back{width:24px}
+ #app:has(#poolIndex:not([hidden])) #play{padding:0 5px;font-size:12px}
 }
 @media(min-width:776px) and (max-width:920px){header{gap:4px}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
@@ -436,6 +467,12 @@ footer{height:51px;border-top:1px solid var(--line);justify-content:space-betwee
  <button data-stop="fusion"><b>3</b><span>Fusión<span class="wideText"> y seguridad</span></span></button>
  <button data-stop="mezclar">Evidencia y lectura ↓</button>
 </div>
+<div id="poolIndex" role="group" aria-label="Agentes y ejemplo del Pool" hidden>
+ <strong>Agentes de IA</strong>
+ <button data-id="sugerir" aria-pressed="false">1 · <span>Sugerir<span class="wideText"> responsables</span></span></button>
+ <button data-id="proponer" aria-pressed="false">2 · <span>Integrar<span class="wideText"> aportes</span></span></button>
+ <button id="tryPool">Probar un caso ↗</button>
+</div>
 <section id="dataView" aria-label="Datos de FIAGA" hidden>
  <div id="dbNav" role="group" aria-label="Explorar datos">
   <button id="dbReturn" hidden>← Volver</button>
@@ -512,6 +549,23 @@ const refs={
  rag:['rag','preparation source_service source_graph'],citas:['citas','source_service evidence_contract preparation'],borrador:['borrador','preparation draft_service draft_graph'],revision:['revision','response_reading pool_admin_review office_service'],aprobar:['aprobar','pool_service pool_admin_review pool_document'],
  scope:['rag','source_service source_scope source_context config'],secop:['secop','secop_preparation secop_lookup external_connectors'],plan:['rag','unified_retriever retrieval_local'],corpus:['rag','unified_retriever corpus_master corpus_tabular'],vector:['rag','corpus_vectors unified_vector_candidates'],rank:['rag','unified_retriever retrieval_local'],library:['rag','source_search source_ra source_library'],merge:['citas','source_search source_service secop_preparation'],verify:['lectura','source_service ocr_vision_verifier'],lector:['citas','source_graph source_assessment independent_support'],gap:['citas','source_sufficiency directed_search source_graph'],follow:['rag','source_graph directed_search field_review source_search'],audit:['citas','source_service evidence_contract'],
  list:['secop','secop_listing secop_lookup secop_review'],xls:['secop','external_evidence secop_export source_api'],
+ secopConsulta:['secop','external_connectors secop_preparation secop_listing'],
+ comparacion:['citas','secop_preparation tabular_answers field_review sap_review'],
+ cacheHoja:['rag','tabular_engine generation_cache unified_retriever'],
+ informe:['rag','tabular_engine tabular_report tabular_export source_api'],
+ respaldo:['citas','information_requests live-pending-view.js evidence_api preparation source_service'],
+ oficial:['borrador','draft_service secop_partial tabular_answers'],
+ parcialDocs:['borrador','evidence_partial draft_service review_service'],
+ traza:['citas','automatic_provenance draft_service review_service source_library'],
+ planPool:['aportes','fiaga-plan.js fiaga.js pool_routing pool_service'],
+ sugerenciaPool:['aportes','fiaga.js fiaga-plan.js pool_routing pool_api app config'],
+ publicarPool:['aportes','fiaga-plan.js pool_api pool_service'],
+ turnoPool:['aportes','fiaga-turns.js fiaga-home.js fiaga.js pool_service'],
+ colaPool:['aportes','pool_jobs pool_service pool_drafts'],
+ citaPool:['aportes','pool_integration pool_drafts config'],
+ integrarPool:['aportes','pool_integration pool_drafts pool_service'],
+ cotejoPool:['revision','fiaga-integration.js fiaga-case.js pool_drafts pool_service'],
+ seleccion:['anexos','fiaga-annexes.js annexes.js annexes pool_annexes pool_service'],
  draftgate:['borrador','draft_service preparation'],partial:['borrador','evidence_partial secop_partial draft_service pool_drafts'],repair:['borrador','draft_graph draft_repair'],
  human:['revision','pool_admin_review response_reading'],pool:['aportes','pool_service pool_routing'],aportes:['aportes','pool_integration pool_drafts pool_service'],anexos:['anexos','pool_annexes pool_service'],oficio:['oficio','pool_document office_renderer office_word'],zip:['anexos','pool_document pool_api']
 };
@@ -532,7 +586,7 @@ function e(a,b,tag='',x,y,from='b',to='t',via=[]){
 }
 
 // Flujo completo. La banda central sigue el expediente y las ramas indican las excepciones.
-page('principal','Flujo principal',1120,2470,'pdf registrar extraer scan ocr analizar confirmar identificar clasificar rutas seguir alcance buscar vigente apto escribir revisar mas lectura borrador turnos pedir integrar anexos completo aprobar docx convertir word paquete zip');
+page('principal','Flujo principal',1120,2650,'pdf registrar extraer scan ocr analizar confirmar identificar clasificar rutas seguir alcance buscar vigente apto escribir revisar mas soporte lectura borrador turnos pedir integrar comparar anexos completo aprobar docx convertir word paquete zip');
 n('pdf',384,45,234,'Cargar un PDF','entrada','El administrador elige el archivo de la petición en la interfaz de FIAGA.','pdf js','end');
 n('gmail',736,45,266,'Importar desde Gmail','entrada','El conector de solo lectura recupera el mensaje y sus adjuntos con autorización del administrador.','gmail py','end');
 n('registrar',560,145,332,'Registrar el expediente','registro','La API valida los datos de recepción. FIAGA asigna una referencia al caso y conserva el original para poder cotejarlo durante la revisión.','api pyd sql');
@@ -548,40 +602,45 @@ n('seguir',560,865,316,'¿Continúan el escrito<br>y todos sus puntos?','confirm
 n('otra',180,865,298,'Registrar otra ruta<br>y detener la preparación','confirmar','Según el caso se registra una solicitud de complemento, rechazo, remisión a especialista o reiteración. Termina aquí la preparación ordinaria de respuestas.','py sql','exit','',66);
 n('alcance',560,955,332,'Delimitar las fuentes permitidas','scope','FIAGA fija qué fuentes y versiones puede usar para este expediente y prepara una consulta contextualizada para cada petición.','sql py');
 n('buscar',560,1045,348,'Buscar evidencia por punto · RAG','rag','FIAGA busca por campo en documentos, normas, tablas y soportes autorizados. Puede consultar SECOP II, cotejar las citas con los originales y ampliar la búsqueda hasta dos veces si aparecen pistas útiles.','sql ai lg gov','sub','rag');
-n('vigente',560,1135,310,'¿Sigue vigente el mapa<br>de evidencia?','citas','La preparación comprueba que el mapa corresponde a las versiones y permisos actuales. Una búsqueda desactualizada necesita renovarse.','py sql','choice');
+n('vigente',560,1135,310,'¿Sigue vigente el mapa<br>de evidencia?','citas','La preparación comprueba las versiones, los permisos y la vigencia de las fuentes. Si cambian los originales o los comprobantes de procedencia, debe renovarse la evaluación antes de utilizar las citas.','py sql','choice');
 n('actualizar',935,1135,274,'Actualizar las fuentes<br>y repetir la búsqueda','citas','Se detiene el uso de ese mapa. Al actualizar las fuentes se vuelve a buscar el respaldo de los puntos afectados.','py sql');
 n('apto',560,1225,308,'¿Se puede redactar<br>este punto?','draftgate','Se revisan las condiciones de redacción, la evidencia disponible y el texto que ya fue corregido. Las citas verificadas y los datos oficiales pueden permitir un borrador parcial con los pendientes explícitos.','py lg','choice');
 n('pendiente',180,1225,294,'Conservar el texto previo<br>o registrar el pendiente','draftgate','Se protege el trabajo anterior. Si un punto carece de respaldo, se identifica qué falta. Un error de análisis o una ficha obsoleta exige actualizar antes de confirmar la lectura.','py');
 n('escribir',560,1315,348,'Redactar con las citas disponibles','borrador','El redactor planifica y escribe con las fuentes admitidas. Cuando corresponde, los datos de SECOP o los pasajes cotejados permiten un texto parcial que deja explícitos los datos faltantes.','ai lg py','sub','redaccion');
-n('revisar',560,1405,338,'Comprobar texto, citas y faltantes','borrador','FIAGA verifica el texto propuesto frente a sus fuentes. La ficha reúne la respuesta disponible y los pendientes que se deben revisar.','lg py');
+n('revisar',560,1405,338,'Revisar citas, cobertura<br>por campo y faltantes','traza','FIAGA compara cada dato pedido con el respaldo disponible y comprueba las citas que utiliza el borrador. Quedan visibles los vacíos y las contradicciones. Una referencia contractual o el valor del contrato por sí solos no acreditan el pago.','lg py');
 n('mas',560,1495,310,'¿Queda otra petición<br>por revisar?','draftgate','Se aplica el mismo control a cada petición. Este ciclo muestra el trabajo por punto en orden de lectura, aunque FIAGA pueda procesar varios en paralelo.','py','choice');
-n('lectura',560,1585,342,'Confirmar la lectura de las fichas','human','El administrador lee la versión vigente de todas las fichas. Puede confirmar la lectura de un faltante explícito aunque todavía impida aprobar el oficio.','js py');
-n('borrador',560,1675,342,'Reunir las respuestas en un oficio','revision','Se integran las respuestas revisadas en un borrador de oficio. El administrador abre la revisión inicial con el detalle de los asuntos por resolver.','py js');
-n('turnos',560,1765,314,'¿Hace falta el aporte<br>de otra dependencia?','pool','El administrador decide qué peticiones requieren una intervención interna y a quién asignarlas. Puede corregir directamente si ya dispone de los datos.','js py','choice');
-n('pedir',935,1765,276,'Asignar turnos y recibir<br>texto o archivos','pool','Se publican los turnos en orden. Cada responsable entrega el texto o el soporte solicitado.','js py');
-n('integrar',935,1855,276,'Integrar los aportes','aportes','El integrador actualiza las respuestas afectadas con el material recibido. Los archivos se pueden proponer como anexos.','ai py');
-n('anexos',560,1855,332,'Revisar el oficio y elegir anexos','anexos','El administrador coteja las respuestas y confirma los archivos que acompañarán al oficio cuando corresponda.','js py');
-n('completo',560,1945,328,'¿Hay texto en cada punto,<br>sin faltantes y con anexos al día?','aprobar','Para aprobar, cada petición necesita una respuesta y deben estar resueltos los faltantes. Si se eligieron anexos, la selección debe conservar su vigencia.','py sql','choice','',62);
-n('ajuste',180,1945,280,'Corregir y abrir<br>otra ronda de revisión','human','El administrador corrige los puntos necesarios o pide nuevos aportes. La versión corregida vuelve a pasar por los controles.','js py');
-n('aprobar',560,2035,318,'¿El administrador aprueba<br>esta versión?','aprobar','La aprobación es una decisión humana independiente de la lectura anterior. Si el administrador pide cambios se revisa el oficio otra vez.','js py sql','choice');
-n('docx',560,2125,344,'Generar el DOCX aprobado','oficio','FIAGA guarda la aprobación de la versión actual y genera el oficio con la plantilla institucional mediante python-docx.','word py','sub','entrega');
-n('convertir',560,2215,318,'¿Se requiere PDF<br>y está disponible Word?','oficio','FIAGA intenta convertir el DOCX cuando se pide el PDF o el paquete y el equipo dispone de Word de escritorio.','word win','choice');
-n('word',935,2215,274,'Convertir a PDF en Word','oficio','FIAGA utiliza la automatización de Word en Windows para obtener el PDF del oficio.','pdf word win');
-n('paquete',560,2305,322,'¿Se solicitó un paquete<br>con anexos seleccionados?','zip','Se prepara el ZIP solo si se pide el paquete y hay archivos elegidos para acompañar al oficio.','zip py','choice');
-n('solo',357,2420,308,'Descargar el DOCX o PDF','oficio','El administrador descarga el oficio en el formato disponible que eligió. El envío al destinatario queda fuera de este flujo.','word pdf','end');
-n('zip',763,2420,308,'Descargar ZIP con anexos','zip','La descarga reúne el DOCX, el PDF disponible y los anexos seleccionados y numerados.','zip word pdf','end');
+rn('soporte',560,1585,328,'¿Se adjunta un soporte<br>a una petición pendiente?','respaldo','Revisión · Evidencia nueva','Si falta información, FIAGA puede preparar una consulta para copiar y enviar a la dependencia. Cuando el administrador recibe el archivo, puede vincularlo al punto abierto. También puede continuar la revisión dejando el faltante explícito para gestionarlo después.','js py','choice');
+rn('reevaluar',180,1585,282,'Validar el soporte y<br>reevaluar la petición','respaldo','PreparationService · Actualización dirigida','Se verifica la versión del expediente y que el pendiente siga abierto. El soporte privado activa o deja en cola una nueva evaluación. Se conservan las correcciones humanas y se revisan las aprobaciones vigentes. Si las demás lecturas perdieron vigencia, también se actualizan.','py sql');
+n('lectura',560,1675,342,'Confirmar la lectura de las fichas','human','El administrador lee la versión vigente de todas las fichas. Puede confirmar la lectura de un faltante explícito aunque todavía impida aprobar el oficio.','js py');
+n('borrador',560,1765,342,'Confirmar el borrador y<br>revisar los faltantes','revision','El administrador entrega al gestor el borrador revisado. FIAGA comprueba las cuatro etapas, desde el preanálisis y las peticiones hasta la lectura de las respuestas y el borrador. Se muestran por separado los puntos con respuesta y los que aún requieren gestión.','py js');
+n('turnos',560,1855,314,'¿Quedan pendientes o se<br>necesitan aportes internos?','planPool','El administrador puede corregir el texto y revisar los faltantes. Si falta una respuesta o queda algún pendiente, debe asignar un trámite para ese punto. También puede pedir una comprobación adicional. Si no se necesita ningún trámite, el oficio pasa directamente a revisión final.','js py','choice');
+n('pedir',935,1855,296,'Organizar turnos<br>y recibir aportes','planPool','El administrador decide el orden de los encargos y puede usar sugerencias de IA. Se habilita un turno a la vez. El responsable toma el trámite y aporta una nota o archivos. Abre el Pool para seguir el plan y los turnos.','js py ai','sub','pool');
+n('integrar',935,1945,296,'Integrar aportes<br>por petición','integrarPool','Al terminar la ronda, FIAGA agrupa los aportes por petición. Para modificar una respuesta o resolver un faltante, la integración debe citar el soporte o la nota correspondiente. Puede quedar información pendiente.','ai py','sub','pool');
+rn('comparar',560,1945,350,'Comparar las respuestas con<br>los aportes recibidos','cotejoPool','Administrador · Revisión final','Se cotejan el oficio, los pendientes y los aportes de cada ronda. Un archivo recibido puede quedar sin citar. Desde cada petición se puede consultar el soporte, corregir el texto o preparar una devolución. Si no hubo turnos, se revisan directamente las respuestas.','js py');
+n('anexos',560,2035,332,'Elegir y guardar los anexos','seleccion','Se puede marcar el archivo de una petición o usar la lista general. La selección se sincroniza y puede deshacerse antes de guardar. Si un anexo cambió, hay que confirmar la selección de nuevo, incluso para retirarlo. Se puede aprobar el oficio sin anexos.','js py');
+n('completo',560,2125,328,'¿Hay texto en cada punto,<br>sin faltantes y con anexos al día?','aprobar','Para aprobar, cada petición necesita una respuesta y deben estar resueltos los faltantes. Si se eligieron anexos, la selección debe conservar su vigencia.','py sql','choice','',62);
+n('ajuste',180,2125,280,'Corregir el punto o<br>preparar una devolución','cotejoPool','El administrador puede revisar el borrador, confirmar los anexos o solicitar un nuevo aporte. Al devolver una petición puede recuperar su dependencia anterior. Para abrir otra ronda se debe confirmar y publicar al menos un encargo.','js py');
+n('aprobar',560,2215,318,'¿El administrador aprueba<br>esta versión?','aprobar','La aprobación es una decisión humana independiente de la lectura anterior. Si el administrador pide cambios se revisa el oficio otra vez.','js py sql','choice');
+n('docx',560,2305,344,'Generar el DOCX aprobado','oficio','FIAGA guarda la aprobación de la versión actual y genera el oficio con la plantilla institucional mediante python-docx.','word py','sub','entrega');
+n('convertir',560,2395,318,'¿Se requiere PDF<br>y está disponible Word?','oficio','FIAGA intenta convertir el DOCX cuando se pide el PDF o el paquete y el equipo dispone de Word de escritorio.','word win','choice');
+n('word',935,2395,274,'Convertir a PDF en Word','oficio','FIAGA utiliza la automatización de Word en Windows para obtener el PDF del oficio.','pdf word win');
+n('paquete',560,2485,322,'¿Se solicitó un paquete<br>con anexos seleccionados?','zip','Se prepara el ZIP solo si se pide el paquete y hay archivos elegidos para acompañar al oficio.','zip py','choice');
+n('solo',357,2600,308,'Descargar el DOCX o PDF','oficio','El administrador descarga el oficio en el formato disponible que eligió. El envío al destinatario queda fuera de este flujo.','word pdf','end');
+n('zip',763,2600,308,'Descargar ZIP con anexos','zip','La descarga reúne el DOCX, el PDF disponible y los anexos seleccionados y numerados.','zip word pdf','end');
 e('pdf','registrar','',0,0,'b','t-68',[[384,94],[492,94]]);e('gmail','registrar','',0,0,'b','t68',[[736,94],[628,94]]);
 e('registrar','extraer');e('extraer','scan');e('scan','ocr','Sí',753,325,'r','l');e('scan','analizar','No',560,370);e('ocr','analizar','',0,0,'b','r',[[935,415]]);
 e('analizar','confirmar');e('confirmar','identificar');e('identificar','clasificar');e('clasificar','rutas');e('rutas','seguir');
 e('seguir','otra','No',365,865,'l','r');e('seguir','alcance','Sí',560,910);e('alcance','buscar');e('buscar','vigente');
 e('vigente','actualizar','No',757,1135,'r','l');e('actualizar','buscar','',0,0,'t','r',[[935,1045]]);e('vigente','apto','Sí',560,1180);
 e('apto','pendiente','No',366,1225,'l','r');e('apto','escribir','Sí',560,1270);e('pendiente','revisar','',0,0,'b','l',[[180,1405]]);e('escribir','revisar');e('revisar','mas');
-e('mas','apto','Sí',935,1360,'r','r',[[935,1495],[935,1225]]);e('mas','lectura','No',560,1540);
-e('lectura','borrador');e('borrador','turnos');e('turnos','pedir','Sí',757,1765,'r','l');e('pedir','integrar');e('integrar','anexos','',0,0,'l','r');e('turnos','anexos','No',560,1810);
-e('anexos','completo');e('completo','ajuste','No',358,1945,'l','r');e('ajuste','turnos','',0,0,'t','l',[[180,1765]]);
-e('completo','aprobar','Sí',560,1992);e('aprobar','ajuste','No',357,2035,'l','b',[[180,2035]]);e('aprobar','docx','Sí',560,2080);
-e('docx','convertir');e('convertir','word','Sí',759,2215,'r','l');e('word','paquete','',0,0,'b','r',[[935,2305]]);e('convertir','paquete','No',560,2260);
-e('paquete','solo','No',357,2368,'b-68','t',[[492,2350],[357,2350]]);e('paquete','zip','Sí',763,2368,'b68','t',[[628,2350],[763,2350]]);
+e('mas','apto','Sí',935,1360,'r','r',[[935,1495],[935,1225]]);e('mas','soporte','No',560,1540);
+e('soporte','reevaluar','Sí',359,1585,'l','r');e('reevaluar','buscar','',0,0,'l','l',[[17,1585],[17,1045]]);
+e('soporte','lectura','No',560,1630);
+e('lectura','borrador');e('borrador','turnos');e('turnos','pedir','Sí',757,1855,'r','l');e('pedir','integrar');e('integrar','comparar','',0,0,'l','r');e('turnos','comparar','No',560,1900);e('comparar','anexos');
+e('anexos','completo');e('completo','ajuste','No',358,2125,'l','r');e('ajuste','turnos','',0,0,'t','l',[[180,1855]]);
+e('completo','aprobar','Sí',560,2172);e('aprobar','ajuste','No',357,2215,'l','b',[[180,2215]]);e('aprobar','docx','Sí',560,2260);
+e('docx','convertir');e('convertir','word','Sí',759,2395,'r','l');e('word','paquete','',0,0,'b','r',[[935,2485]]);e('convertir','paquete','No',560,2440);
+e('paquete','solo','No',357,2548,'b-68','t',[[492,2530],[357,2530]]);e('paquete','zip','Sí',763,2548,'b68','t',[[628,2530],[763,2530]]);
 
 page('resumen','Resumen',1020,853,'inicio scan pre puntos seguir buscar escribir leer ok fin');
 n('inicio',510,43,300,'Registrar PDF o correo','registro','El administrador sube el PDF o importa un mensaje de Gmail. FIAGA abre el expediente, conserva el original y extrae el texto disponible.','pdf gmail api py','end');
@@ -591,11 +650,11 @@ n('pre',510,213,322,'Preanalizar y confirmar datos','pre','El preanalista propon
 n('puntos',510,298,310,'Identificar y clasificar<br>las peticiones','peticiones','El identificador separa lo que se pide en cada punto. El clasificador propone su categoría. El administrador revisa los puntos y define sus rutas de atención.','ai lg pyd');
 n('seguir',510,383,280,'¿Continúan el escrito<br>y todos sus puntos?','confirmar','El administrador decide la ruta del escrito y de cada punto. La preparación de respuestas solo comienza si todas las rutas permiten continuar.','js py sql','choice');
 n('otra',161,383,230,'Registrar otra ruta<br>y detener el trámite actual','confirmar','Se registra la decisión de ingreso y termina la preparación ordinaria de este expediente antes de buscar fuentes.','py sql','exit','',62);
-n('buscar',510,468,324,'Buscar evidencia · RAG','rag','Por cada petición, FIAGA consulta las fuentes permitidas, comprueba las citas y registra qué falta. La redacción utiliza el mapa de evidencia vigente.','sql ai lg xls','sub','rag');
+n('buscar',510,468,324,'Buscar evidencia · RAG','rag','FIAGA consulta las fuentes permitidas por petición, contrasta la procedencia de las citas y comprueba qué campos están cubiertos. Si se adjunta un respaldo nuevo a un pendiente, puede volver a evaluar ese punto sin perder las correcciones humanas.','sql ai lg xls','sub','rag');
 n('escribir',510,553,324,'Redactar por petición','borrador','El redactor usa la evidencia de cada punto. Si falta respaldo, la ficha puede quedar pendiente o incluir una respuesta parcial con los faltantes identificados.','ai lg py','sub','redaccion');
-n('leer',510,638,320,'Revisar las respuestas<br>y reunir el borrador','revision','El administrador revisa las fichas, confirma la lectura y reúne las respuestas. Puede pedir aportes, corregir el texto y comprobar los anexos antes de decidir.','js ai py');
-n('ok',510,723,290,'¿Oficio completo<br>y aprobado?','aprobar','El administrador debe aprobar la versión vigente. Cada punto necesita texto, deben resolverse los faltantes y los anexos elegidos deben estar al día.','js sql py','choice');
-n('ajuste',854,723,246,'Corregir o solicitar<br>aportes internos','aportes','El administrador puede corregir directamente o abrir turnos para recibir texto y archivos. Se integran los puntos afectados y se vuelve a revisar el borrador.','js py ai');
+n('leer',510,638,320,'Revisar las respuestas<br>y reunir el borrador','revision','El administrador contrasta las respuestas y los faltantes, confirma su lectura y revisa el borrador. Puede incorporar un soporte durante la revisión o gestionar los aportes después mediante turnos.','js ai py');
+n('ok',510,723,290,'¿Oficio completo<br>y aprobado?','aprobar','Cada petición debe tener respuesta sin faltantes. Los anexos deben estar guardados y vigentes. La aprobación final corresponde al administrador.','js sql py','choice');
+n('ajuste',854,723,264,'Corregir o pedir<br>aportes al Pool','planPool','Se puede corregir directamente o publicar un plan de trámites por petición. Al completar los turnos, FIAGA integra los aportes respaldados y el administrador verifica qué se utilizó. Puede solicitar otra ronda si aún falta información.','js py ai','sub','pool');
 n('fin',510,808,344,'Generar y descargar el oficio','oficio','FIAGA prepara el DOCX aprobado. Con Word puede convertirlo a PDF. Los anexos seleccionados se pueden descargar en un ZIP junto con el oficio.','word pdf zip','sub','entrega');
 e('inicio','scan');e('scan','ocr','Sí',694,128,'r','l');e('scan','pre','No',510,170.5);
 e('ocr','pre','',0,0,'b','r',[[854,213]]);e('pre','puntos');e('puntos','seguir');e('seguir','otra','No',322,383,'l','r');e('seguir','buscar','Sí',510,425.5);
@@ -686,7 +745,7 @@ rn('mejores',968,1920,294,'Elegir hasta 35 filas<br>y comprobar el contrato','ra
 rn('tablaSalida',968,2020,294,'Conservar libro, hoja,<br>número de fila y contenido','ragrows','Python · Procedencia de la fila','Se conserva el archivo, la hoja, la posición y los valores de la fila. Las filas sugeridas indican qué campos cubre la matriz. Se marcan como ejemplos para distinguirlas de un cálculo completo o de un comprobante de pago.','xls py');
 rn('fusion',600,2154,394,'Fusión y seguridad','ragrule','_fuse_and_cap_lanes · Fusión por turnos','En cada vuelta, el canal documental tiene tres turnos, el normativo dos y el tabular dos. Solo se recorren canales activos. El orden depende de la consulta y se saltan duplicados y fuentes que ya alcanzaron su límite. Los soportes privados del caso se añaden más adelante.','py','phase','',70);
 rn('cupos',600,2252,356,'Reservar respaldos clave<br>y reunir hasta 30 candidatos','ragrule','Python · Diversidad y cobertura','El tope ordinario es de tres pasajes por documento y puede subir a ocho en una norma para cubrir distintos artículos o temas. Antes de repartir turnos se reservan artículos explícitos, actos o pasajes temáticos pertinentes y, si hacen falta matrices, filas representativas de distintos libros. Se evitan citas repetidas de la misma fuente.','py');
-rn('vector',600,2350,334,'¿Hay resultados del índice<br>vectorial vigente?','vector','CorpusVectorSearch · Comprobación local','La búsqueda semántica puede iniciarse en paralelo con los carriles de texto. Aquí se incorporan sus resultados si el índice y el modelo local corresponden al corpus. Si el índice falta, está desactualizado o falla, se conserva la lista por palabras.','py sql','choice');
+rn('vector',600,2350,334,'¿Hay resultados del índice<br>vectorial vigente?','vector','CorpusVectorSearch · Comprobación local','La búsqueda semántica puede iniciarse en paralelo con los carriles de texto. Aquí se incorporan sus resultados si el índice y el modelo local corresponden al corpus. Si el índice falta, está desactualizado o falla, se conserva la lista por palabras. Antes de reutilizar los datos en memoria, FIAGA comprueba también el contenido de los archivos para detectar cambios aunque conserven el tamaño y la fecha. En los grandes revisa los extremos y al abrir una generación verifica la huella completa.','py sql','choice');
 rn('similares',990,2350,302,'Incorporar coincidencias<br>por significado','vector','Potion multilingüe · Modelo vectorial local','La consulta se representa con 256 valores. Se examinan hasta 32 coincidencias con similitud coseno mínima de 0,20. Para ciertos temas normativos sin expediente específico, una consulta adicional revisa hasta 24 coincidencias y aporta hasta ocho pasajes inéditos. FIAGA vuelve a leer cada fuente antes de usarla.','py sql');
 rn('combinar',600,2448,350,'Combinar coincidencias<br>por texto y significado','vector','Python · Fusión de posiciones (RRF)','Un fragmento bien situado en las dos listas puede subir posiciones. La búsqueda textual pesa 1 y la semántica 0,90, con constante 12. Se protegen coincidencias exactas y se conserva una lista de hasta 30 candidatos. Si solo hay texto, se mantiene su orden.','py');
 rn('corte',600,2546,356,'Filtrar por fecha y completar<br>el contexto de los artículos','ragdates','Python · Contexto antes de reordenar','Los detalles financieros tienen prioridad sobre los localizadores sin datos. Si se conoce la fecha de referencia, se excluyen los actos con fecha de expedición posterior. FIAGA contrasta la identidad del acto con el expediente y puede completar artículos con líneas contiguas. Si el artículo sigue en otra página, la continuación se cita por separado.','py sql');
@@ -730,7 +789,7 @@ rn('tercera',600,5292,360,'¿Es la ronda 2, mejoró<br>y queda otra pista útil?
 rn('otra',996,5292,296,'Ronda 3 · Usar la nueva<br>referencia','follow','LangGraph · Última ampliación','Se vuelve a la búsqueda dirigida con la nueva pista. Una consulta que repita los mismos términos no se ejecuta. Al finalizar esta ronda se conserva la última evaluación válida y se registran los vacíos restantes.','lg py');
 rn('auditar',600,5390,352,'Auditar fuentes y versiones<br>y adjuntar las tablas aplicables','ragend','SourceService · Auditoría del resultado','FIAGA vuelve a comprobar catálogo, ámbito y versiones. Cuando corresponde, adjunta las tablas, el desglose por contraparte y los cruces financieros. Si cambian los permisos, puede invalidarse el resultado completo.','py sql xls');
 rn('mapa',600,5500,376,'Mapa de evidencia por petición','ragend','FIAGA · Entrega a redacción','Cada requisito queda vinculado a sus citas, ubicaciones, contradicciones y pendientes. El redactor puede preparar texto con los respaldos admitidos y dejar explícitos los faltantes. Si después se adjunta evidencia a un punto, FIAGA puede volver a evaluarlo.','lg py sql','end','redaccion');
-rn('aporte',996,5500,298,'Si llega un nuevo soporte,<br>reevaluar el punto','raginput','Preparación · Nueva evidencia en revisión','Ante ciertos vacíos, FIAGA prepara una solicitud interna editable para que el gestor la revise y envíe si corresponde. Al vincular un archivo a la petición, se vuelve a preparar ese punto. Los demás resultados se conservan si siguen autorizados y son compatibles. Se respetan las ediciones humanas. Es una nueva preparación, fuera de las tres rondas de búsqueda.','py sql','exit','',66);
+rn('aporte',996,5500,298,'Si llega un nuevo soporte,<br>reevaluar el punto','raginput','Preparación · Nueva evidencia en revisión','Ante ciertos vacíos, FIAGA prepara una consulta interna para que el gestor la revise, la copie y la envíe si corresponde. Al vincular un archivo a la petición, se vuelve a preparar ese punto. Los demás resultados se conservan si siguen autorizados y son compatibles. Se respetan las ediciones humanas. Es una nueva preparación, fuera de las tres rondas de búsqueda.','py sql','exit','',66);
 e('punto','ambito');e('ambito','indicios');e('indicios','paralelo','Sí',809,242,'r','l');e('indicios','ramas','No',600,291);e('paralelo','ramas','',0,0,'b','r',[[1004,340]]);
 e('ramas','biblioteca','',0,0,'b-100','t',[[500,396],[174,396]]);e('ramas','corpus');
 e('corpus','mezclar','No',882,452,'r','r',[[1176,452],[1176,3038]]);e('corpus','inicioPlan','Sí',600,499);
@@ -835,20 +894,24 @@ const ragExample={
 };
 
 // La consulta exacta de una hoja utiliza el motor tabular por una vía independiente.
-page('calculo','Cálculo tabular exacto',1150,860,'solicitud validar campos recorrer calcular controlar resultado');
-rn('solicitud',575,52,424,'Consultar una hoja por su ID','ragapi','POST /api/corpus/tabular-query','Esta operación calcula sobre una hoja completa ya identificada. Es independiente de la búsqueda de filas para el lector. Los informes automáticos posteriores a la evaluación pueden usar el mismo motor directamente.','api xls','end');
+page('calculo','Cálculo tabular exacto',1150,911,'solicitud validar campos cache recorrer calcular controlar resultado');
+rn('solicitud',575,52,424,'Consultar una hoja por su ID','ragapi','POST /api/corpus/tabular-query','Esta operación calcula sobre una hoja identificada. Es independiente de la selección de filas para el lector. El mismo motor puede preparar informes por contraparte antes de la lectura y adjuntarlos tras la evaluación si siguen vigentes.','api xls','end');
 rn('validar',575,161,358,'¿Hay acceso a la hoja<br>y al expediente indicado?','ragapi','query_tabular_sheet · Autorización','La API comprueba la disponibilidad del corpus. Si se indica un caso, limita el acceso a las colecciones vinculadas y excluye el original. El motor comprueba la autorización de la hoja y registra las versiones de los índices.','py sql','choice');
 rn('denegar',966,161,262,'Rechazar la consulta','ragapi','Python · Acceso','Si falta el corpus o el archivo está fuera del ámbito autorizado, la consulta se detiene antes de leer filas.','py','exit');
 rn('campos',575,270,348,'¿Son válidos los filtros,<br>las columnas y las fechas?','ragapi','query_sheet · Validación','Se comprueban las columnas solicitadas, sus nombres, los filtros de igualdad y contenido y los límites de fecha. Un campo inexistente o duplicado impide el cálculo.','py','choice');
 rn('errorCampos',180,270,282,'Devolver el error de consulta','ragapi','Python · Validación de datos','La solicitud debe corregirse antes de obtener resultados. No se sustituye una columna desconocida por otra parecida.','py','exit');
-rn('recorrer',575,379,362,'Recorrer toda la hoja indexada<br>y aplicar los filtros','ragapi','sheet_rows · SQLite','Se examinan todas las filas de la hoja en orden. Solo se acumulan las que cumplen los filtros. Los límites de 35 filas candidatas y de 24 pasajes para el lector no intervienen aquí.','sql py');
-rn('calcular',575,488,362,'Sumar, agrupar y contar<br>valores distintos','ragapi','tabular_engine · Agregación','Según lo solicitado, se suman importes, se agrupan registros por una o varias columnas o se cuentan claves distintas. El motor conserva las referencias de las filas y las incidencias detectadas.','py xls');
-rn('controlar',575,597,344,'¿Se mantienen las versiones<br>de los índices?','ragapi','query_sheet · Verificación final','El motor compara las versiones del catálogo y la base tabular al inicio y al final del cálculo.','py sql','choice');
-rn('cambio',966,597,286,'Invalidar el resultado','ragapi','Python · Cambio de versión','Una modificación del índice durante la operación obliga a repetir la consulta sobre una versión estable.','py','exit');
-rn('resultado',575,706,370,'Devolver totales, filas de detalle<br>y advertencias','ragapi','API · Resultado tabular','La API presenta por defecto hasta 50 filas de detalle, con un máximo de 500. Este límite afecta a la vista de filas, no al total calculado. Las advertencias permiten detectar datos incompletos.','xls api','end');
+rn('cache',575,379,344,'¿Hay un cálculo idéntico<br>que siga vigente?','cacheHoja','tabular_engine · Caché en memoria','Después de autorizar y validar, se comprueban el expediente, la colección, la huella de la hoja, los filtros, el detalle solicitado y las versiones de los archivos. La caché guarda hasta 16 resultados durante 180 segundos.','py','choice');
+rn('copia',180,379,288,'Reutilizar el cálculo<br>ya comprobado','cacheHoja','Versions · Resultado reciente','Se devuelve una copia si los datos permanecen estables. El cálculo guardado admite como máximo 200 filas de detalle solicitadas, 2.500 filas examinadas, 100 grupos y un resultado de tamaño acotado. Si no cumple los límites, FIAGA vuelve a calcular.','py');
+rn('recorrer',575,488,362,'Recorrer toda la hoja indexada<br>y aplicar los filtros','ragapi','sheet_rows · SQLite','Se examinan todas las filas de la hoja en orden. Solo se acumulan las que cumplen los filtros. Los límites de 35 filas candidatas y de 24 pasajes para el lector no intervienen aquí.','sql py');
+rn('calcular',575,597,362,'Sumar, agrupar y contar<br>valores distintos','ragapi','tabular_engine · Agregación','Según la consulta se suman importes, se agrupan registros y se cuentan claves distintas. Se coteja el número de filas con el índice. Un extracto financiero parcial se marca para revisión y queda excluido como inventario completo.','py xls');
+rn('controlar',575,706,344,'¿Se mantienen las versiones<br>de los índices?','ragapi','query_sheet · Verificación final','Se comparan las versiones del catálogo y la base tabular al inicio y al final. Si siguen vigentes, el motor puede guardar una copia temporal de los resultados pequeños para consultas idénticas.','py sql','choice');
+rn('cambio',966,706,286,'Invalidar el resultado','ragapi','Python · Cambio de versión','Una modificación del índice durante la operación obliga a repetir la consulta sobre una versión estable.','py','exit');
+rn('resultado',575,815,370,'Devolver totales, filas de detalle<br>y advertencias','informe','API · Resultado tabular','La API muestra 50 filas de detalle por defecto y como máximo 500. El total se calcula sobre todas las filas que cumplen los filtros. En el informe automático por contraparte, el XLSX distingue las referencias de origen y las filas sin referencia. Una referencia distinta no implica un contrato único.','xls api','end');
 e('solicitud','validar');e('validar','denegar','No',794,161,'r','l');e('validar','campos','Sí',575,215);
-e('campos','errorCampos','No',361,270,'l','r');e('campos','recorrer','Sí',575,324);e('recorrer','calcular');e('calcular','controlar');
-e('controlar','cambio','No',790,597,'r','l');e('controlar','resultado','Sí',575,651);
+e('campos','errorCampos','No',361,270,'l','r');e('campos','cache','Sí',575,324);
+e('cache','copia','Sí',364,379,'l','r');e('copia','resultado','',0,0,'b','l',[[180,815]]);e('cache','recorrer','No',575,433);
+e('recorrer','calcular');e('calcular','controlar');
+e('controlar','cambio','No',790,706,'r','l');e('controlar','resultado','Sí',575,760);
 
 page('rag-resumen','RAG y fuentes',1120,888,'punto plan contrato secop unir leer pista ampliar mejor nueva mapa');
 n('punto',505,42,250,'Petición y contexto','scope','Se trabaja con una pregunta concreta, los datos del caso, los permisos y las versiones de fuentes autorizadas. El escrito orienta la búsqueda y no acredita por sí mismo la respuesta.','py sql','end');
@@ -874,76 +937,277 @@ e('doc','unir','',0,0,'b','t-123',[[106,404],[438,404]]);e('norma','unir','',0,0
 e('excel','unir','',0,0,'b','t',[[514,362],[561,362]]);e('secop','unir','',0,0,'b','t61',[[784,393],[622,393]]);
 e('unir','leer');e('leer','pista');e('pista','primera','No',561,676);e('pista','ampliar','Sí',749,631,'r','l');e('ampliar','mejor');e('mejor','primera','No',735,721,'l','r');e('mejor','nueva','Sí',912,779);e('primera','mapa');e('nueva','mapa','',0,0,'l','r');
 
-page('secop','SECOP II',1010,762,'ref datos tipo id unico ficha salida');
-n('ref',505,44,310,'Referencia contractual','secop','La pista puede venir de la petición o de la evidencia local. Se extraen únicamente los criterios públicos de búsqueda.','gov py','end');
+page('secop','SECOP II',1010,854,'ref datos tipo id unico ficha campos salida');
+n('ref',505,44,310,'Referencia contractual','secop','El conector puede iniciar la consulta pública en paralelo con la búsqueda local. También detecta referencias en la lista local completa antes del recorte para el lector y en las citas elegidas después. Solo utiliza criterios públicos.','gov py','end');
 n('datos',505,143,268,'¿Hay criterios<br>suficientes?','secop','Se comprueba que sea posible acotar la consulta pública. Un contrato y un listado requieren criterios distintos.','py gov','choice');
 n('stop',849,143,246,'Omitir la consulta<br>o dejarla pendiente','secop','Sin indicios contractuales se continúa con lo local. Si el dato es necesario y falta un criterio, se registra el pendiente.','py','exit');
 n('tipo',505,244,286,'¿Se pide un listado<br>institucional?','list','Se distingue la consulta de un contrato puntual de un inventario institucional.','gov py','choice');
 n('filtro',270,379,290,'Filtrar por NIT, rol y periodo','list','Se fija el alcance del listado de la UdeA para que la consulta tenga límites comprobables.','gov py');
-n('paginas',270,475,290,'Consultar todas las páginas','list','La consulta paginada recupera y compara las filas con los recuentos disponibles. Se registran límites y vacíos.','gov py');
-n('cobertura',270,576,290,'Comprobar la cobertura<br>y guardar el inventario','xls','Se conserva el inventario con sus filtros, recuentos y alcance. Puede exportarse en formato XLSX.','xls gov py');
-n('id',733,379,296,'Buscar por ID o referencia','secop','El conector consulta Datos Abiertos y compara los resultados con la referencia facilitada.','gov py');
+n('paginas',270,475,290,'Consultar y revalidar<br>las páginas del listado','secopConsulta','La consulta paginada compara las filas con los recuentos disponibles. Si se repite una consulta y la respuesta anterior admite validación, se envía su ETag a Datos Abiertos. HTTP 304 permite usar la copia. Con HTTP 200 se procesa la respuesta nueva. Se registran límites y vacíos.','gov py');
+n('cobertura',270,576,290,'Comprobar la cobertura<br>y guardar el inventario','xls','Se conservan los filtros, el periodo, los recuentos y las limitaciones. El inventario se puede exportar a XLSX. Para informes por contraparte se puede cotejar la matriz local por separado, sin sumar sus valores a los del inventario público.','xls gov py');
+n('id',733,379,296,'Buscar por ID o referencia','secopConsulta','El conector compara los resultados con la referencia contractual. Cuando dispone de un ETag válido de una consulta idéntica, vuelve a preguntar al portal mediante If-None-Match. Reutiliza la respuesta previa solo si el portal devuelve HTTP 304.','gov py');
 n('unico',733,475,254,'¿Hay un único<br>ID oficial?','secop','Debe quedar identificada una sola ficha oficial. Una coincidencia ambigua no acredita el contrato.','gov py','choice');
 n('ficha',610,576,214,'Guardar constancia','secop','Se conservan los campos publicados junto con los datos faltantes.','gov py');
 n('pend',879,576,215,'Dejar la identidad<br>pendiente','secop','Se solicita aclarar la referencia. La identidad queda sin verificar y no se inventan campos.','py');
-n('salida',505,712,330,'Devolver el resultado al RAG','secop','El lector recibe el inventario, la constancia o el registro de lo que sigue pendiente. La búsqueda local también puede aportar evidencia.','gov lg','end','rag');
+rn('campos',505,704,360,'Comprobar qué acredita<br>cada campo antes de la lectura','comparacion','AutomaticSecop · FieldPreparation.preview','La vista previa reúne constancias, inventario y campos faltantes. En consultas compatibles se contrasta la matriz local y, si se piden pagos, se buscan soportes del expediente, SAP y Tesorería. El importe publicado en SECOP II por sí solo no acredita que se haya pagado.','gov xls py');
+n('salida',505,804,330,'Devolver el resultado al RAG','secop','El lector recibe la cobertura por campo y los respaldos disponibles. Tras la evaluación, FIAGA revisa las constancias, los pendientes y los cálculos aplicables antes de publicar el resultado. Las referencias nuevas pueden motivar una ampliación.','gov lg','end','rag');
 e('ref','datos');e('datos','stop','No',682,143,'r','l');e('datos','tipo','Sí',505,193);
 e('tipo','filtro','Sí',270,328,'b-66','t',[[439,292],[270,292]]);e('tipo','id','No',733,328,'b66','t',[[571,292],[733,292]]);
 e('filtro','paginas');e('paginas','cobertura');e('id','unico');e('unico','ficha','Sí',610,526,'b-63','t',[[670,526],[610,526]]);e('unico','pend','No',879,526,'b63','t',[[796,526],[879,526]]);
-e('cobertura','salida','',0,0,'b','t-98',[[270,641],[407,641]]);e('ficha','salida','',0,0,'b','t',[[610,641],[505,641]]);e('pend','salida','',0,0,'b','t98',[[879,662],[603,662]]);
+e('cobertura','campos','',0,0,'b','t-98',[[270,641],[407,641]]);e('ficha','campos','',0,0,'b','t',[[610,641],[505,641]]);e('pend','campos','',0,0,'b','t98',[[879,662],[603,662]]);e('campos','salida');
 
-page('redaccion','Redacción',1050,860,'entrada previa valido parcial listo plan control cambio ficha');
+page('redaccion','Redacción',1050,1043,'entrada previa valido parcial pasajes listo plan control cambio ficha');
 n('entrada',525,43,308,'Petición y evidencia vigente','borrador','FIAGA evalúa cada punto con las citas, la cobertura y los pendientes del mapa de evidencia.','lg sql','end');
 n('previa',525,128,278,'¿Hay texto protegido?','draftgate','Se comprueba si hay una versión previa que deba conservarse.','py','choice');
-n('guardar',880,128,262,'Conservar la versión','draftgate','La propuesta automática respeta el texto protegido. Se mantiene para la revisión humana.','py','exit');
-n('valido',525,213,286,'¿Análisis válido<br>y versión vigente?','draftgate','Se comprueba que el análisis se haya completado sin errores y que los datos del punto sigan vigentes.','py','choice');
+n('guardar',880,128,262,'Conservar la versión','draftgate','Si se añade evidencia a un texto editado o aprobado, FIAGA conserva el contenido. El administrador revisa de nuevo el punto, ya que el nuevo mapa puede dejar sin efecto una aprobación anterior.','py','exit');
+n('valido',525,213,310,'¿Siguen vigentes el análisis<br>y sus comprobantes?','traza','Antes de redactar y al revisar se contrastan los permisos, las versiones y los comprobantes de procedencia de las citas. En los extractos se comprueba también la relación con el original. Una discrepancia obliga a actualizar las fuentes.','py','choice');
 n('esperar',168,213,272,'Esperar actualización','draftgate','El punto queda pendiente hasta que se actualice el análisis o la versión correspondiente.','py','exit');
-n('parcial',525,298,292,'¿Hay respaldo para<br>una respuesta parcial?','partial','Se comprueba si los datos oficiales o los pasajes cotejados permiten responder solo una parte. Un acto de designación, por ejemplo, acredita el nombramiento y puede dejar pendiente si la persona seguía en el cargo.','py gov','choice');
-n('parrafo',880,298,266,'Preparar texto parcial<br>con los pendientes','partial','Las reglas locales utilizan únicamente información respaldada. Conservan los pendientes y las citas para que el administrador pueda revisar cada afirmación.','py gov','exit');
-n('listo',525,383,284,'¿Se puede redactar?','draftgate','El control de preparación comprueba qué admite la evidencia para ese punto.','py','choice');
-n('falta',168,383,278,'Dejar el punto pendiente','draftgate','El administrador revisa la carencia y puede solicitar un aporte. Un punto abierto no sirve para aprobar el oficio.','py','exit');
-n('plan',525,468,310,'Planificar y redactar con citas','borrador','El redactor organiza el contenido y redacta únicamente lo que permiten las fuentes disponibles.','ai lg');
-n('control',525,553,304,'Verificar afirmaciones y citas','borrador','Los controles contrastan el borrador con el plan y la evidencia. Las observaciones pasan a la ficha de revisión.','lg py');
-n('cambio',525,638,290,'¿Se puede corregir<br>alguna cita?','repair','Solo se intenta la reparación si existe un problema de citas reparable y el motor admite cambios.','lg py','choice');
-n('reparar',880,638,270,'Intentar un solo ajuste','repair','Se pide una única corrección y se compara el resultado con el texto original.','ai lg');
-n('aceptar',880,723,264,'¿Se acepta el ajuste?','repair','Si la propuesta es válida, se aplica y se vuelven a comprobar las citas. Si falla, se conserva el texto anterior y se marca para revisión.','lg py','choice');
-n('original',525,723,296,'Marcar el original para revisar','repair','Se conserva el texto previo al ajuste con la observación para revisión humana.','py');
-n('nuevo',880,808,274,'Aplicar y verificar de nuevo','repair','Se repiten los controles sobre la versión corregida. No se encadenan más ajustes automáticos.','lg py');
-n('ficha',525,808,310,'Ficha para revisión humana','revision','El administrador revisa las fichas con su texto, citas y pendientes antes de reunir el oficio.','js py','end','entrega');
+n('parcial',525,298,306,'¿Hay respuesta parcial<br>de SECOP II o de la tabla?','oficial','FIAGA comprueba si una constancia oficial o un informe tabular permite preparar una respuesta con sus citas y pendientes. Cada párrafo debe apoyarse en un dato verificado. Las referencias ambiguas se mantienen para revisión.','py gov','choice');
+rn('oficial',868,298,268,'Usar los datos oficiales<br>o el informe verificado','oficial','DraftService · Reglas locales','Se construye texto a partir de datos públicos comprobados o de los cálculos autorizados. Una referencia en la matriz se distingue de un contrato identificado. Los vacíos se mantienen visibles.','gov xls py');
+rn('pasajes',525,383,310,'¿Hay pasajes aptos para<br>una respuesta parcial?','parcialDocs','evidence_partial · Comprobación local','Si falta evidencia de fondo, FIAGA comprueba que no haya contradicciones y que las citas se puedan cotejar con texto nativo autorizado. Puede preparar hasta cuatro párrafos atribuidos. Una designación y un acta de posesión por sí solas no prueban que la persona siguiera en el cargo.','py pdf','choice');
+rn('parrafo',868,383,276,'Conservar lo respaldado<br>y señalar lo pendiente','partial','Borrador parcial · Revisión obligatoria','Las dos rutas parciales usan reglas locales y evitan una nueva redacción libre con IA. Se guarda el texto con su respaldo y se mantienen los pendientes para que una persona los revise.','py sql');
+n('listo',525,468,284,'¿Se puede redactar?','draftgate','El control de preparación comprueba qué admite la evidencia para ese punto.','py','choice');
+n('falta',168,468,278,'Registrar lo que falta','respaldo','El punto queda a la espera de revisión. Si se conoce qué comprobación hace falta, el administrador puede preparar una consulta interna y buscar el documento.','py');
+rn('consulta',168,553,280,'Preparar una consulta<br>a la dependencia, si aplica','respaldo','Revisión · Consulta para copiar','En ciertos faltantes se proponen preguntas y soportes por solicitar. El gestor revisa y copia la consulta. FIAGA no la envía. Si la entrega de una copia depende de la respuesta a otra pregunta, se mantiene la condición. Esta consulta es independiente de los turnos del Pool.','js py');
+n('plan',525,553,310,'Planificar y redactar con citas','borrador','El redactor organiza el contenido y redacta únicamente lo que permiten las fuentes disponibles.','ai lg');
+n('control',525,638,304,'Verificar afirmaciones y citas','borrador','Los controles contrastan el borrador con el plan y la evidencia. Las observaciones pasan a la ficha de revisión.','lg py');
+n('cambio',525,723,290,'¿Se puede corregir<br>alguna cita?','repair','Solo se intenta la reparación si existe un problema de citas reparable y el motor admite cambios.','lg py','choice');
+n('reparar',880,723,270,'Intentar un solo ajuste','repair','Se pide una única corrección y se compara el resultado con el texto original.','ai lg');
+n('aceptar',880,808,264,'¿Se acepta el ajuste?','repair','Si la propuesta es válida, se aplica y se vuelven a comprobar las citas. Si falla, se conserva el texto anterior y se marca para revisión.','lg py','choice');
+n('original',525,808,296,'Marcar el original para revisar','repair','Se conserva el texto previo al ajuste con la observación para revisión humana.','py');
+n('nuevo',880,893,274,'Aplicar y verificar de nuevo','repair','Se repiten los controles sobre la versión corregida. No se encadenan más ajustes automáticos.','lg py');
+n('ficha',525,991,362,'Revisar texto, citas y pendientes','traza','El administrador contrasta cada respuesta con sus respaldos. Para cerrar un pendiente documental de un texto parcial se requiere un pasaje que acredite el documento solicitado. Si se aporta un archivo a la petición, FIAGA vuelve a evaluarla y conserva las correcciones humanas.','js py','end','entrega');
 e('entrada','previa');e('previa','guardar','Sí',707,128,'r','l');e('previa','valido','No',525,170.5);
 e('valido','esperar','No',342,213,'l','r');e('valido','parcial','Sí',525,255.5);
-e('parcial','parrafo','Sí',708,298,'r','l');e('parcial','listo','No',525,340.5);
-e('listo','falta','No',344,383,'l','r');e('listo','plan','Sí',525,425.5);e('plan','control');e('control','cambio');
-e('cambio','reparar','Sí',707,638,'r','l');e('cambio','ficha','No',260,723,'l','l',[[260,638],[260,808]]);
-e('reparar','aceptar');e('aceptar','original','No',710,723,'l','r');e('aceptar','nuevo','Sí',880,765.5);e('nuevo','ficha','',0,0,'l','r');e('original','ficha');
+e('parcial','oficial','Sí',706,298,'r','l');e('oficial','parrafo');e('parcial','pasajes','No',525,340.5);
+e('pasajes','parrafo','Sí',705,383,'r','l');e('pasajes','listo','No',525,425.5);e('parrafo','ficha','',0,0,'r','r',[[1030,383],[1030,991]]);
+e('listo','falta','No',345,468,'l','r');e('falta','consulta');e('consulta','ficha','',0,0,'b','l',[[168,991]]);
+e('listo','plan','Sí',525,510.5);e('plan','control');e('control','cambio');
+e('cambio','reparar','Sí',707,723,'r','l');e('cambio','ficha','No',290,808,'l','t-114',[[290,723],[290,942],[411,942]]);
+e('reparar','aceptar');e('aceptar','original','No',710,808,'l','r');e('aceptar','nuevo','Sí',880,850.5);
+e('nuevo','ficha','',0,0,'b','t114',[[880,942],[639,942]]);e('original','ficha');
 
-page('entrega','Revisión y entrega',1050,850,'oficio turnos pedir integrar final aprobar doc pdf convertir paquete zip');
-n('oficio',525,44,282,'Borrador del oficio','revision','El administrador abre el borrador con las respuestas y las decisiones de cada punto. La lectura puede incluir pendientes explícitos.','js py','end');
-n('turnos',525,132,292,'¿Se necesitan aportes<br>o correcciones internas?','pool','El administrador puede corregir directamente o definir turnos y responsables para resolver las carencias.','js py','choice');
-n('pedir',875,132,270,'Pedir aportes por turnos','pool','Se publican los turnos en orden. La dependencia responsable aporta texto o un archivo.','js py');
-n('integrar',875,226,268,'Integrar texto y archivos','aportes','Se comprueba lo recibido y se actualizan los puntos afectados antes de la revisión final.','ai py');
-n('final',525,226,306,'Revisar el oficio y los anexos','anexos','El administrador revisa el contenido y confirma los anexos seleccionados. Si cambia una fuente o la selección, vuelve a comprobarla.','js py');
-n('aprobar',525,320,300,'¿Todo está completo<br>y el administrador aprueba?','aprobar','Todos los puntos necesitan texto. Los faltantes deben resolverse y los anexos deben seguir vigentes. La aprobación final es humana.','js py sql','choice','',62);
-n('volver',170,320,262,'Corregir y volver<br>a revisión','human','Si quedan faltantes o se solicitan cambios, se abre otra ronda. Se pueden pedir aportes de nuevo.','js py');
-n('doc',525,416,324,'Generar el DOCX aprobado','oficio','Se registra la aprobación de la versión vigente. Python y python-docx componen el documento con la plantilla institucional.','word py');
-n('pdf',525,509,316,'¿Se requiere PDF<br>y hay Word disponible?','oficio','Se intenta crear el PDF si se solicita ese formato o el paquete y Microsoft Word está disponible en el equipo.','word win','choice');
-n('convertir',875,509,268,'Convertir a PDF en Word','oficio','FIAGA automatiza Word de escritorio en Windows para convertir el oficio aprobado.','pdf word win');
-n('paquete',525,610,318,'¿Se pidió el paquete<br>con anexos seleccionados?','zip','Se prepara un ZIP cuando se pide el paquete y existen anexos elegidos para acompañar al oficio.','zip py','choice');
-n('solo',314,764,302,'Descargar DOCX o PDF','oficio','Se entrega el formato elegido entre los disponibles. El flujo de FIAGA termina en la descarga.','word pdf','end');
-n('zip',736,764,322,'Descargar ZIP con anexos','zip','El paquete reúne el DOCX, el PDF disponible y los anexos seleccionados y numerados.','zip xls pdf','end');
-e('oficio','turnos');e('turnos','pedir','Sí',705,132,'r','l');e('pedir','integrar');e('integrar','final','',0,0,'l','r');e('turnos','final','No',525,179);
-e('final','aprobar');e('aprobar','volver','No',338,320,'l','r');e('volver','turnos','',0,0,'t','l',[[170,132]]);
-e('aprobar','doc','Sí',525,370);e('doc','pdf');e('pdf','convertir','Sí',712,509,'r','l');e('convertir','paquete','',0,0,'b','r',[[875,610]]);e('pdf','paquete','No',525,559);
-e('paquete','solo','No',314,706,'b-70','t',[[455,673],[314,673]]);e('paquete','zip','Sí',736,706,'b70','t',[[595,673],[736,673]]);
+// El Pool sigue una sola cola por expediente. Las decisiones de evidencia se repiten por petición.
+page('pool','Pool',1120,3760,'plan requiere crear destino sugerir ordenar cobertura turnos activar reserva designado tomar entregar aceptable guardar quedan siguiente reserva libre tomar entregar aceptable guardar quedan lectura agrupar legible identificar cabe proponer citas cambio correctas abiertos especifica persiste resolver registrar componer revision comparar devolver pendientes anexos aprobar oficio');
+function pn(id,x,y,w,label,key,actor,text,tools,caption='',kind='',link=''){
+ const style=caption?'role'+(tools.startsWith('ai ')?' ia':''):kind;
+ rn(id,x,y,w,label,key,actor,text,tools,style,link,caption||kind==='phase'?68:60);
+ if(caption)graph.nodes[id].caption=caption;
+}
+pn('plan',560,50,402,'Planificar los turnos','planPool','Administrador · Revisión inicial','El Pool organiza encargos internos para completar o verificar una respuesta. Antes de publicar por primera vez, el administrador confirma el preanálisis, la identificación de peticiones, la revisión de las respuestas y el borrador.','js py','','phase');
+pn('requiere',560,154,328,'¿Se necesita algún<br>aporte interno?','planPool','Administrador · Decidir por petición','La interfaz propone un turno por cada petición que no tenga respuesta o conserve faltantes. También se puede pedir otra comprobación para una respuesta ya escrita.','js py','','choice');
+pn('directo',184,154,282,'Ir a revisión final<br>sin turnos','publicarPool','PoolService.publish · Sin encargos','Si el primer plan está vacío y no hay pendientes, el expediente pasa a revisión final. Se omiten los turnos y la integración de aportes. Una devolución sí exige encargos.','py sql','','exit','entrega');
+pn('crear',560,258,344,'Crear encargos por petición','planPool','Administrador · Plan de trabajo','Cada trámite corresponde a una petición e indica qué se necesita comprobar o conseguir. Una misma petición puede tener varios encargos para la misma dependencia o para distintas áreas.','js py','Administrador');
+pn('destino',560,362,332,'¿Se puede sugerir<br>un responsable?','sugerenciaPool','Interfaz · Sugerencia opcional','Al abrir el plan o una devolución con entre 1 y 60 trámites y algún destino en blanco, la interfaz busca sugerencias. Reutiliza las que ya tenga para el mismo expediente, revisión y encargos. Si la consulta falla, el administrador asigna los destinos manualmente.','js api','','choice');
+pn('sugerir',923,362,302,'Sugerir a quién acudir','sugerenciaPool','Agente 1 · OpenAIPoolRouting','Recibe el asunto, la referencia, la petición, el encargo y sus faltantes. Propone un responsable por trámite y explica el motivo. Puede sugerir una dependencia, docente, directivo, comité, tercero o dejarlo por definir. La interfaz rellena los destinos vacíos y ofrece las demás sugerencias como alternativas. El administrador elige el tramitador y el orden.','ai py api','OpenAIPoolRouting');
+pn('ordenar',560,466,352,'Definir destino, orden y reserva','planPool','Administrador · Decisión de asignación','La dependencia indica a quién consultar. El tramitador es la persona que gestionará el encargo en FIAGA. El administrador puede editar lo sugerido, mover turnos y reservar cada uno para un tramitador registrado o dejarlo abierto. El orden es común a todas las peticiones del expediente.','js py','Administrador');
+pn('cobertura',560,570,336,'¿El plan cubre todos<br>los puntos pendientes?','publicarPool','Interfaz y servidor · Control del plan','La interfaz comprueba las peticiones sin texto o con faltantes. El servidor exige cubrir cada petición con faltantes y valida petición, destino, encargo y tramitador designado. Admite hasta 400 turnos por ronda. La publicación requiere la revisión vigente del expediente.','py api sql','','choice');
+pn('completar',192,570,282,'Completar el plan<br>antes de publicar','publicarPool','Administrador · Ajuste del plan','Añadir un trámite para cada petición pendiente que falte, completar las instrucciones y elegir un responsable válido. Ningún tramitador recibe el turno hasta que se publique la ronda.','js py');
+e('plan','requiere');e('requiere','directo','No',358,154,'l','r');e('requiere','crear','Sí',560,206);
+e('crear','destino');e('destino','sugerir','Sí',749,362,'r','l');e('destino','ordenar','No',560,414);
+e('sugerir','ordenar','',0,0,'b','r',[[923,466]]);e('ordenar','cobertura');e('cobertura','completar','No',362,570,'l','r');
+e('completar','ordenar','',0,0,'t','l',[[192,466]]);e('cobertura','turnos','Sí',560,622);
+
+pn('turnos',560,674,404,'Publicar la ronda','publicarPool','Administrador · PoolService.publish','Al confirmar el plan, FIAGA registra la ronda y la posición de cada trámite. Solo se trabaja en un turno a la vez por expediente. La dependencia sugerida y la reserva del turno son campos distintos.','js py sql','','phase');
+pn('activar',560,778,332,'Habilitar el primer turno','publicarPool','PoolService · Inicio de la cola','El primero queda disponible y los demás en espera. El número de turno responde al orden publicado por el administrador. La IA no calcula prioridades ni reparte carga entre tramitadores.','py sql','Disponible · Los demás esperan');
+pn('reserva',560,882,330,'¿Tiene un tramitador<br>designado?','turnoPool','PoolService · Reserva del turno','FIAGA comprueba el identificador de tramitador reservado en el plan. El nombre de la dependencia es una orientación para la gestión y por sí solo no restringe quién puede tomar el trámite.','py sql','','choice');
+pn('designado',194,882,288,'Solo puede tomarlo<br>la persona designada','turnoPool','Tramitador designado · Turno reservado','La reserva limita quién puede reclamar el turno. El tramitador aún debe pulsar «Tomar trámite». Los demás ven la reserva y esperan.','js py');
+pn('libre',920,882,280,'Puede tomarlo cualquier<br>tramitador registrado','turnoPool','Tramitador · Turno abierto','El primer tramitador registrado que lo tome con la revisión vigente se queda a cargo. El perfil de administrador supervisa y necesita cambiar a un perfil de tramitador para atenderlo.','js py');
+pn('tomar',560,986,340,'Tomar el turno en el Pool','turnoPool','Tramitador · PoolService.claim','FIAGA comprueba el estado disponible, la revisión, el tramitador registrado y la reserva. Registra al titular del turno. Si dos personas lo intentan, solo se acepta una toma. Quien lo tomó puede retomarlo desde «Mi trabajo» y es la única persona que puede entregar.','js py sql','En gestión · Un solo titular');
+pn('entregar',560,1090,346,'Entregar una nota o archivos','turnoPool','Tramitador · Resultado de la gestión','Puede consultar la petición original, el encargo y los aportes anteriores. Puede dar una respuesta, adjuntar soportes o hacer ambas cosas. Si indica que verificó un dato, falta información, no encontró el documento o corresponde a otra dependencia, debe explicarlo en la nota. Elegir otra dependencia no reasigna el turno.','js py','Tramitador');
+pn('aceptable',560,1194,332,'¿El aporte cumple<br>los requisitos de entrega?','turnoPool','Interfaz y PoolService.complete · Validación','Debe haber una nota o un archivo. Para afirmar que encontró el documento, la interfaz exige adjuntarlo. Se admiten hasta 20 archivos PDF, DOCX, TXT, PNG o JPG con un máximo conjunto de 20 MB. El servidor verifica de nuevo la revisión y el titular.','py api','','choice');
+pn('corregir',198,1194,282,'Completar la entrega<br>o actualizar el turno','turnoPool','Tramitador · Entrega pendiente','Si falta información o el archivo incumple los límites, hay que corregir el envío. Si la versión cambió, se actualiza la bolsa y se comprueba quién tiene el turno.','js py');
+pn('guardar',560,1298,342,'Guardar el aporte y originales','turnoPool','PoolService.complete · Registro del aporte','Se guardan autor, nota, archivos y hora. FIAGA conserva el archivo original junto al texto que pudo extraer, incluso si la lectura falla. Esto acredita que se recibió el aporte. La decisión de usar su contenido ocurre después.','sql py','Aporte entregado');
+pn('quedan',560,1402,332,'¿Quedan turnos en espera<br>en esta ronda?','turnoPool','PoolService.complete · Avance secuencial','Se busca el siguiente trámite en espera de la ronda, aunque pertenezca a otra petición. Un resultado parcial también completa el turno. Si nadie más espera, se inicia la integración.','py sql','','choice');
+pn('siguiente',924,1402,292,'Habilitar el siguiente<br>turno del plan','turnoPool','PoolService · En espera → Disponible','El siguiente trámite pasa a disponible y se aplica su propia reserva. La secuencia se repite hasta recibir la última entrega.','py sql');
+e('turnos','activar');e('activar','reserva');e('reserva','designado','Sí',366,882,'l','r');e('reserva','libre','No',751,882,'r','l');
+e('designado','tomar','',0,0,'b','l',[[194,986]]);e('libre','tomar','',0,0,'b','r',[[920,986]]);
+e('tomar','entregar');e('entregar','aceptable');e('aceptable','corregir','No',366,1194,'l','r');e('corregir','entregar','',0,0,'t','l',[[198,1090]]);
+e('aceptable','guardar','Sí',560,1246);e('guardar','quedan');e('quedan','siguiente','Sí',751,1402,'r','l');
+e('siguiente','reserva','',0,0,'r','t105',[[1090,1402],[1090,830],[665,830]]);e('quedan','lectura','No',560,1454);
+
+pn('lectura',560,1506,404,'Leer los aportes','colaPool','PoolJobs · Última entrega de la ronda','FIAGA inicia la integración en segundo plano con la versión vigente del borrador y los trámites de esta ronda. Conserva el historial de rondas anteriores y toma como base la respuesta ya revisada.','py sql','','phase');
+pn('agrupar',560,1610,346,'Agrupar por petición','colaPool','PoolDrafts.integrate · Una petición a la vez','Verifica las colecciones permitidas y los originales citados en el borrador. Agrupa por petición los aportes de la ronda actual. Los demás puntos conservan su respuesta. Revisa los puntos afectados por separado para evitar trasladar una cita a otra petición.','py sql','PoolDrafts · Solo la ronda actual');
+pn('legible',560,1714,344,'¿Hay al menos un aporte<br>con texto legible?','citaPool','Python · contribution_inputs y apply_contributions','Se separa la nota de cada archivo. Todo adjunto sin texto legible queda como pendiente de revisión, incluso si los demás sí se leen. El modelo recibe solo los textos legibles. Si no se puede leer ninguno, se conserva el texto anterior sin consultar al integrador.','py sql','','choice');
+pn('ilegible',206,1714,274,'Conservar la respuesta<br>y pedir revisión del archivo','citaPool','Python · Sin contenido legible','Se conservan los faltantes anteriores y se añade un aviso por archivo ilegible. El nombre del archivo no basta para deducir lo que contiene. El administrador puede abrir el original en la revisión final.','py');
+pn('identificar',560,1818,352,'Identificar aportes y faltantes','citaPool','Python · Identificadores locales de la petición','Cada nota o archivo legible recibe una referencia breve, como A1 o A2. Cada faltante abierto recibe otra, como F1 o F2. Estas claves sirven para vincular una frase concreta con el punto que se quiere resolver. Se preservan las fuentes y la contestación anterior.','py','A1, A2… · F1, F2…');
+pn('cabe',560,1922,342,'¿Caben los textos en el<br>espacio disponible?','citaPool','Python · _model_inputs','Se reparten 144 000 caracteres entre los aportes legibles. Se procesan primero los textos cortos y se recalcula la cuota restante para dar espacio a cada aporte. Este límite se aplica al texto que recibe el integrador.','py','','choice');
+pn('pasajes',926,1922,292,'Extraer los pasajes<br>más relevantes','citaPool','Python · Lectura parcial','Si un texto supera su cuota, FIAGA lo divide en bloques de 1 800 caracteres. Prioriza los que comparten más términos con la petición, el encargo y los faltantes. Los presenta en su orden original y marca la lectura parcial. Que algo no aparezca en esos pasajes no demuestra que falte en el documento.','py');
+pn('proponer',560,2026,358,'Proponer respuesta y citas','citaPool','Agente 2 · OpenAIPoolIntegration','El integrador contrasta la respuesta previa, sus fuentes y pendientes con los aportes legibles de esta petición. Debe conservar los hechos respaldados y atribuir cada nota a su dependencia. Una instrucción, un nombre de archivo o una promesa futura no prueban ejecución. Si el aporte no mejora la respuesta, puede dejarla intacta. Devuelve texto, pendientes y citas para validar.','ai py pyd','OpenAIPoolIntegration');
+e('lectura','agrupar');e('agrupar','legible');e('legible','ilegible','No',365,1714,'l','r');
+e('legible','identificar','Sí',560,1766);e('identificar','cabe');e('cabe','pasajes','No',756,1922,'r','l');
+e('cabe','proponer','Sí',560,1974);e('pasajes','proponer','',0,0,'b','r',[[926,2026]]);e('proponer','citas');
+
+pn('citas',560,2130,404,'Comprobar las citas','citaPool','Python · apply_contributions','FIAGA valida la estructura de la propuesta y comprueba las citas contra el texto recibido. La coincidencia literal acredita dónde aparece una frase. El administrador valora si esa frase sustenta la conclusión.','py pyd','','phase');
+pn('cambio',560,2234,338,'¿Cambió la respuesta<br>sin citar ningún aporte?','citaPool','Python · Comparación con el borrador','Si el nuevo texto es distinto, la propuesta debe incluir al menos una cita de un aporte nuevo. Una respuesta idéntica puede seguir adelante sin citas nuevas. El control automático comprueba la presencia de citas, sin evaluar por sí solo cada afirmación.','py','','choice');
+pn('correctas',560,2338,338,'¿Son válidas todas<br>las citas propuestas?','citaPool','Python · _literal_quote','Cada cita debe existir en el texto original del aporte indicado para esta petición. Solo se toleran diferencias de espacios y saltos de línea. El fragmento debe tener al menos 8 caracteres, salvo que reproduzca todo el texto. Si señala un faltante, su identificador debe estar entre los abiertos. Una cita general lleva el campo gap_id vacío.','py pyd','','choice');
+pn('error',924,2338,288,'Conservar el borrador<br>y reintentar','colaPool','PoolJobs · Integración detenida','Un error de IA, una respuesta modificada sin citas, una referencia ajena o un fragmento que no coincide detienen la integración. FIAGA conserva el borrador y los aportes. El administrador puede reintentar con esos datos. La ronda no se publica a medias.','py sql');
+pn('abiertos',560,2442,326,'¿Había faltantes abiertos<br>en esta petición?','citaPool','Python · Revisión de pendientes','Se revisa por separado cada faltante anterior. Si no había ninguno, todavía se pueden registrar citas generales y nuevos pendientes.','py','','choice');
+pn('general',924,2442,282,'Conservar las citas<br>y los nuevos pendientes','citaPool','Python · Cita general','Una cita general puede respaldar una mejora de la redacción. FIAGA conserva también cualquier nuevo pendiente que detecte el integrador.','py');
+pn('especifica',560,2546,342,'¿Hay una cita vinculada<br>a este faltante?','citaPool','Python · Comprobación por faltante','Para cerrar un faltante concreto, el integrador debe asociar una cita literal válida a su identificador. Por ejemplo, el aporte A1 puede respaldar la fecha F1 y dejar sin resolver la firma F2. Una cita general no cierra ninguno de esos faltantes.','py','','choice');
+pn('persiste',560,2650,336,'¿La propuesta aún lo<br>declara pendiente?','citaPool','Python · Prevalece el pendiente declarado','Si la propuesta conserva el mismo faltante en su lista, continúa abierto aunque exista una cita asociada. Si lo omite y tampoco aporta una cita específica, FIAGA lo mantiene igualmente.','py','','choice');
+pn('mantener',212,2650,278,'Mantener abierto<br>el faltante','citaPool','Python · Pendiente de revisión','Se puede mejorar una parte del texto sin resolver la petición completa. El administrador verá exactamente qué falta y tendrá que revisarlo antes de aprobar.','py');
+pn('resolver',560,2754,330,'Registrar el cierre y su cita','citaPool','Python · gap_resolutions','FIAGA registra el faltante resuelto y las citas concretas que lo respaldan. Se conserva la referencia al aporte original, la dependencia, el autor y el pasaje literal. Se aplica el mismo criterio a cada faltante.','py sql');
+pn('registrar',560,2858,354,'Guardar el resultado del punto','citaPool','PoolDrafts · Resultado por petición','Se suman las citas verificadas a las ya conservadas y se registran los pendientes nuevos, incluidos los archivos ilegibles. Una respuesta vacía exige al menos un pendiente. Los resultados válidos se pueden reutilizar al reintentar con los mismos datos.','py sql','Respuesta · Citas · Faltantes');
+pn('componer',560,2962,348,'Reunir el oficio actualizado','colaPool','PoolDrafts y PoolService.set_integrated','Después de procesar todos los puntos afectados, FIAGA recompone el oficio con las respuestas actualizadas y las que no cambiaron. Solo guarda la versión integrada si la revisión del expediente sigue vigente. El borrador puede contener pendientes.','py sql');
+e('citas','cambio');e('cambio','error','Sí',818,2234,'r','t',[[924,2234]]);e('cambio','correctas','No',560,2286);
+e('correctas','error','No',755,2338,'r','l');e('error','lectura','',0,0,'r','r',[[1090,2338],[1090,1506]]);
+e('correctas','abiertos','Sí',560,2390);e('abiertos','general','No',753,2442,'r','l');e('general','registrar','',0,0,'b','r',[[924,2858]]);
+e('abiertos','especifica','Sí',560,2494);e('especifica','mantener','No',319,2546,'l','t',[[212,2546]]);
+e('especifica','persiste','Sí',560,2598);e('persiste','mantener','Sí',370,2650,'l','r');e('persiste','resolver','No',560,2702);
+e('resolver','registrar');e('mantener','registrar','',0,0,'b','l',[[212,2858]]);e('registrar','componer');
+e('ilegible','componer','',0,0,'l','l',[[44,1714],[44,2962]]);e('componer','revision');
+
+pn('revision',560,3066,402,'Revisión final','cotejoPool','Administrador · Revisión por petición','El administrador examina los resultados de la integración. Puede aceptar el texto, corregirlo con un motivo o pedir una nueva ronda. Ninguno de los dos agentes de IA aprueba el oficio.','js py','','phase');
+pn('comparar',560,3170,366,'Comparar lo recibido y lo citado','cotejoPool','Administrador · Aportes y respuesta','La pantalla agrupa lo recibido por petición, dependencia y ronda y permite abrir los soportes. Solo muestra «Respuesta integrada» cuando hay un único turno con un aporte citado que puede atribuirse sin ambigüedad y sin cambios posteriores del texto por una persona. Con varios turnos puede mostrar «Aportes recibidos» aunque haya citas. Conviene revisar las fuentes de la respuesta.','js py','Administrador');
+pn('devolver',560,3274,342,'¿Se quiere solicitar<br>otro aporte?','cotejoPool','Administrador · Decisión de devolución','Se puede pedir una aclaración adicional a quien ya intervino o solicitarla a otra dependencia. Una nota del tramitador recomendando otra oficina no inicia por sí misma una nueva ronda.','js py','','choice');
+pn('ronda',193,3274,282,'Preparar una nueva<br>ronda de turnos','publicarPool','Administrador · Devolución al Pool','Se indica la petición que se devuelve y se ajustan destino, instrucción y reserva. La nueva ronda requiere al menos un encargo y debe cubrir los faltantes abiertos. Al publicarla se reinicia el orden y se conservan los aportes anteriores.','js api py');
+pn('pendientes',560,3378,342,'¿Están todas las respuestas<br>completas y sin faltantes?','cotejoPool','PoolService.approve · Requisito de aprobación','Un solo punto sin texto o con un faltante abierto impide aprobar el oficio. Se pueden revisar las fuentes, corregir lo que ya tenga respaldo o pedir otro aporte.','py js','','choice');
+pn('revisar',924,3378,288,'Revisar el punto<br>y justificar las correcciones','cotejoPool','Administrador · PoolService.review_request','El administrador puede modificar la respuesta o sus faltantes en revisión inicial o final. Debe explicar el motivo. Se guardan el antes y el después. Si necesita más datos, puede devolver la petición al Pool.','js py sql');
+pn('anexos',560,3482,362,'Confirmar los anexos del oficio','seleccion','Administrador · Selección independiente','Que un archivo se haya recibido o citado no lo añade automáticamente al paquete de entrega. El administrador elige entre los soportes disponibles, guarda su selección y revisa cualquier cambio. Puede continuar sin anexos.','js py sql','','sub','entrega');
+pn('aprobar',560,3586,348,'¿El administrador aprueba<br>la versión vigente?','cotejoPool','Administrador · PoolService.approve','Se comprueban la revisión actual, el texto de cada respuesta, la ausencia de faltantes y la vigencia y lectura de los anexos elegidos. La aprobación es una decisión humana.','py sql','','choice');
+pn('esperar',924,3586,278,'Mantener el oficio<br>en revisión','cotejoPool','Administrador · Sin aprobación','El oficio permanece en revisión final. Se puede volver a examinar la respuesta antes de aprobar o pedir otra ronda.','js py','','exit');
+pn('oficio',560,3690,348,'Generar el oficio aprobado','oficio','FIAGA · Entrega al administrador','Se puede descargar el oficio aprobado y, si se seleccionaron anexos, preparar el paquete con los archivos elegidos. El equipo se encarga de enviarlo al solicitante.','word py zip','','end','entrega');
+e('revision','comparar');e('comparar','devolver');e('devolver','ronda','Sí',361,3274,'l','r');
+e('ronda','crear','',0,0,'l','l',[[16,3274],[16,258]]);e('devolver','pendientes','No',560,3326);
+e('pendientes','revisar','No',755,3378,'r','l');e('revisar','comparar','',0,0,'t','r',[[924,3170]]);
+e('pendientes','anexos','Sí',560,3430);e('anexos','aprobar');e('aprobar','esperar','No',759,3586,'r','l');e('aprobar','oficio','Sí',560,3638);
+
+page('entrega','Revisión y entrega',1050,1946,'oficio turnos pedir cubiertos publicar tomar responder quedan integrar valido final devolver anexos vigentes aprobar doc pdf convertir paquete zip');
+rn('oficio',525,44,330,'Revisar los faltantes del oficio','revision','Administrador · Revisión inicial','Tras confirmar el preanálisis, las peticiones, la lectura de las respuestas y el borrador, el administrador revisa qué puntos siguen abiertos. Puede corregir el texto o preparar encargos internos.','js py','end');
+rn('turnos',525,142,304,'¿Hay faltantes o se quiere<br>pedir algún aporte?','planPool','Administrador · Gestión de pendientes','Toda petición sin respuesta o con un faltante necesita un trámite. El administrador también puede pedir otro aporte para una petición ya respondida.','js py','choice');
+rn('directo',168,142,264,'Pasar sin encargos<br>a revisión final','planPool','PoolService.publish · Sin turnos','Si el borrador inicial no tiene pendientes, el administrador puede enviarlo a revisión final sin crear turnos. Se omite la integración.','py sql');
+rn('pedir',525,240,326,'Ordenar turnos y definir<br>cada encargo','planPool','Administrador · OpenAIPoolRouting opcional','Cada turno indica la petición, la dependencia o responsable y el encargo. La IA puede sugerir a quién consultar. El administrador decide, puede añadir varios turnos para un punto, cambiar su orden y reservarlos para un tramitador concreto o dejarlos abiertos.','js ai py','sub','pool');
+rn('cubiertos',525,338,306,'¿El plan cubre todos los<br>puntos pendientes?','planPool','PoolService.publish · Validación','Cada faltante debe tener al menos un turno. Se comprueban los encargos, las peticiones y los tramitadores designados. Al devolver el oficio se exige al menos un trámite, aunque ya tenga texto.','py sql','choice');
+rn('completar',868,338,274,'Completar el plan','planPool','Administrador · Corrección','Se recuperan los puntos sin asignación y se completan los responsables y las instrucciones antes de publicar.','js');
+rn('publicar',525,436,334,'Publicar la ronda en el Pool','planPool','PoolService.publish · Turnos en orden','El primer turno queda disponible y el resto espera. Si es una devolución, se crea una ronda nueva y se conserva el historial de las anteriores.','py sql');
+rn('tomar',525,534,324,'Tomar el turno disponible','turnoPool','Tramitador · PoolService.claim','Un tramitador habilitado toma el turno y puede retomarlo desde Mi trabajo. Si se reservó para una persona, solo ella puede tomarlo. El administrador necesita un perfil de tramitador para atenderlo.','js py','sub','pool');
+rn('responder',525,632,332,'Entregar una nota, archivos<br>o ambos','turnoPool','Tramitador · PoolService.complete','El tramitador comprueba la petición y registra el resultado. Puede adjuntar hasta 20 archivos con un máximo conjunto de 20 MB. Si falta el documento, la respuesta es parcial o corresponde a otra dependencia, deja constancia en la nota. La reasignación requiere una decisión del administrador.','js py sql');
+rn('quedan',525,730,300,'¿Quedan turnos<br>en esta ronda?','turnoPool','PoolService.complete · Secuencia','Cada entrega habilita al siguiente responsable en el orden publicado. FIAGA inicia la integración al recibir el último aporte de la ronda.','py sql','choice');
+rn('siguiente',868,730,274,'Habilitar al siguiente<br>responsable','turnoPool','Pool · Siguiente turno','La persona habilitada puede consultar el encargo, los documentos y los aportes previos.','js py');
+rn('integrar',525,828,338,'Integrar los aportes<br>de cada petición','integrarPool','OpenAIPoolIntegration · Integración','Se agrupan las notas y los soportes por petición. El integrador contrasta los aportes de esta ronda con la respuesta anterior. Para modificarla o resolver un faltante debe poder citar el aporte. Los puntos ajenos a la ronda mantienen su texto.','ai py sql','sub','pool');
+rn('valido',525,926,316,'¿Se completó la integración<br>con citas válidas?','integrarPool','Python · Cotejo de aportes','FIAGA verifica que las citas correspondan a las notas o archivos recibidos. Un fallo de integración permite reintentar. La integración puede finalizar con pendientes si los soportes no aclaran lo solicitado.','py sql','choice');
+rn('reintento',868,926,278,'Conservar los aportes<br>y reintentar','integrarPool','Pool · Recuperación de la ronda','El borrador y los aportes siguen disponibles. Se reintenta el procesamiento sin volver a solicitar el material ya entregado.','py sql');
+rn('final',525,1024,336,'Comparar aportes, respuesta<br>y pendientes de cada punto','cotejoPool','Administrador · Revisión final','Se agrupan los aportes por petición, dependencia y ronda junto al texto del oficio. La entrega de una nota o un archivo queda registrada aunque no se haya citado. El administrador puede abrir los soportes y contrastar la respuesta con sus fuentes.','js py');
+rn('devolver',525,1122,324,'¿Falta alguna respuesta<br>o se pide otro aporte?','cotejoPool','Administrador · Decisión por petición','Un faltante o una respuesta vacía impiden aprobar. Si hace falta otro aporte, se puede devolver la petición a su dependencia o crear un encargo distinto. La solicitud se publica al confirmar el nuevo plan.','js py','choice');
+rn('volver',868,1122,272,'Preparar la devolución<br>de la petición','planPool','Administrador · Nueva ronda','La interfaz propone la petición y, si se conoce, la dependencia que ya intervino. El administrador ajusta el encargo y publica otra ronda. Puede consultar los aportes de las rondas anteriores.','js py');
+rn('anexos',525,1220,332,'Elegir los anexos por petición<br>o desde la lista general','seleccion','Administrador · Anexos del oficio','La casilla junto a un aporte y el selector general comparten la misma selección. La persona decide qué soportes incluir. Los extractos financieros de consulta y las citas del cruce SAP o de expediente se excluyen como anexos. Un informe tabular válido puede ofrecerse por separado.','js py');
+rn('vigentes',525,1318,320,'¿La selección está guardada<br>y sigue vigente?','seleccion','PoolService.select_annexes · Control de versión','Se comprueba que la selección esté cargada, sin cambios pendientes y con los archivos disponibles. El oficio también puede aprobarse sin anexos. Si cambió un archivo, hace falta confirmar la selección incluso cuando se prefiera retirarlo.','js py','choice');
+rn('guardar',168,1318,276,'Revisar y guardar<br>la selección vigente','seleccion','Administrador · Confirmación de anexos','Se pueden deshacer cambios locales o guardar la selección. Si cambió un anexo o dejó de estar disponible se debe revisar y confirmar de nuevo. Si cambió la revisión del expediente, se pide actualizarla.','js py');
+rn('aprobar',525,1416,320,'¿El administrador aprueba<br>el oficio completo?','aprobar','PoolService.approve · Decisión humana','Se comprueba la revisión vigente, que todos los puntos tengan respuesta, que no haya faltantes y que los anexos confirmados puedan leerse. Solo el administrador puede aprobar la versión actual.','js py sql','choice','',62);
+rn('pausa',868,1416,272,'Mantener el oficio<br>en revisión','human','Administrador · Sin aprobación','El oficio queda pendiente de decisión. Puede revisarse o devolverse para otra ronda antes de aprobar.','js','exit');
+n('doc',525,1512,324,'Generar el DOCX aprobado','oficio','Se registra la aprobación de la versión vigente. Python y python-docx componen el documento con la plantilla institucional.','word py');
+n('pdf',525,1605,316,'¿Se requiere PDF<br>y hay Word disponible?','oficio','Se intenta crear el PDF si se solicita ese formato o el paquete y Microsoft Word está disponible en el equipo.','word win','choice');
+n('convertir',875,1605,268,'Convertir a PDF en Word','oficio','FIAGA automatiza Word de escritorio en Windows para convertir el oficio aprobado.','pdf word win');
+n('paquete',525,1706,318,'¿Se pidió el paquete<br>con anexos seleccionados?','zip','Se prepara un ZIP cuando se pide el paquete y existen anexos elegidos para acompañar al oficio.','zip py','choice');
+n('solo',314,1860,302,'Descargar DOCX o PDF','oficio','Se entrega el formato elegido entre los disponibles. El flujo de FIAGA termina en la descarga.','word pdf','end');
+n('zip',736,1860,322,'Descargar ZIP con anexos','zip','El paquete reúne el DOCX, el PDF disponible y los anexos seleccionados y numerados.','zip xls pdf','end');
+e('oficio','turnos');e('turnos','directo','No',337,142,'l','r');e('directo','final','',0,0,'b','l',[[168,1024]]);
+e('turnos','pedir','Sí',525,191);e('pedir','cubiertos');e('cubiertos','completar','No',705,338,'r','l');e('completar','pedir','',0,0,'t','r',[[868,240]]);
+e('cubiertos','publicar','Sí',525,387);e('publicar','tomar');e('tomar','responder');e('responder','quedan');
+e('quedan','siguiente','Sí',704,730,'r','l');e('siguiente','tomar','',0,0,'t','r',[[868,534]]);e('quedan','integrar','No',525,779);
+e('integrar','valido');e('valido','reintento','No',706,926,'r','l');e('reintento','integrar','',0,0,'t','r',[[868,828]]);e('valido','final','Sí',525,975);
+e('final','devolver');e('devolver','volver','Sí',709,1122,'r','l');e('volver','pedir','',0,0,'r','t115',[[1027,1122],[1027,191],[640,191]]);
+e('devolver','anexos','No',525,1171);e('anexos','vigentes');e('vigentes','guardar','No',335,1318,'l','r');e('guardar','anexos','',0,0,'t','l',[[168,1220]]);
+e('vigentes','aprobar','Sí',525,1367);e('aprobar','pausa','No',709,1416,'r','l');
+e('aprobar','doc','Sí',525,1466);e('doc','pdf');e('pdf','convertir','Sí',712,1605,'r','l');e('convertir','paquete','',0,0,'b','r',[[875,1706]]);e('pdf','paquete','No',525,1655);
+e('paquete','solo','No',314,1802,'b-70','t',[[455,1769],[314,1769]]);e('paquete','zip','Sí',736,1802,'b70','t',[[595,1769],[736,1769]]);
+
+// Caso ficticio. El recorrido usa dos turnos de una misma petición.
+const acta17={
+ plan:'«¿Cuándo se celebró la sesión del acta 17 y se firmó el acta?»',
+ requiere:'Faltan dos datos. Se desconoce la fecha de la sesión y si el acta fue firmada.',
+ crear:'El administrador crea dos encargos para la misma petición. Uno pide verificar la fecha y el otro, la firma.',
+ destino:'Al abrir el plan quedan destinos vacíos. Se pueden solicitar sugerencias.',
+ sugerir:'La IA sugiere Archivo para localizar la fecha y Secretaría para consultar la constancia de firma.',
+ ordenar:'El administrador coloca primero a Archivo y reserva ese turno. El de Secretaría queda segundo, abierto a cualquier tramitador.',
+ cobertura:'La petición tiene encargos, instrucciones y destinos. La persona designada está registrada.',
+ turnos:'Se publica una ronda con dos turnos para la misma petición.',
+ activar:'Archivo queda disponible. Secretaría tiene que esperar.',
+ reserva:['El administrador reservó el turno de Archivo.','El turno de Secretaría queda abierto.'],
+ designado:'Solo la persona designada puede tomar el primer turno.',
+ libre:'Cualquier tramitador registrado puede tomar el segundo turno.',
+ tomar:['La persona designada toma el trámite de Archivo.','Otro tramitador toma el encargo de Secretaría y puede ver lo aportado por Archivo.'],
+ entregar:['Archivo declara en una nota que la sesión del acta 17 se celebró el 12 de mayo.','Secretaría aporta una constancia cuyo texto dice «El acta 17 fue firmada por ambas partes».'],
+ aceptable:['La nota explica el dato verificado. Se puede entregar sin archivo.','El soporte adjunto tiene contenido y está dentro del límite permitido.'],
+ guardar:['Se registra la nota de Archivo. Aún no se ha cambiado la respuesta.','Se guardan la constancia y su texto extraído.'],
+ quedan:['Secretaría sigue en espera.','Se recibió la última entrega. Ahora se pueden integrar los dos aportes.'],
+ siguiente:'FIAGA habilita el segundo turno sin pedir otra decisión al administrador.',
+ lectura:'La integración recupera los dos aportes de esta ronda y el borrador previo.',
+ agrupar:'La nota y la constancia se agrupan en la petición del acta 17.',
+ legible:'La nota está escrita y el texto del archivo se pudo extraer.',
+ identificar:'A1 es la nota y A2, la constancia. F1 pregunta por la fecha y F2 por la firma.',
+ cabe:'Ambos textos son breves. El agente puede leerlos completos.',
+ proponer:'El agente propone responder con la fecha y la firma. Cita la nota para F1 y la constancia para F2.',
+ citas:'FIAGA revisa los dos fragmentos y los identificadores de origen.',
+ cambio:'La respuesta cambió y trae dos citas. Se puede continuar.',
+ correctas:'Los dos fragmentos coinciden con el texto de los aportes de esta petición.',
+ abiertos:'Se comprueban por separado la fecha y la firma.',
+ especifica:'A1 se vincula a F1. La cita de A2 sobre la firma se vincula a F2.',
+ persiste:'La propuesta ya no incluye F1 ni F2 entre sus pendientes.',
+ resolver:'Se conserva qué pasaje permitió cerrar cada faltante.',
+ registrar:'La petición cuenta con una respuesta y dos citas. Se han resuelto los dos faltantes.',
+ componer:'El oficio incorpora esta respuesta y conserva los demás puntos.',
+ revision:'El administrador recibe el borrador actualizado.',
+ comparar:'Archivo y Secretaría aparecen como aportes recibidos. El administrador contrasta el texto con los dos originales.',
+ devolver:'Los soportes aclaran ambos puntos. El administrador decide no iniciar otra ronda.',
+ pendientes:'La fecha y la firma tienen respaldo y no quedan otras peticiones abiertas.',
+ anexos:'El administrador elige adjuntar la constancia. Citar un archivo y entregarlo como anexo son decisiones separadas.',
+ aprobar:'El administrador lee la versión completa y confirma la aprobación.',
+ oficio:'«Según Archivo, la sesión se celebró el 12 de mayo. La constancia de Secretaría indica que ambas partes firmaron el acta 17».'
+};
+function poolExample(id){
+ const entry=acta17[id],turn=step>current.route.indexOf('siguiente')?1:0;
+ return '<div class="caseNote"><b>Ejemplo simulado · Acta 17'+(Array.isArray(entry)?' · Turno '+(turn+1):'')+'</b><p>'+(Array.isArray(entry)?entry[turn]:entry)+'</p></div>';
+}
+// Alternativas ilustrativas. Un texto literal puede ser válido y aun así dejar un punto abierto.
+const poolCases=[
+ ['Promesa de firma','«Solicitaremos la firma del acta 17».','Archivo respalda la fecha. La promesa de Secretaría no demuestra que el acta ya esté firmada.','Según Archivo, la sesión se celebró el 12 de mayo. Queda por confirmar la firma.','Firma pendiente · Se puede pedir otra ronda.',['especifica','mantener','registrar']],
+ ['Constancia de firma','«El acta 17 fue firmada por ambas partes».','La nota acredita la fecha. El integrador cita la constancia para resolver la firma y deja de informar ese faltante.','Según Archivo, la sesión se celebró el 12 de mayo. Secretaría confirma que ambas partes firmaron el acta 17.','Ambos puntos resueltos · Falta aprobación humana.',['especifica','persiste','resolver','registrar']],
+ ['Archivo ilegible','Se recibió Acta_firmada.pdf, sin texto legible.','Solo se puede citar la nota de Archivo. El nombre del PDF no demuestra que el acta esté firmada.','Según Archivo, la sesión se celebró el 12 de mayo. La firma sigue sin confirmar.','Hay que revisar el original y confirmar la firma.',['especifica','mantener','registrar']],
+ ['Cita que no coincide','El soporte dice «Firma en trámite». La propuesta cita «Acta firmada».','La frase citada no aparece en el soporte. FIAGA rechaza la integración completa, incluida la actualización de la fecha.','Se conserva el borrador previo. Ambos aportes siguen guardados.','Integración detenida · Se puede reintentar.',['correctas','error','lectura']]
+];
+function selectedPoolCase(){
+ const [,input,rule,answer,status,trace]=poolCases[$('poolChoice').selectedIndex];
+ return {input,rule,answer,status,trace};
+}
+function framePoolCase(trace){
+ // Encuadrar las dos ramas laterales sin perder de vista la pregunta que las origina.
+ const nodes=trace.map(key=>current.nodes[key]);
+ const x1=Math.min(...nodes.map(n=>n.x-n.w/2)),x2=Math.max(...nodes.map(n=>n.x+n.w/2));
+ magnify=1;fit();
+ magnify=Math.min(1,(viewport.clientWidth-20)/((x2-x1)*scale));
+ fit();
+ viewport.scrollTop=(nodes[0].y-62)*scale;
+ viewport.scrollLeft=(x1+x2)/2*scale+board.offsetLeft-viewport.clientWidth/2;
+ currentStop();
+}
+function showPoolCase(){
+ pick('especifica');
+ $('tryPool').setAttribute('aria-pressed','true');
+ $('pageName').textContent='Pool · Caso simulado';
+ infoBody.innerHTML='<h2>¿Qué se puede afirmar sobre el acta 17?</h2><div class="poolCase"><p>Se piden la fecha de la sesión y la confirmación de la firma.</p><dl><dt>Turno 1 · Archivo</dt><dd>«La sesión del acta 17 se celebró el 12 de mayo».</dd></dl><label for="poolChoice">Turno 2 · Secretaría</label><select id="poolChoice">'+poolCases.map(([name],i)=>'<option value="'+i+'">'+name+'</option>').join('')+'</select><div id="poolResult" aria-live="polite"></div></div><button class="nextLink" data-id="comparar">Ver la revisión del administrador →</button>';
+ const update=()=>{
+  const {input,rule,answer,status,trace}=selectedPoolCase();
+  $('poolResult').innerHTML='<p>'+input+'</p><div class="caseNote"><b>Resultado del ejemplo</b><p>'+answer+'</p></div><p>'+rule+'</p><div class="actor">'+status+'</div>';
+  selected=trace[0];highlight(selected,false,trace);
+  framePoolCase(trace);
+ };
+ $('poolChoice').onchange=update;
+ update();
+}
 
 const tabs=$('tabs'),infoBody=$('content'),paper=$('paper');
 let current,selected,step=-1,playing=false,timer,scale=1,magnify=1,drag,ignoreClick=false;
 const tiny=matchMedia('(max-width:775px)');
 const stepsByView={
- principal:[['pdf','Ingreso'],['identificar','Análisis'],['alcance','Evidencia'],['apto','Redacción'],['lectura','Revisión'],['docx','Entrega']],
+ principal:[['pdf','Ingreso'],['identificar','Análisis'],['alcance','Evidencia'],['apto','Redacción'],['soporte','Revisión'],['turnos','Aportes'],['docx','Entrega']],
+ pool:[['plan','Plan'],['turnos','Turnos'],['lectura','Lectura'],['citas','Citas'],['revision','Revisión']],
+ redaccion:[['entrada','Vigencia'],['parcial','Respuesta parcial'],['listo','Redacción'],['ficha','Revisión']],
+ entrega:[['oficio','Faltantes'],['pedir','Plan'],['tomar','Turnos'],['integrar','Integración'],['anexos','Anexos'],['doc','Descarga']],
  rag:[['punto','Inicio'],['documentos','Documental'],['normas','Normativo'],['tablas','Tabular'],['presupuesto','Lectura'],['pista','Ampliación']]
 };
-const phaseNames={inicioPlan:'ETAPA 1',canales:'ETAPA 2',fusion:'ETAPA 3'};
+const phaseNames={inicioPlan:'ETAPA 1',canales:'ETAPA 2',fusion:'ETAPA 3',plan:'01',turnos:'02',lectura:'03',citas:'04',revision:'05'};
 const laneNames={documentos:'_search_documental',normas:'_search_normative',tablas:'_search_tabular'};
 const laneOf=node=>node.y<1090||node.y>2020?'':node.x<420?'documentos':node.x>780?'tablas':'normas';
 let laneFocus='';
@@ -951,7 +1215,7 @@ const longView=id=>Object.hasOwn(stepsByView,id);
 const isMain=id=>id==='principal'||id==='resumen';
 const isRag=id=>id==='rag'||id==='rag-resumen';
 const positions={};
-let lastMain='principal',lastRag='rag',returnPage='principal',stops=[];
+let lastMain='principal',lastRag='rag',returnPage='principal',stops=[],jumped=null,poolOrigin='principal';
 function currentStop(){
  if(!current||!longView(current.id))return;
  const focusY=selected?current.nodes[selected].y:null;
@@ -960,6 +1224,9 @@ function currentStop(){
  const atEnd=!inView&&viewport.scrollTop>0&&viewport.scrollTop+viewport.clientHeight>=viewport.scrollHeight-2;
  let index=0;
  stops.forEach(([key],i)=>{if(pos>=current.nodes[key].y||atEnd)index=i});
+ // En pantallas altas, varios pasos pueden compartir el último tramo de desplazamiento.
+ if(jumped && (selected || Math.abs(viewport.scrollTop-jumped.top)>2))jumped=null;
+ if(jumped && jumped.index>=0)index=jumped.index;
  if(current.id==='rag'){
    const atLane=pos>=current.nodes.documentos.y-36&&pos<current.nodes.fusion.y-50;
    const lane=inView&&atLane?laneOf(current.nodes[selected]):laneFocus;
@@ -997,8 +1264,10 @@ function openPage(id,nodeId){
  if(longView(previous))positions[previous]={x:(viewport.scrollLeft+viewport.clientWidth/2-board.offsetLeft)/scale,y:viewport.scrollTop/scale,zoom:magnify};
  if(isMain(id))lastMain=id;
  if(isRag(id))lastRag=id;
+ if(id==='pool'&&previous&&previous!=='pool')poolOrigin=previous==='entrega'?'entrega':lastMain;
  returnPage=id==='calculo'?'rag':(id==='secop'||id==='redaccion')&&isRag(previous)?lastRag:lastMain;
- pause();step=-1;selected=null;info.hidden=true;current=pages[id]||pages.principal;magnify=1;
+ if(id==='pool')returnPage=poolOrigin;
+ pause();step=-1;selected=null;jumped=null;info.hidden=true;current=pages[id]||pages.principal;magnify=1;
  const {edges,nodes,w,h,name}=current;
  const wires=edges.map((edge,i)=>'<g id="edge-'+i+'" class="wire"><path d="'+pathOf(edge)+'" marker-end="url(#arrow)"/></g>').join('');
  const badges=edges.map(({tag,x,y,from,to},i)=>tag?'<span id="tag-'+i+'" class="badge" style="left:'+x+'px;top:'+(y-(from==='b'&&to==='t'?3:0))+'px">'+tag+'</span>':'').join('');
@@ -1007,7 +1276,7 @@ function openPage(id,nodeId){
   const sym=['choice','exit','fork','phase'].includes(kind)||tools.startsWith('js ')?'':tools.split(' ')[0];
   const label=title(node),jump=link?'<button class="jump" data-open="'+link+'" title="Abrir '+pages[link].name+'" aria-label="Abrir '+pages[link].name+'">'+(link==='calculo'?'Cálculo<br>exacto ↗':'↗')+'</button>':'';
   const phase=kind==='phase'?'<span class="phaseNum">'+phaseNames[id]+'</span>':'';
-  const sub=kind==='lane'?'<small>'+laneNames[id]+'</small>':'';
+  const sub=node.caption?'<small>'+node.caption+'</small>':kind==='lane'?'<small>'+laneNames[id]+'</small>':'';
   return '<div id="node-'+id+'" class="node '+kind+'" style="left:'+(x-w/2)+'px;top:'+(y-h/2)+'px;width:'+w+'px;height:'+h+'px"><button class="select" data-id="'+id+'" aria-pressed="false" aria-label="'+label+'">'+phase+(sym?mark(sym):'')+'<span>'+name+sub+'</span></button>'+jump+'</div>';
  }).join('');
  board.style.width=w+'px';board.style.height=h+'px';
@@ -1015,6 +1284,8 @@ function openPage(id,nodeId){
  viewport.setAttribute('aria-label',name);
  document.title='FIAGA · '+name;
  $('ragIndex').hidden=id!=='rag';
+ $('poolIndex').hidden=id!=='pool';
+ for(const b of $('poolIndex').querySelectorAll('button'))b.setAttribute('aria-pressed','false');
  $('levels').hidden=!isMain(id)&&!isRag(id);
  $('levels').children[0].dataset.open=isRag(id)?'rag':'principal';
  $('levels').children[1].dataset.open=isRag(id)?'rag-resumen':'resumen';
@@ -1023,7 +1294,7 @@ function openPage(id,nodeId){
  $('sections').innerHTML=stops.map(([key,name],i)=>'<button class="'+(laneNames[key]?'lanePick':'')+'" data-stop="'+key+'">'+(id==='rag'?'':'<small>0'+(i+1)+'</small>')+name+'</button>').join('');
  $('hint').hidden=longView(id);$('sections').hidden=!longView(id);
  $('sections').setAttribute('aria-label','Ir a una etapa de '+name);
- $('back').hidden=isMain(id);$('back').title=isRag(returnPage)?'Volver al RAG':'Volver al flujo principal';
+ $('back').hidden=isMain(id);$('back').title=returnPage==='entrega'?'Volver a Revisión y entrega':isRag(returnPage)?'Volver al RAG':'Volver al flujo principal';
  $('back').setAttribute('aria-label',$('back').title);
  for(const b of tabs.children){
    if(b.dataset.open===(isMain(id)?'principal':isRag(id)||id==='calculo'?'rag':id)){b.setAttribute('aria-current','page');b.scrollIntoView({block:'nearest',inline:'nearest'})}
@@ -1059,10 +1330,10 @@ function changeZoom(by,x=viewport.clientWidth/2,y=viewport.clientHeight/2){
 function showAll(){
  magnify=1;fit();magnify=Math.min(viewport.clientWidth/current.w,viewport.clientHeight/current.h,1.5)/scale;fit(true);
 }
-function highlight(id,route=false){
+function highlight(id,route=false,trace=null){
  const related=new Set([id]);
  current.edges.forEach(({a,b},i)=>{
-  const touch=route?(a===current.route[step-1]&&b===id||a===id&&b===current.route[step+1]):a===id||b===id;
+  const touch=trace?trace.some((key,j)=>key===a&&trace[j+1]===b):route?(a===current.route[step-1]&&b===id||a===id&&b===current.route[step+1]):a===id||b===id;
   if(touch){related.add(a);related.add(b)}
   const el=$('edge-'+i),line=el.firstElementChild,tag=$('tag-'+i);
   for(const entry of [el,tag])if(entry){entry.classList.toggle('dim',!!id&&!touch);entry.classList.toggle('lit',touch)}
@@ -1083,18 +1354,25 @@ function focusNode(id){
 }
 function pick(id,route=false){
  const oldScale=scale,oldY=viewport.scrollTop,oldX=viewport.scrollLeft,oldWidth=viewport.clientWidth;
+ const leavingCase=current.id==='pool'&&!info.hidden&&!!$('poolChoice');
+ if(leavingCase)magnify=1;
  if(!route){pause();step=-1}
  selected=id||null;
  info.hidden=!id;
+ if(current.id==='pool')for(const b of $('poolIndex').querySelectorAll('button'))b.setAttribute('aria-pressed',String(!!id&&b.dataset.id===id));
  if(id){
   const item=current.nodes[id],dest=current.edges.filter(edge=>edge.a===id);
   const jump=item.link?'<button class="go" data-open="'+item.link+'">Abrir '+pages[item.link].name+' <span>↗</span></button>':'';
   const links=dest.map(({b,tag})=>'<button class="nextLink" data-id="'+b+'"><span>'+(tag?'<b>'+tag+' · </b>':'')+title(current.nodes[b])+'</span> →</button>').join('');
   const tools=item.tools.split(' ').map(k=>'<span class="system">'+mark(k)+tech[k][0]+'</span>').join('');
-  const files=refs[item.key][1].split(' ').map(f=>'<a href="../../src/pqrs_claro/'+f+'.py" target="_blank" rel="noopener">'+f+'.py ↗</a>').join('');
+  const files=refs[item.key][1].split(' ').map(f=>{
+   const source=f.endsWith('.js')?'static/recorrido/'+f:f+'.py';
+   return '<a href="../../src/pqrs_claro/'+source+'" target="_blank" rel="noopener">'+source.split('/').pop()+' ↗</a>';
+  }).join('');
   $('pageName').textContent=current.name+(route?' · Ejemplo':'');
-  const actor=item.actor?'<div class="actor">'+item.actor+'</div>':'';
-  const sample=route&&current.id==='rag'&&ragExample[id]?'<div class="caseNote"><b>Ejemplo simulado · Contrato 104-2024</b><p>'+ragExample[id]+'</p></div>':'';
+  const model=current.id==='pool'&&item.kind==='role ia'?'<br>Modelo predeterminado · GPT-6 Luna':'';
+  const actor=item.actor?'<div class="actor">'+item.actor+model+'</div>':'';
+  const sample=route&&current.id==='rag'&&ragExample[id]?'<div class="caseNote"><b>Ejemplo simulado · Contrato 104-2024</b><p>'+ragExample[id]+'</p></div>':route&&current.id==='pool'?poolExample(id):'';
   infoBody.innerHTML='<h2>'+title(item)+'</h2>'+actor+sample+'<p>'+item.body+'</p>'+jump+(links?'<h3>Siguiente paso</h3>'+links:'')+'<h3>Tecnologías</h3><div class="pair">'+tools+'</div><details><summary>Archivos del proyecto</summary><div class="files">'+files+'</div></details>';
   const storageLinks=storageForNode(item);
   if(storageLinks)infoBody.querySelector('details').insertAdjacentHTML('beforebegin',storageLinks);
@@ -1103,7 +1381,7 @@ function pick(id,route=false){
  highlight(id,route);fit();
  if(longView(current.id)){
   viewport.scrollTop=oldY/oldScale*scale;
-  if(oldWidth!==viewport.clientWidth)viewport.scrollLeft=(current.w*scale-viewport.clientWidth)/2;
+  if(leavingCase||oldWidth!==viewport.clientWidth)viewport.scrollLeft=(current.w*scale-viewport.clientWidth)/2;
   else viewport.scrollLeft=oldX;
  }
  if(id)focusNode(id);currentStop();updateControls();
@@ -1122,7 +1400,7 @@ function advance(i){
  else if(playing)timer=setTimeout(()=>advance(step+1),3400);
 }
 function go(id){
- if(location.hash==='#'+id)openPage(id);
+ if(location.hash==='#'+id)loadPage();
  else location.hash=id;
 }
 tabs.innerHTML=Object.values(pages).filter(p=>!p.id.endsWith('resumen')&&p.id!=='calculo').map(p=>'<button data-open="'+p.id+'">'+p.name+'</button>').join('')+'<button data-open="datos">Datos y SQL</button>';
@@ -1136,13 +1414,23 @@ function jumpToStop(key){
  }
  viewport.scrollTop=(target.y-54)*scale;
  viewport.scrollLeft=target.x*scale+board.offsetLeft-viewport.clientWidth/2;
+ jumped={top:viewport.scrollTop,index:stops.findIndex(([id])=>id===key)};
  currentStop();
 }
 $('app').addEventListener('click',ev=>{
  if(ignoreClick){ignoreClick=false;return}
  const b=ev.target.closest('button');
- if(b?.dataset.stop)jumpToStop(b.dataset.stop);
- else if(b?.dataset.open)go(b.dataset.open);
+ if(b?.id==='tryPool'){if(b.getAttribute('aria-pressed')==='true')pick(null);else showPoolCase()}
+ else if(b?.dataset.stop)jumpToStop(b.dataset.stop);
+ else if(b?.dataset.open){
+  const target=b.dataset.open;
+  const from=b.closest('.node')?.querySelector('[data-id]')?.dataset.id||selected;
+  const section=!tabs.contains(b)&&(
+    target==='pool'&&({pedir:'plan',ajuste:'plan',tomar:'turnos',integrar:'lectura'})[from]||
+    target==='entrega'&&({directo:'final',anexos:'anexos',oficio:'doc',docx:'doc',fin:'doc',ficha:'oficio'})[from]
+  );
+  go(section?target+'/'+section:target);
+ }
  else if(b?.dataset.id)pick(b.dataset.id===selected?null:b.dataset.id);
  else if(!b&&viewport.contains(ev.target)&&selected)pick(null);
 });
@@ -1169,6 +1457,7 @@ viewport.addEventListener('pointermove',ev=>{
 viewport.addEventListener('lostpointercapture',()=>{drag=null;viewport.classList.remove('grabbing');setTimeout(()=>ignoreClick=false,0)});
 document.addEventListener('keydown',ev=>{
  if(!dataPane.hidden){if(ev.key==='Escape')dismissData();return}
+ if(ev.target.matches?.('select,input,textarea'))return;
  if(ev.altKey||ev.ctrlKey||ev.metaKey)return;
  if(ev.key==='Escape')pick(null);
  if(ev.key==='ArrowRight')$('next').click();
@@ -1406,6 +1695,7 @@ const dataByStep={
  confirmar:'intake_reviews case_source_collections',scope:'case_source_collections collections',rag:'source_runs sources',
  ragplan:'case_source_collections collections',ragids:'document_entities document_dossiers',ragdocs:'document_text_meta document_blocks',ragnorm:'norm_documents norm_units',ragrows:'workbook_sheets sheet_rows',ragaccess:'documents document_locations',ragapi:'sheet_rows workbook_sheets',library:'sources source_collections',raggraph:'source_checkpoints.checkpoints source_runs',ragcit:'source_runs source_snapshot_links',ragend:'source_runs verifications',verify:'ocr_vision_cache document_pages',gap:'source_runs',follow:'source_runs',audit:'source_runs',lector:'source_runs',citas:'source_runs verifications',
  planPool:'case_pool managers',turnoPool:'case_pool case_pool_files',integrarPool:'case_pool_work_results case_pool_files',cotejoPool:'case_pool case_pool_files',seleccion:'case_pool case_pool_files',
+ sugerenciaPool:'case_pool',publicarPool:'case_pool managers',colaPool:'case_pool case_pool_progress case_pool_files',citaPool:'case_pool case_pool_files draft_checkpoints.checkpoints',
  respaldo:'sources preparations review_requests',parcialDocs:'source_runs source_provenance_cache review_requests',partial:'draft_runs review_requests',oficial:'source_runs draft_runs',traza:'source_provenance_cache source_snapshots',
  comparacion:'source_runs sheet_rows',secopConsulta:'source_runs',cacheHoja:'workbook_sheets sheet_rows',informe:'sheet_rows source_runs',
  borrador:'draft_runs review_requests',draftgate:'preparations draft_runs',repair:'draft_runs',revision:'review_requests response_readings',aprobar:'case_pool review_approvals',human:'response_readings',pool:'case_pool case_pool_files',aportes:'case_pool case_pool_files',anexos:'case_pool_files',oficio:'case_pool office_runs',zip:'case_pool case_pool_files'
@@ -1827,7 +2117,7 @@ function openData(path){
  $('app').classList.add('dataView');dataPane.hidden=false;drawer.hidden=true;
  drawer.classList.toggle('panelMap',mode==='relaciones');
  drawer.classList.toggle('panelOrg',mode==='organizacion');
- $('levels').hidden=true;$('ragIndex').hidden=true;$('dbFoot').hidden=mode!=='relaciones';
+ $('levels').hidden=true;$('ragIndex').hidden=true;$('poolIndex').hidden=true;$('dbFoot').hidden=mode!=='relaciones';
  for(const b of tabs.children){if(b.dataset.open==='datos'){b.setAttribute('aria-current','page');b.scrollIntoView({block:'nearest',inline:'nearest'})}else b.removeAttribute('aria-current')}
  for(const b of $('dbNav').querySelectorAll('button'))b.toggleAttribute('aria-current',b.dataset.open===(mode==='organizacion'?'datos':'datos/'+mode));
  $('snapshotLabel').textContent=fileCount(storedFiles)+' archivos SQLite · 25 dic 2026';
@@ -1893,11 +2183,13 @@ function loadPage(){
  const [key,stop]=location.hash.slice(1).split('/');
  if(key==='datos'){openData(location.hash.slice(1));return}
  openPage(Object.hasOwn(pages,key)?key:'principal');
+ if(key==='pool'&&stop==='caso'){showPoolCase();return}
  if(longView(current.id)&&stop&&Object.hasOwn(current.nodes,stop))jumpToStop(stop);
 }
 window.addEventListener('hashchange',loadPage);
 window.addEventListener('resize',()=>{
  if(!current){queueDb();return}
+ if(current.id==='pool'&&!info.hidden&&$('poolChoice')){framePoolCase(selectedPoolCase().trace);return}
  const y=viewport.scrollTop/scale;
  fit(true);
  viewport.scrollTop=y*scale;
