@@ -93,6 +93,35 @@ def _pdf_origin(rec, tags, config, root, path):
     return None
 
 
+def _registered_original(db, sha, size, original):
+    """El manifiesto identifica el PDF. Solo el catálogo autoriza su ubicación."""
+    if not original.is_absolute() or type(size) is not int:
+        return None
+    original = original.resolve(strict=True)
+    rows = db.execute(
+        """SELECT r.base_path, l.storage_path FROM documents d
+           JOIN document_locations l ON l.doc_id=d.doc_id AND l.is_active=1
+           JOIN storage_roots r ON r.root_id=l.root_id AND r.is_readonly=1
+           WHERE d.sha256=? AND d.doc_id=? AND d.bytes=? AND d.ext='.pdf'
+             AND d.case_id IS NULL AND r.connector_type='espejo_z_pg'""",
+        (sha, doc_id_from_sha256(sha), size),
+    )
+    for base, storage in rows:
+        rel = Path(storage or "")
+        if rel.anchor or ".." in rel.parts or rel.suffix.lower() != ".pdf":
+            continue
+        if not base or not Path(base).is_absolute():
+            continue
+        try:
+            archive = Path(base).resolve(strict=True)
+            path = (archive / rel).resolve(strict=True)
+        except (OSError, RuntimeError):
+            continue  # Una copia ausente no invalida otra ubicación activa.
+        if path == original and path.is_relative_to(archive) and path.suffix.lower() == ".pdf":
+            return _read(path, size, sha)
+    return None
+
+
 def _projection(db, rec, root, tags):
     """Reconstruir el vínculo del extracto al PDF sin exponer la ruta del archivo."""
     if (
@@ -120,16 +149,7 @@ def _projection(db, rec, root, tags):
         or any(row[k] != tags[k] for k in ("original_sha256", "scope", "ranges", "pages"))
     ):
         return None
-    # La ruta indicada por el manifiesto debe pertenecer a una raíz de archivo
-    # institucional, con el nombre derivado de su propia huella.
-    part = "P3" if tags["scope"] == "possession" else "sin_prioridad"
-    original = Path(row["original_path"]).resolve(strict=True)
-    for (base,) in db.execute(
-        "SELECT base_path FROM storage_roots WHERE connector_type='espejo_z_pg' AND is_readonly=1"
-    ):
-        if original == Path(base).resolve() / part / sha[:2] / (sha + ".pdf"):
-            return _read(original, row["original_bytes"], sha)
-    return None
+    return _registered_original(db, sha, row["original_bytes"], Path(row["original_path"]))
 
 
 def _matches_projection(text, tags, pdf):

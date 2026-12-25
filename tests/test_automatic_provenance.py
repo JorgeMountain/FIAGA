@@ -37,6 +37,8 @@ def corpus(tmp_path, kind="archive", text=LINE):
         raw = doc.tobytes()
     sha = hashlib.sha256(raw).hexdigest()
     binary = root / "P3" / sha[:2] / (sha + ".pdf")
+    if kind == "projection":
+        binary = root / "actos" / "2024" / "original.pdf"
     binary.parent.mkdir(parents=True)
     binary.write_bytes(raw)
     path = binary
@@ -55,6 +57,19 @@ def corpus(tmp_path, kind="archive", text=LINE):
                 connector_type=connector,
                 base_path=str(root),
             )
+            original = SourceRecord(
+                sha256=sha,
+                bytes=len(raw),
+                ext=".pdf",
+                logical_path=binary.name,
+                original_filename=binary.name,
+                collection_id="archivo",
+                storage_path=str(binary.relative_to(root)),
+                sensitivity=sensitivity,
+            )
+            run = catalog.start_ingest_run("originales")
+            stats = catalog.upsert_records(root_id="originales", run_id=run, records=[original])
+            catalog.finish_ingest_run(run, "originales", stats, status="completed")
             root = tmp_path / "extractos"
             root.mkdir()
             family, connector = "institutional_act", "local_folder"
@@ -159,6 +174,53 @@ def test_only_cache_extraction_after_fresh_hash_and_scope(tmp_path, monkeypatch,
     src.write_bytes(b"x" * stat.st_size)
     os.utime(src, ns=(stat.st_atime_ns, stat.st_mtime_ns))
     assert fresh.provenance_receipt(CASE, row) is None
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "DELETE FROM document_locations WHERE root_id='originales'",
+        "UPDATE document_locations SET is_active=0 WHERE root_id='originales'",
+        "UPDATE storage_roots SET is_readonly=0 WHERE root_id='originales'",
+        "UPDATE storage_roots SET connector_type='local_folder' WHERE root_id='originales'",
+        "UPDATE documents SET sha256=lower(hex(randomblob(32))) WHERE ext='.pdf'",
+        "UPDATE documents SET bytes=bytes+1 WHERE ext='.pdf'",
+        "UPDATE documents SET case_id='otro' WHERE ext='.pdf'",
+    ],
+)
+def test_original_registration_is_required_even_after_a_cache_hit(tmp_path, change):
+    lib, _, row = corpus(tmp_path, "projection")
+    assert lib.provenance_receipt(CASE, row)
+    with closing(sqlite3.connect(lib.corpus.master_db)) as db:
+        assert db.execute(change).rowcount == 1
+        db.commit()
+    assert lib.provenance_receipt(CASE, row) is None
+
+
+@pytest.mark.parametrize("location", ["otra.pdf", "../fuera.pdf", "absoluta"])
+def test_manifest_cannot_substitute_an_identical_copy_or_escape_root(tmp_path, location):
+    lib, original, row = corpus(tmp_path, "projection")
+    assert lib.provenance_receipt(CASE, row)
+    path = tmp_path / "archivo" / location
+    if location == "absoluta":
+        location = str(original)
+    else:
+        path.write_bytes(original.read_bytes())
+    if location != str(original):
+        # Una copia dentro de la raíz sin registrar y una fuera de ella con
+        # una ruta relativa manipulada deben fallar incluso con igual huella.
+        manifest = tmp_path / "extractos.jsonl"
+        rec = json.loads(manifest.read_text("utf-8"))
+        rec["original_path"] = str(path)
+        manifest.write_text(json.dumps(rec), encoding="utf-8")
+    if location != "otra.pdf":
+        with closing(sqlite3.connect(lib.corpus.master_db)) as db:
+            db.execute(
+                "UPDATE document_locations SET storage_path=? WHERE root_id='originales'",
+                (location,),
+            )
+            db.commit()
+    assert lib.provenance_receipt(CASE, row) is None
 
 
 def test_proof_cannot_be_reused_after_content_version_or_permission_changes(tmp_path):
