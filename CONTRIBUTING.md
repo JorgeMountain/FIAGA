@@ -1,35 +1,40 @@
-# Colaborar con PQRS Claro
+# Colaborar con FIAGA
 
-Empieza por el [README](README.md), la [guía de entrega](docs/ENTREGA.md) y el
-[mapa del código](docs/GUIA_PARA_ENTENDER_Y_COLABORAR.md). El repositorio principal
-es `pqrs-claro`; no necesitas los otros proyectos de la carpeta AgenteO.
+Empieza por el [primer arranque](docs/instalacion/INICIO.md) y la [práctica sin IA](docs/desarrollo/AULA_ABIERTA.md). El [mapa de módulos](docs/arquitectura/ARQUITECTURA.md) y el [recorrido de una PQRS](docs/flujos/EXPEDIENTE.md) permiten seguir una operación desde la pantalla hasta sus datos. El paquete Python conserva el nombre `pqrs_claro`.
+
+## Preparar una rama
+
+La rama predeterminada es `main`. `master` es una referencia histórica de solo lectura. Los cambios en `main` se integran por pull request (PR). Antes de cambiar de rama comprueba que has guardado tus cambios locales.
+
+```powershell
+git status --short --branch
+git fetch origin
+git switch main
+git pull --ff-only origin main
+git switch -c docs/guia-de-ejemplo
+```
+
+Sustituye el nombre del ejemplo por una descripción breve. Usa `docs/` para guías, `feat/` para funcionalidades, `fix/` para correcciones y `test/` para pruebas. Si tu clon antiguo señala a `master` como rama remota predeterminada, actualiza esa referencia con `git remote set-head origin -a` después de `git fetch origin`.
 
 ## Entorno de desarrollo
 
-Instala las dependencias con `scripts/setup.ps1` y configura credenciales propias
-en `.env.local`. Para probar en el equipo donde ya existe una instalación, usa
-otra carpeta de datos y un puerto libre:
+Instala las dependencias con `.\scripts\setup.ps1`. El control de arranque y la práctica local funcionan sin claves. Para trabajar en un equipo que ya tiene expedientes, separa los datos y el corpus y usa un puerto libre.
 
 ```powershell
 $env:PQRS_CLARO_DATA_DIR = Join-Path $PWD 'output/qa/mi-cambio'
+$env:PQRS_CLARO_CORPUS_DIR = Join-Path $env:PQRS_CLARO_DATA_DIR 'corpus'
 .\scripts\start.ps1 -Port 8782
 ```
 
-La variable de datos se lee del entorno del proceso, no de `.env.local`. Las
-pruebas automatizadas ya usan sus propios directorios temporales. Un segundo
-puerto con el mismo directorio seguiría trabajando sobre los mismos expedientes.
+Los valores del proceso tienen prioridad sobre los de `.env.local`. Dos instancias que usan el mismo directorio comparten expedientes incluso en puertos distintos.
 
 ## Cambios y validación
 
-1. Crea una rama con un nombre que describa el cambio.
-2. Localiza la pantalla, ruta API, servicio y persistencia implicados. El mapa de
-   módulos está en `docs/GUIA_PARA_ENTENDER_Y_COLABORAR.md`.
-3. Conserva los originales, las revisiones y la confirmación humana. Navegar a
-   una etapa guardada debe recuperar su resultado, sin volver a ejecutar IA.
-4. Ejecuta las comprobaciones correspondientes al cambio. Para lógica de flujo,
-   usa datos ficticios y dobles explícitos de proveedores. Para interfaz, comprueba
-   también el comportamiento en navegador y en una ventana estrecha.
-5. Describe el comportamiento resultante y la validación en el commit o PR.
+1. Localiza la pantalla, la ruta de API, el servicio y las [relaciones entre datos](docs/bases-de-datos/MODELO.md) del cambio.
+2. Conserva los originales, las revisiones y la confirmación humana. Comprueba que volver a una etapa guardada recupera su resultado sin repetir llamadas de IA.
+3. Para cambios de interfaz, comprueba la navegación en escritorio y en una ventana estrecha. Para cambios en búsqueda, usa primero las [15 PQRS ficticias](docs/evaluaciones/BENCHMARK_RAG.md). Las [73 consultas de referencia](docs/evaluaciones/README.md) requieren el corpus y la muestra autorizados.
+4. Si modificas una guía, revisa sus enlaces y su índice, ejecuta los ejemplos locales y distingue las pruebas con coste. Mantén las instrucciones anteriores en el [archivo histórico](docs/historico/README.md).
+5. Para comprobar el código completo en Windows, instala Node.js y Google Chrome además de las dependencias del proyecto. Las pruebas usan datos temporales y dobles de los proveedores.
 
 ```powershell
 .\scripts\test.ps1
@@ -51,5 +56,11 @@ licencia y ejemplos ficticios. Revisa `git diff --cached` antes de publicar.
 Guarda los informes y capturas de trabajo en `output/qa/`; los ensayos desechables
 pueden ir en `tmp/`. No incluyas `.env.local`, claves, tokens Gmail, bases SQLite,
 originales de expedientes ni copias de bibliotecas. `.env.example` contiene opciones
-vacías o de ejemplo. La [guía de entrega](docs/ENTREGA.md) explica cómo separar la
+vacías o de ejemplo. La [guía de entrega](docs/instalacion/ENTREGA.md) explica cómo separar la
 transferencia del código de una eventual migración de datos autorizada.
+
+## Publicar y revisar
+
+Prepara solo los archivos de tu cambio y revisa `git diff --cached` y `git diff --cached --check` antes de crear el commit. Publica tu rama con `git push -u origin HEAD` y abre un [PR hacia `main`](https://github.com/JorgeMountain/FIAGA/compare). Explica el resultado esperado, las pruebas realizadas y los límites de lo que verificaste.
+
+Revisa los resultados de [GitHub Actions](.github/workflows/fiaga.yml) y resuelve las conversaciones pendientes antes de integrar. La protección de `main` exige un PR y permite que una persona que trabaja sola lo integre sin una aprobación adicional. Después de la integración, elimina la rama de trabajo si ya no contiene cambios pendientes. El [registro histórico de ramas](docs/historico/RAMAS.md) permite consultar los cortes anteriores.
