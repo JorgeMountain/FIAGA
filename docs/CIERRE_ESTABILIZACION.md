@@ -13,7 +13,20 @@ Antes de activar el código en un catálogo anterior, cotejar las huellas de los
 3. Comprobar que ninguna ubicación previa quedó inactiva y que los originales de custodia carecen de pasajes recuperables. Verificar integridad y regenerar los índices vinculados a la firma del catálogo antes de activar la copia. Mantener una copia anterior operativa, incluidas sus raíces externas.
 4. Revalidar las citas, las denegaciones por ámbito, la cobertura y las búsquedas de referencia. El código y las bases de trabajo se distribuyen por separado.
 
-En el corte del piloto faltaba registrar un original de nombramiento. El acta de posesión ya tenía ubicación. De cinco constancias previas, la validación estricta conservó cuatro contra el catálogo intacto. En una copia temporal del maestro, registrar el original de custodia recuperó la quinta. La reproducción local de las evidencias guardadas mantuvo las citas de cuatro párrafos en tres de seis puntos, todos con verificaciones abiertas. Este ensayo no mide latencia ni respuestas nuevas y no modificó el catálogo activo.
+En el corte del piloto faltaba registrar un original de nombramiento. El acta de posesión ya tenía ubicación. De cinco constancias previas, la validación estricta conservó cuatro contra el catálogo intacto. Registrar el original de custodia recuperó la quinta. La reproducción local de las evidencias guardadas mantuvo las citas de cuatro párrafos en tres de seis puntos, todos con verificaciones abiertas. Este ensayo no mide latencia ni respuestas nuevas.
+
+### Reproducir el registro de custodia
+
+Usar una carpeta de trabajo nueva. Identificar el `doc_id` del extracto institucional ya catalogado y comprobar el asiento del manifiesto contra el inventario del archivo. En PowerShell, con las rutas y el identificador definidos para la instalación, ejecutar desde la raíz del proyecto.
+
+```powershell
+$copia = Join-Path $trabajo "corpus"
+python -m scripts.wave2 snapshot $copia --source $origen
+python -m scripts.install_institutional $trabajo --custody-doc $idExtracto --inventory $inventario
+python -m scripts.wave2 verify $copia
+```
+
+El inventario debe contener `binarios` y `procedencias`. El comando requiere una ubicación de archivo inequívoca y coteja los bytes y las líneas contra el PDF. Rechaza un original ya registrado o un destino activo, enlazado o ya indexado. Se debe observar un alta, cero bajas y cero errores. Si falla, conservar el origen activo e investigar la copia. Completar los pasos 3 y 4 antes de cambiar la configuración. El repositorio contiene el procedimiento y las pruebas sintéticas. Los binarios, las rutas de cada instalación y los catálogos permanecen locales.
 
 ## Límites de la redacción parcial
 

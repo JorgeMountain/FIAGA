@@ -22,13 +22,14 @@ from pqrs_claro.corpus_text import (
 from pqrs_claro.review_service import ReviewService
 from pqrs_claro.source_assessment import OpenAISourceAssessor, _SourceSelection
 from pqrs_claro.source_library import SourceLibrary
+from scripts.install_institutional import register_original
 
 COL = "evidencia-institucional"
 CASE = "caso-ficticio"
 LINE = "El evento academico se realizara en el auditorio de la Facultad de Artes."
 
 
-def corpus(tmp_path, kind="archive", text=LINE):
+def corpus(tmp_path, kind="archive", text=LINE, *, registered=True):
     directory = tmp_path / "corpus"
     directory.mkdir(parents=True)
     root = tmp_path / "archivo"
@@ -67,9 +68,10 @@ def corpus(tmp_path, kind="archive", text=LINE):
                 storage_path=str(binary.relative_to(root)),
                 sensitivity=sensitivity,
             )
-            run = catalog.start_ingest_run("originales")
-            stats = catalog.upsert_records(root_id="originales", run_id=run, records=[original])
-            catalog.finish_ingest_run(run, "originales", stats, status="completed")
+            if registered:
+                run = catalog.start_ingest_run("originales")
+                stats = catalog.upsert_records(root_id="originales", run_id=run, records=[original])
+                catalog.finish_ingest_run(run, "originales", stats, status="completed")
             root = tmp_path / "extractos"
             root.mkdir()
             family, connector = "institutional_act", "local_folder"
@@ -89,6 +91,7 @@ def corpus(tmp_path, kind="archive", text=LINE):
                 doc_date="2024-01-01",
                 original_path=str(binary),
                 original_bytes=len(raw),
+                source_row=8,
             )
             root.with_suffix(".jsonl").write_text(json.dumps(row), encoding="utf-8")
         if kind == "norm":
@@ -221,6 +224,44 @@ def test_manifest_cannot_substitute_an_identical_copy_or_escape_root(tmp_path, l
             )
             db.commit()
     assert lib.provenance_receipt(CASE, row) is None
+
+
+def test_register_only_audited_original_without_making_it_searchable(tmp_path):
+    from pqrs_claro.corpus_vectors import _stamp
+
+    lib, binary, row = corpus(tmp_path, "projection", registered=False)
+    folder = lib.corpus.master_db.parent
+    base = tmp_path / "previous"
+    base.mkdir()
+    (folder / "origen.json").write_text(json.dumps(dict(stamp=_stamp(base), source=str(base))))
+    audit = tmp_path / "audit.sqlite"
+    sha = hashlib.sha256(binary.read_bytes()).hexdigest()
+    original = doc_id_from_sha256(sha)
+    with closing(sqlite3.connect(audit)) as db:
+        db.executescript("""
+            CREATE TABLE binarios(sha256,ruta_destino,bytes,extension,presente,coincide_tamano,
+                                  sensible);
+            CREATE TABLE procedencias(sha256,id,aprobado,sensible);
+        """)
+        db.execute("INSERT INTO binarios VALUES (?,?,?,'pdf',1,1,0)",
+                   (sha, str(binary), binary.stat().st_size))
+        db.execute("INSERT INTO procedencias VALUES (?,8,0,0)", (sha,))
+        db.commit()
+        with pytest.raises(ValueError, match="inventario"):
+            register_original(folder, audit, row["source_id"])
+        assert lib.provenance_receipt(CASE, row) is None
+        db.execute("UPDATE procedencias SET aprobado=1")
+        db.commit()
+    stats = register_original(folder, audit, row["source_id"])
+    assert stats["docs_new"] == 1 and stats["locations_deactivated"] == 0
+    assert lib.provenance_receipt(CASE, row)["origin"] == "institutional_extract"
+    assert "custodia-originales" not in lib.corpus.collection_ids()
+    assert not lib.corpus.has_source(original)
+    for method in (lib.corpus.original, lib.corpus.get):
+        with pytest.raises(KeyError):
+            method(original, CASE, ["custodia-originales"])
+    with pytest.raises(ValueError, match="ya existe"):
+        register_original(folder, audit, row["source_id"])
 
 
 def test_proof_cannot_be_reused_after_content_version_or_permission_changes(tmp_path):
