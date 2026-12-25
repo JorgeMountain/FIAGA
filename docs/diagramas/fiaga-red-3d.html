@@ -278,18 +278,18 @@ main{flex-direction:column}#detail{padding:15px 18px}h2{font-size:20px}#guide{pa
 </dialog>
 <dialog id="about" aria-labelledby="aboutTitle">
   <header><h2 id="aboutTitle">Versión de trabajo</h2><button class="square" id="close" aria-label="Cerrar" data-i="x"></button></header>
-  <p>Esta variante reúne los pasos del expediente, sus agentes y los servicios que usan. Incluye la revisión de listados interadministrativos y la descarga de anexos de la copia local del 22 de diciembre de 2026.</p>
+  <p>Esta variante reúne el expediente, sus agentes y los servicios de la copia local del 25 de diciembre de 2026. Incluye la búsqueda por campos y la revisión de aportes y anexos por petición.</p>
   <dl>
-    <div><dt>Rama y base</dt><dd><code>feat/unified-corpus-rag</code><br><code>6c27a95</code> + cambios locales</dd></div>
+    <div><dt>Código de referencia</dt><dd><code>main</code> · <code>c1ae65f</code></dd></div>
     <div><dt>Aplicación</dt><dd>pqrs-claro 0.1.0 · Python 3.12</dd></div>
     <div><dt>Modelo configurado</dt><dd>OpenAI · <code>gpt-6-luna</code></dd></div>
     <div><dt>Clasificación</dt><dd>OpenAI. JEV es una alternativa.</dd></div>
-    <div><dt>Recuperación</dt><dd><code>auto → unified_v2</code><br>Motor <code>unified_v2.1</code></dd></div>
-    <div><dt>Apoyos habilitados</dt><dd>Planificación y reordenación por IA, cotejo visual de OCR y lectura independiente.</dd></div>
+    <div><dt>Recuperación</dt><dd><code>auto → unified_v2</code><br>Motor <code>unified_v3.6</code></dd></div>
+    <div><dt>Apoyos de esta instalación</dt><dd>Planificación y reordenación por IA, cotejo visual de OCR y lectura independiente.</dd></div>
     <div><dt>Concurrencia</dt><dd>Hasta 5 lecturas de fuentes y 3 redacciones en paralelo.</dd></div>
-    <div><dt>Borradores</dt><dd>Se permiten con respaldo y ciertos avisos abiertos. La aprobación mantiene sus controles.</dd></div>
+    <div><dt>Borradores</dt><dd>En esta instalación se permiten con respaldo y ciertos avisos abiertos. La aprobación mantiene sus controles.</dd></div>
   </dl>
-  <p>Los valores de configuración corresponden a la lectura de <code>Settings.load()</code> del 21 de diciembre a las 23:46 en Colombia. La ejecución de cada función depende de la petición, las fuentes y la disponibilidad del proveedor.</p>
+  <p>La aplicación lee su configuración mediante <code>Settings.load()</code>. La ejecución de cada función depende de la petición, las fuentes y la disponibilidad del proveedor.</p>
   <p>Es una guía estática. Puedes explorarla sin iniciar FIAGA. El ejemplo es ficticio y el diagrama funciona sin conexión. Los enlaces de código apuntan a esta carpeta del proyecto.</p>
 </dialog>
 <script>
@@ -366,37 +366,37 @@ node(F,'id',2,0,'a','list','Identificación','Una o más peticiones',
 'Páginas cotejadas y preanálisis aprobado.','Peticiones con tipo y referencias. Solo se preparan si todas siguen la ruta Continuar.',
 'LangGraph|OpenAI|Pydantic','workflow.py identification.py petition_classification.py intake_service.py','ia.id');
 node(F,'rag',3,0,'d','search','Fuentes y RAG','Búsqueda por petición',
-'FIAGA recupera pasajes del corpus y de la biblioteca autorizada para fundamentar la respuesta. Eso es RAG. Si una petición exige contrastar un contrato público, también puede consultar SECOP II en paralelo.',
-'Petición confirmada, contexto, permisos y fecha de referencia.','Hasta 24 pasajes candidatos por petición en la primera búsqueda.',
+'FIAGA busca los datos de cada petición en documentos, artículos, hojas de cálculo y soportes autorizados. Si hay referencias contractuales, puede consultar SECOP II en paralelo. El lector contrasta qué campos respalda cada fuente.',
+'Petición confirmada, contexto, permisos y fecha de referencia.','Una selección de hasta 24 pasajes por ronda, según la complejidad de la petición.',
 'UnifiedRetriever|SQLite FTS5|BM25|SECOP II','source_service.py source_search.py unified_retriever.py secop_preparation.py','fuentes.pregunta');
 node(F,'citas',3,1,'a','check','Evidencia','Citas y pendientes',
-'El lector propone qué hechos respalda cada pasaje. FIAGA contrasta página y líneas, revisa la suficiencia y puede hacer una segunda búsqueda dirigida. Un dato pendiente queda visible aunque otros puntos avancen.',
+'El lector elige hasta ocho respaldos. FIAGA coteja los pasajes y registra los requisitos cubiertos, las contradicciones y los datos faltantes. Una pista fiable o una nueva constancia pueden abrir otra búsqueda, con un máximo de tres rondas en total.',
 'Pasajes, posibles constancias oficiales y requisitos de la petición.','Afirmaciones con citas, avisos y datos que faltan.',
 'OpenAI · fast|LangGraph|Reglas Python','source_graph.py source_assessment.py directed_search.py evidence_contract.py','fuentes.lector');
 node(F,'texto',2,1,'a','pen','Redacción','Texto por petición',
-'FIAGA prepara los puntos que cuentan con respaldo, comprueba cada propuesta y conserva lo que falta. El administrador coteja las citas, puede editar y confirma que leyó las respuestas y sus pendientes.',
+'FIAGA puede preparar una respuesta completa o un texto parcial con las citas ya comprobadas. El administrador revisa los datos por campo y los pendientes. Si incorpora un soporte privado vinculado a una petición, se reevalúa ese punto y se protegen las ediciones humanas.',
 'Hallazgos, decisiones de revisión y fuentes vigentes.','Respuestas revisables y faltantes explícitos asociados a cada petición.',
-'OpenAIDraftEngine|LangGraph|3 en paralelo','preparation.py draft_service.py draft_graph.py response_reading.py','texto.elegible');
+'OpenAIDraftEngine|LangGraph|3 en paralelo','preparation.py draft_service.py draft_graph.py evidence_partial.py evidence_api.py response_reading.py','texto.elegible');
 node(F,'oficio',1,1,'h','doc','Borrador','Reunir respuestas',
 'El administrador revisa todo el oficio en el editor. Puede ajustar el texto y los datos de presentación. Al entregarlo a revisión, FIAGA verifica la versión y la lectura de cada punto.',
 'Peticiones, respuestas, membrete disponible y anexos.','Una versión del borrador con sus fuentes y faltantes, lista para decidir los trámites.',
 'office_workspace|revisiones.sqlite|/pool/import-review','office_workspace.py pool_admin_review.py static/recorrido/app.js','texto.editor');
 node(F,'falta',0,1,'h','fork','¿Falta un aporte?','Decisión del administrador',
-'El administrador decide qué puntos necesitan ayuda y en qué orden. Cada faltante debe quedar cubierto por un encargo. Si todo está resuelto, puede ir directamente a revisión final.',
+'El administrador prepara un plan por petición. Indica qué falta, a qué dependencia pedirlo y en qué orden. Puede aceptar o cambiar sugerencias de IA y elegir un tramitador concreto. Cada punto pendiente necesita un encargo. Si todo está resuelto, pasa a revisión final.',
 'Borrador entregado y faltantes agrupados por petición.','Lista ordenada de encargos o paso directo a la revisión final.',
-'initial_review|PoolService.publish','pool_admin_review.py pool_service.py pool_api.py','ia.asigna');
+'initial_review|PoolService.publish','pool_admin_review.py pool_service.py pool_api.py static/recorrido/fiaga-plan.js','ia.asigna');
 node(F,'pool',0,2,'h','people','Pool de trámites','Turnos en serie',
-'El tramitador toma el turno disponible y lo retoma en Mi trabajo. Entrega una nota o un archivo. Los demás turnos del expediente esperan su orden. El administrador puede solicitar otra ronda.',
+'El turno puede estar reservado a una persona o disponible para cualquier tramitador. Quien lo toma registra el resultado de la verificación y aporta una nota o archivos. Puede dejar constancia de que falta información. Los demás turnos esperan su orden.',
 'Encargo concreto, dependencia y petición afectada.','Aporte trazable por turno. La última entrega activa la integración.',
-'claim|complete|PoolJobs','pool_service.py pool_api.py pool_jobs.py','ia.turnos');
+'claim|complete|PoolJobs','pool_service.py pool_api.py pool_jobs.py static/recorrido/fiaga-turns.js','ia.turnos');
 node(F,'unir',1,2,'a','merge','Integración','Incorporar aportes',
-'FIAGA incorpora los aportes de la ronda solo a las peticiones afectadas. Comprueba que las citas del aporte sean literales y mantiene abiertos los faltantes que siguen sin respaldo.',
+'Al cerrar la ronda, FIAGA revisa las peticiones afectadas. El administrador ve la respuesta, las aportaciones y los pendientes de cada una. Solo se marca como integrado un aporte que figure citado en la respuesta. Entregar un turno por sí solo no resuelve el faltante.',
 'Texto anterior, aportes, documentos, citas y pendientes.','Versión integrada para revisión, con los demás puntos conservados.',
-'OpenAIPoolIntegration|LangGraph','pool_drafts.py pool_integration.py pool_jobs.py','ia.integra');
+'OpenAIPoolIntegration|LangGraph','pool_drafts.py pool_integration.py pool_jobs.py static/recorrido/fiaga-integration.js','ia.integra');
 node(F,'final',2,2,'h','person','Revisión final','Aprobar o devolver',
-'El administrador contrasta el oficio completo. Puede corregir un punto o devolverlo a otra ronda. Para aprobar necesita respuesta para cada petición y cero faltantes abiertos.',
+'El administrador puede corregir una respuesta o devolver una petición a su dependencia. Antes de aprobar comprueba que cada punto tenga texto, que no haya faltantes abiertos y que los anexos elegidos estén guardados y vigentes.',
 'Borrador completo o versión con aportes integrados.','Aprobación de una versión exacta o nuevos encargos con motivo.',
-'final_review|/pool/return|/pool/approve','pool_service.py pool_api.py static/recorrido/fiaga-office.js','ia.aprueba');
+'final_review|/pool/return|/pool/approve','pool_service.py pool_api.py static/recorrido/fiaga-integration.js static/recorrido/fiaga-annexes.js pool_annexes.py','ia.aprueba');
 node(F,'salida',3,2,'s','download','Oficio aprobado','DOCX, PDF o ZIP',
 'FIAGA genera el documento con el texto aprobado y la plantilla correspondiente. Para el PDF usa Microsoft Word de escritorio en Windows. La descarga no envía el oficio al solicitante.',
 'Versión aprobada del expediente y diseño guardado.','DOCX, PDF o ZIP con los anexos seleccionados y vigentes. El expediente conserva las decisiones.',
@@ -425,13 +425,13 @@ role('confirma',3,0,'h','person','Administrador','Confirmar y continuar',
 role('plan',0,1,'a','search','Planificador','Ampliar la consulta',
 'Puede enriquecer el plan local con términos de búsqueda y canales útiles. Si no se usa este apoyo, la búsqueda conserva el plan determinista.',
 'Pregunta y plan basado en reglas.','Consultas para buscar en los índices del corpus.',
-'OpenAIQueryPlanner|unified_v2.1','unified_retriever.py retrieval_local.py','fuentes.plan');
+'OpenAIQueryPlanner|unified_v3.6','unified_retriever.py retrieval_query.py field_routing.py','fuentes.plan');
 role('orden',1,1,'a','sort','Reordenador','Priorizar pasajes',
-'Si hay varios candidatos, puede priorizar los más pertinentes. FIAGA protege los artículos solicitados de forma explícita y comprueba el ámbito antes de entregar pasajes.',
+'La IA puede ordenar los candidatos. FIAGA protege los artículos explícitos, los actos y las filas que aportan cobertura, y vuelve a comprobar los permisos antes de entregar pasajes.',
 'Candidatos recuperados en el corpus.','Pasajes ordenados que se combinan con los soportes locales.',
 'OpenAIReranker|SQLite FTS5','unified_retriever.py source_search.py','fuentes.orden');
 role('vision',2,1,'a','eye','Cotejo visual','Solo fuentes con OCR',
-'Cuando un pasaje OCR necesita verificación y hay un PDF válido, compara la transcripción con la imagen de la página. El OCR inicial se ejecuta en el equipo. Este cotejo adicional usa OpenAI.',
+'Si un pasaje OCR necesita cotejo y hay un PDF válido, OpenAI contrasta el texto con la imagen. Por defecto se revisan hasta cuatro páginas distintas por petición, con hasta tres verificaciones simultáneas. Se reutilizan los dictámenes válidos.',
 'Pasaje y página del original verificado.','Resultado del cotejo. Si la lectura es incierta, mantiene el aviso.',
 'OcrVisionVerifier|Vision|SQLite','ocr_vision_verifier.py source_service.py','fuentes.fusion');
 role('lector',3,1,'a','book','Lector de fuentes','Hechos y citas',
@@ -455,7 +455,7 @@ role('lectura',3,2,'h','eye','Lectura humana','Cotejar y editar',
 'Respuestas y fuentes por petición.','Lectura registrada y puntos aún pendientes.',
 'response_reading|ReviewService','response_reading.py review_service.py','texto.leido');
 role('asigna',0,3,'a','fork','Asignación sugerida','Ayuda opcional',
-'Si el administrador lo solicita, la IA sugiere quién podría resolver cada encargo. Se puede cambiar el responsable y el orden antes de publicar los turnos.',
+'La IA puede sugerir una dependencia y explicar el motivo. El administrador revisa la propuesta y ordena los encargos antes de publicar. Asignar un tramitador concreto es opcional.',
 'Peticiones, encargos previstos y responsables disponibles.','Sugerencias editables que debe revisar el administrador.',
 'OpenAIPoolRouting|suggest-responsibles','pool_routing.py pool_api.py app.py','caso.falta');
 role('turnos',1,3,'h','people','Tramitador','Entregar un aporte',
@@ -463,11 +463,11 @@ role('turnos',1,3,'h','people','Tramitador','Entregar un aporte',
 'Petición, instrucción y faltante concreto.','Nota o documento de respaldo atribuido a ese turno.',
 'PoolService|PDF · DOCX · TXT · imagen','pool_service.py pool_api.py','caso.pool');
 role('integra',2,3,'a','merge','Integrador','Actualizar la respuesta',
-'Con la última entrega, propone cambios en los puntos de la ronda. El sistema comprueba las citas literales del aporte antes de dar por resueltos los faltantes.',
+'Al terminar los turnos, propone cambios por petición. FIAGA coteja las citas literales y distingue qué aportes se usaron. Una entrega sin respaldo suficiente deja el pendiente abierto.',
 'Respuestas previas y aportes de la ronda.','Texto integrado por petición y faltantes restantes.',
 'OpenAIPoolIntegration|apply_contributions','pool_integration.py pool_drafts.py','caso.unir');
 role('aprueba',3,3,'h','person','Aprobación final','Solo el administrador',
-'La decisión corresponde al perfil administrador, que puede pedir correcciones. El cambio a aprobado exige todas las respuestas y ningún faltante abierto.',
+'El administrador revisa cada petición y puede devolverla a la dependencia. Para aprobar se exigen respuestas completas, ningún faltante abierto y una selección de anexos vigente si se van a incluir archivos.',
 'Última versión del oficio y estado de cada petición.','Permiso para exportar el texto aprobado o devolución a trámites.',
 'PoolService.approve|approved','pool_service.py pool_document.py','caso.final');
 const R=map('fuentes','Fuentes y RAG','Fuentes','search','Cómo se respalda cada petición','El corpus, la biblioteca y SECOP II aportan evidencias distintas. Una coincidencia por sí sola no acredita la respuesta.');
@@ -476,17 +476,17 @@ node(R,'pregunta',0,0,'s','list','Petición y ámbito','Contexto y permisos',
 'Identificación confirmada y fecha de referencia.','Consulta delimitada. Puede activar la búsqueda local y una consulta pública pertinente.',
 'build_source_requests|source_in_scope','source_service.py source_scope.py source_context.py','caso.id');
 node(R,'plan',1,0,'s','fork','Plan de búsqueda','Reglas e IA opcional',
-'Detecta códigos, sinónimos y fechas de corte. El planificador de IA puede ampliar los términos. La consulta dirigida posterior usa las reglas locales sin volver a pedir planificación ni reordenación a la IA.',
+'Detecta códigos, fechas y campos pedidos. Decide qué carriles consultar. El planificador de IA puede añadir términos a la búsqueda inicial. Las ampliaciones usan reglas locales sin volver a pedir planificación ni reordenación a la IA.',
 'Pregunta y parámetros de búsqueda.','Términos y canales que deben consultarse.',
-'UnifiedRetriever|OpenAIQueryPlanner','unified_retriever.py retrieval_local.py','ia.plan');
+'UnifiedRetriever|OpenAIQueryPlanner','unified_retriever.py retrieval_query.py field_routing.py','ia.plan');
 node(R,'corpus',2,0,'d','db','Corpus unificado','Texto, normas y tablas',
-'El catálogo maestro controla qué documentos son elegibles. Según la consulta, FIAGA busca pasajes documentales, artículos de normas o filas de tablas. En esta copia están presentes las cuatro bases.',
+'El catálogo delimita los documentos permitidos. El corpus combina cuatro bases principales con cuatro índices auxiliares para enlazar anexos y actos, contrastar datos de SAP y localizar referencias en archivos y libros grandes. Las pistas necesitan cotejo antes de citarse.',
 'Plan y colecciones autorizadas.','Coincidencias con ubicación, versión y metadatos.',
-'SQLite FTS5|corpus_master.sqlite|corpus_text.sqlite|normativa_estructurada.sqlite|tabular_store.sqlite','unified_retriever.py corpus_bridge.py corpus_master.py corpus_tabular.py','sistema.rag');
+'SQLite FTS5|corpus_master.sqlite|corpus_text.sqlite|normativa_estructurada.sqlite|tabular_store.sqlite','unified_retriever.py corpus_bridge.py corpus_master.py corpus_tabular.py document_links.py sap_index.py archive_hints.py','sistema.rag');
 node(R,'orden',3,0,'a','sort','Priorización','Reglas y reordenador',
-'Fusiona canales, adapta los cupos por documento y busca relaciones del mismo contrato. Si hay más de un candidato, la IA puede reordenar. El código protege artículos pedidos y comprueba los permisos al final.',
+'Equilibra los tres carriles y combina sus resultados con la búsqueda semántica local si el índice está vigente. Filtra por fecha y permite reordenar hasta 30 candidatos con IA. Mantiene las reservas de cobertura y comprueba los permisos al final.',
 'Pasajes del corpus.','Selección ordenada y verificada del corpus.',
-'unified_v2.1|OpenAIReranker','unified_retriever.py retrieval_local.py','ia.orden');
+'unified_v3.6|OpenAIReranker','unified_retriever.py unified_vector_candidates.py article_context.py','ia.orden');
 node(R,'local',0,1,'d','folder','Biblioteca local','Soportes del expediente',
 'Localiza términos e identificadores en las fuentes habilitadas, incluidos archivos propios del caso. El motor RA usa BM25. El modo alternativo legacy_ra puede aprovechar vectores E5 y FAISS cuando están disponibles.',
 'Versiones autorizadas, texto extraído y referencias.','Pasajes locales y pistas documentadas sobre contratos.',
@@ -500,21 +500,21 @@ node(R,'identidad',1,2,'s','link','Validar resultado','Identidad o cobertura',
 'En un contrato exige una identidad inequívoca. Para un listado verifica las páginas, los filtros y el alcance del inventario. Si falta un dato o el portal no responde, ese punto puede quedar pendiente y los demás seguir.',
 'Resultados del portal y vínculos locales.','Constancia con versión o necesidad de aclaración. Una actualización protege el texto editado o aprobado.',
 'AutomaticSecop|external_evidence|SHA-256','secop_preparation.py external_evidence.py source_service.py static/recorrido/secop-lookups.js','secop.archivar');
-node(R,'fusion',1,1,'s','merge','Unir pasajes','Hasta 24 por petición',
-'La sesión reserva espacio para el corpus, incorpora soportes del expediente y elimina duplicados por fragmento y ubicación. Si procede, coteja OCR, incorpora fichas oficiales verificadas y limita la primera selección a 24.',
+node(R,'fusion',1,1,'s','merge','Unir pasajes','Hasta 24 por ronda',
+'FIAGA elimina duplicados y detecta pistas de SECOP II antes de ajustar la lectura a 6, 9, 12 o 18 pasajes. La búsqueda ampliada suma cuatro plazas al cupo base. Los respaldos prioritarios pueden superarlo. Tras el cotejo OCR y las constancias se admiten hasta 24 pasajes.',
 'Resultados locales y constancias pertinentes.','Pasajes para el lector con su procedencia y ubicación.',
-'retrieve_sources|UnifiedSearchSession|AutomaticSecop.enrich','source_search.py source_service.py source_graph.py secop_preparation.py','ia.vision');
+'retrieve_sources|UnifiedSearchSession|AutomaticSecop.enrich','source_search.py source_service.py reading_budget.py source_graph.py secop_preparation.py','ia.vision');
 node(R,'lector',2,1,'a','book','Lectura de fuentes','Afirmaciones y citas',
-'El lector propone qué requisito cubre cada pasaje. Las citas se reconstruyen con el identificador del fragmento y sus líneas. En ciertos casos una lectura independiente busca apoyo adicional al texto OCR.',
+'El lector selecciona hasta ocho respaldos y propone citas por línea. FIAGA reconstruye el texto y, cuando es posible, coteja el origen y la huella del original. Ante dudas sobre el OCR puede contrastar otra lectura. La vigencia requiere un control aparte.',
 'Petición, requisitos y candidatos.','Hallazgos, citas comprobables y requisitos todavía abiertos.',
-'assess_sources|OpenAISourceAssessor|fast','source_graph.py source_assessment.py independent_support.py','ia.lector');
+'assess_sources|OpenAISourceAssessor|fast','source_graph.py source_assessment.py automatic_provenance.py independent_support.py','ia.lector');
 node(R,'suf',3,1,'s','check','Suficiencia','¿Qué falta por probar?',
-'FIAGA contrasta requisitos y cobertura. Si aparece una pista respaldada o llega evidencia externa, puede abrir una sola ampliación. Después vuelve a comprobar lo que realmente se puede sostener.',
+'FIAGA comprueba qué campos cubren los documentos, SECOP II y las matrices. Si falta evidencia y existe una pista fiable, o llega una nueva constancia, puede abrir la segunda ronda. Las coincidencias sin verificar siguen pendientes.',
 'Hallazgos iniciales y estado de SECOP.','Resultado utilizable, necesidad de ampliar o pendientes explícitos.',
-'check_sufficiency|LangGraph','source_graph.py source_sufficiency.py directed_search.py','caso.citas');
-node(R,'amplia',2,2,'s','undo','Búsqueda dirigida','Una sola ampliación',
-'Busca la pista concreta o añade la nueva evidencia y relee el conjunto. Conserva la primera evaluación si la segunda pierde respaldo o cobertura. No se encadenan ampliaciones indefinidas.',
-'Pista citada y requisito sin cubrir o evidencia pública nueva.','Evaluación ampliada o conservación de la inicial.',
+'check_sufficiency|LangGraph','source_graph.py source_sufficiency.py directed_search.py field_review.py tabular_answers.py','caso.citas');
+node(R,'amplia',2,2,'s','undo','Búsqueda dirigida','Hasta 3 rondas en total',
+'Cada ampliación requiere pasajes nuevos. Solo hay tercera ronda si la segunda añadió respaldo o cobertura, aún falta evidencia y existe una consulta distinta. Si se pierde una cita, cambia su contenido o disminuye la cobertura, se conserva la última lectura válida.',
+'Pista citada y requisito sin cubrir o evidencia pública nueva.','Lectura ampliada o conservación de la última evaluación válida.',
 'followup_query|supplement|ParallelSearch','directed_search.py ra_parallel.py source_graph.py','ia.lector');
 node(R,'mapa',3,2,'d','list','Mapa de evidencia','Respaldo y faltantes',
 'El servicio revisa el catálogo y aplica las reglas de evidencia. Distingue entre lo que se puede afirmar, lo que necesita verificación y lo que debe pedirse a otra dependencia.',
@@ -526,7 +526,7 @@ node(S,'criterio',0,0,'s','fork','Tipo de consulta','Por cada petición',
 'Texto y contexto de la petición, identificadores y fechas.','Criterios delimitados para datos.gov.co o solo búsqueda local.',
 'AutomaticSecop|criteria|listing_query','secop_preparation.py secop_listing.py','fuentes.secop');
 node(S,'puntual',1,0,'x','search','Contrato puntual','ID o referencia',
-'La consulta automática usa el conector de SECOP II. Comparte consultas equivalentes durante la preparación y limita los candidatos de una búsqueda puntual. Un pedido interno requiere encontrar su relación con el contrato.',
+'El conector agrupa consultas equivalentes. Si dispone de una respuesta reciente con ETag, pide a Socrata que confirme si cambió. Solo reutiliza la copia si el portal responde 304. El número de pedido interno necesita un vínculo con el contrato.',
 'ID oficial o términos públicos depurados.','Hasta diez candidatos. Sin coincidencias o sin servicio, la verificación queda abierta.',
 'Socrata|jbjy-vk9h|httpx|9 s por operación','secop_lookup.py external_connectors.py');
 node(S,'id',2,0,'s','link','Identidad','Una coincidencia',
@@ -558,9 +558,9 @@ node(S,'xls',3,2,'s','download','Anexo Excel','Solo para inventarios',
 'Filas guardadas y metadatos de la consulta.','XLSX con inventario, resumen anual, alcance y brechas. Puede incluir una hoja con registros por clasificar.',
 'GET /api/sources/{source_id}/secop.xlsx|OOXML|ZipFile','source_api.py external_evidence.py secop_export.py static/recorrido/secop-lookups.js','fuentes.identidad');
 node(S,'evaluar',2,2,'a','book','Lectura y citas','Con fuentes locales',
-'El lector coteja la petición con las constancias y los demás pasajes. FIAGA preserva la cita del resumen del inventario y marca los requisitos sin evidencia. Un registro público puede respaldar solo parte de lo pedido.',
+'FIAGA anticipa la cobertura por campo antes de leer. Para listados compatibles contrasta la matriz institucional con el inventario de SECOP II sin sumar sus importes. Si se piden pagos y hay inventario, puede cotejar soportes de SAP y Tesorería.',
 'Pasajes de la consulta y de la biblioteca.','Datos citados y faltantes por petición.',
-'OpenAISourceAssessor|AutomaticSecop.annotate','source_assessment.py secop_preparation.py source_graph.py','fuentes.lector');
+'OpenAISourceAssessor|AutomaticSecop.annotate','source_assessment.py secop_preparation.py source_graph.py tabular_answers.py field_review.py','fuentes.lector');
 node(S,'parcial',1,2,'s','pen','Texto parcial','Reglas locales',
 'Si quedan verificaciones de SECOP y hay datos citados de una fuente verificada, FIAGA puede preparar párrafos parciales con reglas de Python. Excluye candidatos y mantiene los faltantes. Si no hay soporte utilizable, deja el punto pendiente.',
 'Datos de la ficha o resumen del inventario con citas verificadas.','Texto parcial para revisión con estado de cambios necesarios.',
@@ -571,9 +571,9 @@ node(S,'revisar',0,2,'h','eye','Revisión humana','Resolver faltantes',
 'Fuentes y redacción|Pool de trámites','static/recorrido/secop-lookups.js preparation.py pool_admin_review.py','caso.falta');
 const D=map('texto','Redacción','Texto','pen','Del respaldo al borrador','El grafo trabaja por petición. Un borrador puede incluir avisos abiertos y todavía requerir una decisión humana.');
 node(D,'elegible',0,0,'s','gate','Preparación','¿Se puede redactar?',
-'Comprueba la versión del expediente y los pendientes. Esta configuración permite preparar texto con soporte y ciertos avisos de vigencia, OCR o procedencia. Un punto sin evidencia suficiente conserva el faltante. Las ediciones humanas se protegen.',
+'Se revisan el mapa de evidencia y los pendientes. Los datos de SECOP II o pasajes cotejados de un acto, contrato o artículo pueden permitir un borrador parcial. Queda para revisión con sus citas y los faltantes explícitos. Las ediciones humanas se conservan.',
 'Mapa de evidencia y decisiones vigentes.','Puntos elegibles para el grafo o pendientes para revisión.',
-'PreparationService|DraftService._ready_for_draft','preparation.py draft_service.py','fuentes.mapa');
+'PreparationService|DraftService._ready_for_draft','preparation.py draft_service.py evidence_partial.py secop_partial.py','fuentes.mapa');
 node(D,'plan',1,0,'a','list','Planificar','Qué debe cubrirse',
 'Distribuye las partes de la petición entre los respaldos permitidos. El servicio comprueba las referencias elegidas y las unidades de respuesta.',
 'Requisitos y hechos documentados.','Plan con puntos a cubrir y referencias permitidas.',
@@ -595,9 +595,9 @@ node(D,'recheck',2,1,'s','undo','Recomprobar','Control tras el ajuste',
 'Versión ajustada aceptada.','Informe de la nueva comprobación.',
 'recomprobar|OpenAIDraftEngine.check','draft_graph.py draft_engine.py');
 node(D,'resultado',1,1,'d','doc','Resultado','Por cada petición',
-'FIAGA une texto, comprobaciones, hechos y faltantes. Si el punto quedó en espera, muestra lo que debe resolverse. La preparación puede recalcular solo los puntos afectados.',
+'FIAGA reúne el texto, las citas y la cobertura por campo. Si falta evidencia, puede preparar una solicitud interna editable que el administrador decide si envía. Un respaldo privado vinculado a la petición permite recalcular ese punto.',
 'Resultados del grafo o necesidad de aportar datos.','Ficha de respuesta con respaldo y estado de revisión.',
-'borradores.sqlite|revisiones.sqlite','preparation.py draft_store.py review_store.py','caso.texto');
+'borradores.sqlite|revisiones.sqlite','preparation.py draft_store.py review_store.py evidence_api.py information_requests.py','caso.texto');
 node(D,'revision',0,1,'h','eye','Revisar el texto','Cotejo con el original',
 'El administrador puede editar directamente, comprobar fuentes y conservar un faltante para tramitarlo. También puede solicitar una propuesta de redacción.',
 'Respuesta guardada, petición y citas.','Texto elegido por el administrador o solicitud de cambio.',
@@ -652,12 +652,12 @@ node(T,'puntos',3,1,'d','db','Reanudación','Puntos de control',
 'Estado de un grafo e identificador de ejecución.','Pasos guardados en bases separadas del expediente.',
 'checkpoints.sqlite|source_checkpoints.sqlite|draft_checkpoints.sqlite|review_checkpoints.sqlite','service.py source_service.py draft_service.py review_service.py');
 node(T,'rag',2,2,'d','search','Búsqueda local','Corpus y biblioteca',
-'En modo auto se detectaron las bases maestra y documental. Está seleccionada la ruta unified_v2. Combina las fuentes autorizadas del corpus con soportes locales y permite incorporar constancias contractuales.',
+'En modo automático, FIAGA selecciona unified_v2 con el motor unified_v3.6. Combina documentos, normas y filas del corpus con soportes locales y datos oficiales. El índice vectorial puede buscar en paralelo mientras se recuperan los pasajes de texto.',
 'Consulta por petición, fecha y colecciones accesibles.','Candidatos y referencias comprobables por el lector.',
 'SQLite FTS5|BM25|UnifiedRetriever','config.py source_search.py unified_retriever.py source_library.py','fuentes.pregunta');
 node(T,'secop',3,2,'x','world','SECOP II','datos.gov.co',
-'El conector consulta el conjunto público de Contratos Electrónicos cuando corresponde. Agrupa operaciones equivalentes dentro de la preparación y deja traza de errores, plazos y coincidencias.',
-'ID o términos contractuales delimitados.','Candidatos públicos que deben pasar la validación de identidad.',
+'El conector consulta Contratos Electrónicos. Comparte las operaciones equivalentes y revalida las respuestas aptas mediante ETag. Una copia anterior se reutiliza solo si el portal confirma que sigue vigente. Queda registro de fallos y coincidencias.',
+'ID o términos contractuales delimitados.','Candidatos que requieren confirmar identidad o un inventario con sus límites de cobertura.',
 'httpx 0.28.1|Socrata|HTTPS','secop_lookup.py secop_preparation.py external_connectors.py','secop.criterio');
 node(T,'db',1,2,'d','db','Datos locales','SQLite y archivos',
 'Los originales quedan en disco. expedientes.sqlite incluye el Pool y la versión aprobada. La biblioteca, los borradores y las revisiones tienen bases propias. El editor guarda su espacio en revisiones.sqlite.',
@@ -680,16 +680,16 @@ Object.assign(M.nodes[0],{input:'PDF o correo y datos de recepción.',output:'Pe
 M.nodes[0].body='FIAGA recibe el PDF o el correo y revisa su legibilidad y separa las peticiones. El administrador confirma qué se pide. Cada punto pasa al buscador con su contexto y sus permisos.';
 mirror('plan',R,'plan','Plan de búsqueda','Reglas e IA opcional','spark','a');
 node(M,'docs',0,0,'d','doc','Documentos','Texto y referencias',
- 'Busca términos, códigos y relaciones entre documentos del mismo contrato. Las coincidencias se limitan al ámbito permitido del expediente.',
- 'Consulta documental y catálogo autorizado.','Fragmentos con identificación de documento y ubicación.','SQLite FTS5|corpus_text.sqlite','unified_retriever.py retrieval_local.py corpus_text.py','fuentes.corpus');
+ 'Busca por códigos, título y texto. Con una referencia literal puede enlazar anexos y actos del expediente. Para cada pasaje comprueba el acceso, la fecha, la huella y las líneas.',
+ 'Consulta documental y catálogo autorizado.','Fragmentos con identificación de documento y ubicación.','SQLite FTS5|corpus_text.sqlite','retrieval_documental.py document_links.py corpus_text.py','fuentes.corpus');
 node(M,'norma',0,0,'d','columns','Normativa','Artículos y vigencia',
- 'El canal normativo recupera artículos y apartados. Protege las referencias expresamente pedidas durante la priorización. La revisión posterior decide si aplican al caso.',
+ 'Busca la disposición y sus artículos por título, número o tema. Si falta la unidad de un artículo, puede buscar su encabezado en copias autorizadas. La referencia solicitada se protege al ordenar los resultados.',
  'Términos, referencia de norma o número de artículo.','Pasajes normativos que hay que contrastar con lo solicitado.',
- 'SQLite FTS5|normativa_estructurada.sqlite','unified_retriever.py corpus_norm_bridge.py source_validity.py','fuentes.corpus');
+ 'SQLite FTS5|normativa_estructurada.sqlite','retrieval_normative.py article_context.py corpus_norm_bridge.py source_validity.py','fuentes.corpus');
 node(M,'tablas',0,0,'d','sheet','Excel y CSV','Filas del corpus',
- 'El canal tabular busca registros en hojas y tablas ya incorporadas. Conserva la ubicación de los datos. El anexo Excel de SECOP II se genera por otra ruta.',
+ 'Busca libros y hojas según los campos pedidos. Las filas de muestra ayudan a localizarlos. Para obtener totales se calcula sobre la hoja indexada y se marca la cobertura parcial. Los extractos financieros no se admiten como inventarios completos.',
  'Archivos XLSX, XLSM, CSV o TSV previamente indexados.','Registros pertinentes del canal tabular.',
- 'tabular_store.sqlite|SQLite FTS5','corpus_tabular.py unified_retriever.py','fuentes.corpus');
+ 'tabular_store.sqlite|SQLite FTS5','corpus_tabular.py retrieval_tabular.py tabular_engine.py tabular_report.py','fuentes.corpus');
 mirror('local',R,'local','Biblioteca','Soportes del caso','book');
 node(M,'decision',0,0,'s','fork','¿Datos contractuales?','Consulta condicional',
  'Al preparar la respuesta, FIAGA valora si necesita información contractual pública. Si no es pertinente, sigue con las fuentes locales. Una pista en los soportes también puede activar la consulta más adelante.',
@@ -698,11 +698,11 @@ node(M,'decision',0,0,'s','fork','¿Datos contractuales?','Consulta condicional'
 mirror('secop',R,'secop','SECOP II','Datos Abiertos');
 mirror('unir',R,'fusion','Consolidar evidencia','Hasta 24 pasajes','db','d');
 node(M,'revisar',0,0,'a','check','¿Es suficiente?','Citas y contradicciones',
- 'El lector comprueba qué cubre cada pasaje. FIAGA revisa sus citas, detecta requisitos sin resolver y conserva las contradicciones. Puede abrir una búsqueda adicional si encuentra una pista respaldada.',
+ 'FIAGA coteja citas y cobertura por campo. Una pista respaldada o una nueva constancia pueden abrir la segunda ronda. La tercera exige una mejora, un faltante de evidencia y una consulta distinta. Las contradicciones se registran para revisión.',
  'Petición y pasajes locales u oficiales autorizados.','Hallazgos, citas y pendientes para redactar, buscar de nuevo o revisar.',
  'GPT-6 Luna|OpenAISourceAssessor|check_sufficiency','source_graph.py source_assessment.py source_sufficiency.py directed_search.py','fuentes.suf');
 mirror('texto',F,'texto','Redactar respuesta','Con citas');
-mirror('amplia',R,'amplia','Ampliar búsqueda','Un solo intento','search');
+mirror('amplia',R,'amplia','Ampliar búsqueda','Hasta 3 rondas','search');
 mirror('humana',D,'revision','Revisión humana','Resolver pendientes','person');
 
 node(S,'clasifica',0,0,'a','check','Revisión interadministrativa','Contratos y convenios',
@@ -710,7 +710,7 @@ node(S,'clasifica',0,0,'a','check','Revisión interadministrativa','Contratos y 
  'Filas de SECOP II y alcance solicitado.','Registros incluidos, excluidos o pendientes de revisión.',
  'OpenAISourceAssessor|classify_secop|local_evidence','secop_review.py secop_classifier.py secop_context.py source_assessment.py');
 node(F,'anexos',0,0,'h','doc','Selección de anexos','Archivos vigentes',
- 'El equipo elige qué archivos acompañan al oficio. FIAGA comprueba las versiones y la selección antes de preparar el paquete de descarga.',
+ 'El administrador guarda los anexos por petición antes de aprobar. Se comprueba su vigencia al preparar el ZIP. Los extractos financieros y las citas de cruce de SAP o del expediente se reservan para cotejo.',
  'Anexos disponibles y selección de la revisión.','Archivos vigentes para el ZIP del oficio aprobado.',
  'FastAPI|ZipFile','pool_annexes.py annexes.py pool_document.py pool_api.py');
 
@@ -829,7 +829,7 @@ const flows=[
  ['merge','read','Hasta 24 pasajes','El lector recibe la pregunta y la primera selección de hasta 24 pasajes. El cotejo visual solo se activa si procede.','',90],
  ['read','enough','Citas','Se comprueba qué requisitos quedan respaldados y qué discrepancias siguen abiertas.'],
  ['enough','again','Falta un dato','Una pista fiable o evidencia nueva permite una búsqueda complementaria.','if'],
- ['again','merge','Una relectura','Se incorpora el nuevo respaldo para una segunda lectura. Esta búsqueda solo se amplía una vez.','if',-54],
+ ['again','merge','Nueva lectura','Hasta dos ampliaciones con pasajes nuevos. La tercera ronda requiere una mejora previa, evidencia pendiente y otra consulta.','if',-54],
  ['enough','evidence','Hallazgos','Se preservan las citas válidas y se registran también los faltantes y las contradicciones.'],
  ['evidence','ready','Respaldos','Se revisan la vigencia, los bloqueos y la aptitud de cada punto para generar texto.'],
  ['ready','outline','Apto','Si hay suficiente respaldo, se planifica qué requisitos debe cubrir el texto.','if'],
@@ -840,7 +840,7 @@ const flows=[
  ['retry','result','Texto revisado','Se devuelve el texto con el resultado del control final.'],
  ['adjust','result','Original','Si el ajuste se descarta, se conserva el texto original.','if',-60],
  ['check','result','Sin ajuste','El texto que no necesita corrección se devuelve con sus citas.','if'],
- ['evidence','partial','Ficha parcial','Si un contrato tiene respaldo utilizable y quedan pendientes, se puede preparar un texto parcial mediante reglas locales.','if'],
+ ['evidence','partial','Ficha parcial','Los datos de SECOP II o los pasajes cotejados pueden respaldar un texto parcial con citas y pendientes.','if'],
  ['partial','result','Texto con avisos','El texto parcial se devuelve con citas y avisos sin pasar por el redactor habitual.','if'],
  ['ready','human','Bloqueo','Un punto que no se puede redactar queda pendiente de intervención humana.','if',98],
  ['result','human','Respuesta','El administrador coteja el texto, sus citas y los faltantes.'],
@@ -852,10 +852,10 @@ const flows=[
  ['office','annex','Archivos','El equipo selecciona los archivos que deben acompañar al oficio.','if'],
  ['office','missing','Borrador','La versión importada al trámite permite decidir si falta un aporte.'],
  ['missing','assign','Sugerencia','Se puede pedir una recomendación para asignar los encargos.','if'],
- ['assign','task','Asignación','El administrador revisa la propuesta antes de publicar los turnos.'],
+ ['assign','task','Asignación','El administrador ajusta el plan por petición y puede dejar abierto el turno a cualquier tramitador.'],
  ['missing','task','Encargo','Si se necesita un aporte, el administrador también puede asignarlo directamente.','if'],
- ['task','integrate','Aportes','Al terminar los turnos, se incorporan las notas y los archivos recibidos.'],
- ['integrate','approve','Integración','Las respuestas actualizadas vuelven al administrador para control final.'],
+ ['task','integrate','Aportes','Solo se identifica como integrado el aporte que figure citado en la respuesta.'],
+ ['integrate','approve','Integración','El administrador coteja cada respuesta y sus aportes. Puede devolver el punto a la dependencia.'],
  ['missing','approve','Sin faltantes','Si no se requieren encargos y no quedan impedimentos, se pasa a revisión final.','if'],
  ['approve','task','Devolución','Una devolución por petición inicia otra ronda de trámites.','if',-218],
  ['approve','word','Aprobado','Solo la versión aprobada se entrega al generador de documentos.','if'],
@@ -888,7 +888,7 @@ const routes=[
  ['Búsqueda local',entrance+localPath+finish+exitPath,'Los documentos del corpus respaldan la respuesta.'],
  ['Listado institucional',entrance+'criteria many portal page classify count record '+finish+exitPath,'Una consulta interadministrativa con comprobación de cobertura.'],
  ['Aporte de otra dependencia','mail in extract pre identify type confirm scope library '+finish+'task integrate '+exitPath,'El administrador publica un encargo y revisa el aporte integrado.'],
- ['Búsqueda complementaria',entrance+localPath+'merge read enough again '+finish+exitPath,'Una pista permite ampliar la evidencia y volver a leerla una sola vez.'],
+ ['Búsqueda complementaria',entrance+localPath+'merge read enough again '+finish+exitPath,'En este ejemplo, una pista lleva a un anexo que resuelve la duda en la segunda ronda.'],
  ['Toda la red','','Muestra todas las conexiones sin marcar un recorrido.']
 ].map(([name,path,desc])=>({name,steps:path?path.split(' '):[],desc}));
 const areas=[
