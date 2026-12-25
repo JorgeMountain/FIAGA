@@ -12,8 +12,50 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Selección de pruebas y documentación
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      scope: ${{ steps.classify.outputs.scope }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Clasificar todos los archivos del PR
+        id: classify
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/ci_scope.py "$BASE_SHA" "$HEAD_SHA" >> "$GITHUB_OUTPUT"
+      - name: Comprobar documentos y enlaces locales
+        run: python3 scripts/check_docs.py
+
+  diagrams:
+    name: Diagramas y pseudocódigo en Chrome
+    needs: changes
+    if: needs.changes.outputs.scope == 'diagrams'
+    runs-on: windows-2022
+    timeout-minutes: 10
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+        with:
+          version: '0.12.1'
+      - name: Instalar solo las herramientas de prueba
+        run: uv sync --locked --only-group dev --only-group browser --python 3.12
+      - name: Probar los diagramas sin iniciar FIAGA
+        run: uv run --no-sync python -m pytest -q -ra -o 'python_files=check_*diagram*_browser.py' tests
+
   backend:
     name: Arranque de FIAGA y pruebas Python
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.scope != 'docs' && needs.changes.outputs.scope != 'diagrams' }}
     runs-on: windows-2022
     timeout-minutes: 60
     env:
@@ -42,6 +84,8 @@ jobs:
 
   frontend:
     name: JavaScript y recorridos en Chrome
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.scope != 'docs' && needs.changes.outputs.scope != 'diagrams' }}
     runs-on: windows-2022
     timeout-minutes: 35
     env:
