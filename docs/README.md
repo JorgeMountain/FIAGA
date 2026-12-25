@@ -31,6 +31,7 @@ para colaborar están en [CONTRIBUTING.md](../CONTRIBUTING.md).
 - [Ola 7C, PQRS independientes y controles con Excel y SECOP II en vivo](OLA_7C.md).
 - [Ola 7D, borradores parciales, cobertura documental y tiempos de las cinco PQRS](OLA_7D.md).
 - [Ola 8, investigación documental, evidencias faltantes y comparación de tiempos](OLA_8.md).
+- [Cierre de estabilización, requisitos del catálogo y diagnóstico de la evaluación](CIERRE_ESTABILIZACION.md).
 - [Reconstruir el corpus de la ola 6 en una copia independiente](reconstruccion-corpus.md).
 - [Consultas de Excel, subtotales y cruce con SECOP II](CONSULTAS_TABULARES.md).
 
