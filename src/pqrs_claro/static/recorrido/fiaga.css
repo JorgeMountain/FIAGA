@@ -57,8 +57,8 @@ select, input, textarea {width: 100%; min-width: 0; border: 1px solid var(--colo
 textarea {resize: vertical;}
 main {padding-block: clamp(1.25rem,3vw,2.6rem) 4rem;}
 main:focus {outline: none;}
-.page-head, .section-head, .approved-banner, .turn-top, .actions, .subheading, .row-actions {display: flex; align-items: center; gap: 1rem; flex-wrap: wrap;}
-.page-head, .section-head, .approved-banner, .turn-top {justify-content: space-between;}
+.page-head, .section-head, .approved-banner, .actions, .subheading, .row-actions {display: flex; align-items: center; gap: 1rem; flex-wrap: wrap;}
+.page-head, .section-head, .approved-banner {justify-content: space-between;}
 .page-head {margin-bottom: 1.5rem;}
 .page-head > div {flex: 1 1 18rem; min-width: 0;}
 .page-head p:not(.case-ref), .help, .list-detail, .empty p {font-size: .94rem; color: var(--color-secondary);}
@@ -95,8 +95,8 @@ main:focus {outline: none;}
 .arrow {color: var(--color-muted); font-size: 1.5rem;}
 .chip {display: inline-block; align-self: start; max-width: 100%; width: fit-content; font-size: .75rem; font-weight: 700; line-height: 1.4; padding: .23rem .65rem; border-radius: 1rem; background: var(--color-neutral); color: var(--color-neutral-ink);}
 .stage-initial_review, .stage-final_review {background: var(--color-purple-soft); color: var(--color-purple-ink);}
-.stage-pool, .turn-available .chip, .turn-claimed .chip {background: var(--color-blue-soft); color: var(--color-blue-ink);}
-.stage-approved, .turn-completed .chip {background: var(--color-green-soft); color: var(--color-green);}
+.stage-pool {background: var(--color-blue-soft); color: var(--color-blue-ink);}
+.stage-approved {background: var(--color-green-soft); color: var(--color-green);}
 .case-grid {display: grid; grid-template-columns: minmax(0,1.3fr) minmax(0,1fr); gap: 1.25rem; align-items: start;}
 .column {display: grid; min-width: 0; gap: 1.25rem;}
 .draft-text {white-space: pre-wrap; overflow-wrap: anywhere; font: 1.02rem/1.75 Georgia, serif; color: var(--color-ink); padding: clamp(1.2rem,3vw,2.5rem);}
@@ -122,27 +122,18 @@ input::file-selector-button {padding: .43rem .65rem; margin-right: .65rem; borde
 .actions > a:not(.button) {font-size: .9rem; padding-inline: .5rem;}
 .task-editor {padding: .8rem .9rem; border-radius: .3rem; border: 1px solid var(--color-line); min-width: 0; margin: .8rem 0 0;}
 .task-editor legend {padding-inline: .3rem; color: var(--color-green); font-weight: 700; font-size: .9rem;}
-.task-editor > * + *, .turn form > * + * {margin-top: .8rem;}
+.task-editor > * + * {margin-top: .8rem;}
 .row-actions button {min-height: 2rem; font-size: .8rem; padding: .3rem .6rem;}
 .row-actions .remove {margin-left: auto;}
 .plan-ai-status {font-size: .86rem; color: var(--color-green); background: var(--color-green-soft); padding: .5rem .75rem; border-radius: .4rem;}
 .plan-suggestion {display: flex; align-items: baseline; flex-wrap: wrap; gap: .35rem .5rem; margin-top: .35rem; padding: .45rem .65rem; border-radius: .35rem; background: var(--color-surface-soft); border-left: 3px solid var(--color-green-line); font-size: .83rem; color: var(--color-secondary);}
 .plan-suggestion-kind {font-weight: 700; color: var(--color-green);}
 .plan-apply-suggestion {min-height: 1.75rem; padding: .15rem .45rem; font-size: .8rem; text-decoration: underline;}
-.turns {counter-reset: turn;}
-.turn {counter-increment: turn; border-left: 2px solid var(--color-line); padding: 0 0 1.35rem 1.1rem; margin-inline-start: .3rem;}
-.turn:last-child {padding-bottom: 0;}
-.turn > * + * {margin-top: .45rem;}
-.turn-top, .contribution, .history, details, .empty-plan {font-size: .88rem;}
-.turn-top {color: var(--color-secondary); gap: .35rem;}
-.turn-top > span:first-child::before {content: counter(turn) ". "; font-weight: bold;}
-.turn-available, .turn-claimed {border-color: var(--color-blue);}
-.turn-completed {border-color: var(--color-green-line);}
+.contribution, .history, details, .empty-plan {font-size: .88rem;}
 .contribution p {white-space: pre-wrap;}
 .contribution ul, .sources ul {padding-left: 1.1rem;}
 summary {width: fit-content; cursor: pointer; color: var(--color-green); font-weight: 500;}
 details[open] > summary {margin-bottom: .65rem;}
-.return-panel .panel {border: 0; padding: .4rem 0 0; box-shadow: none;}
 .sources blockquote {padding-left: .7rem; margin: .25rem 0; border-left: 2px solid var(--color-line); color: var(--color-secondary);}
 .checks {margin: 0;}
 .checks dt {font-weight: 700; margin-top: .6rem;}

@@ -2,6 +2,8 @@ import {mountFiagaHeader} from './fiaga-header.js';
 import {adminReviewLink, bindReceipt, caseLink, homeView} from './fiaga-home.js';
 import {applyPlanSuggestions, bindPlan, readPlan} from './fiaga-plan.js';
 import {bindCaseView, caseView, refreshAnnexReview, updateCaseProgress} from './fiaga-case.js';
+import {activeTurn, bindTurns, readContribution} from './fiaga-turns.js';
+import {bindIntegration} from './fiaga-integration.js';
 import {bindPoolAnnexes} from './fiaga-annexes.js';
 import {bindCaseRouteLayout} from './fiaga-route.js';
 import {createGmail} from './gmail-inbox.js';
@@ -70,19 +72,20 @@ const planSuggestionCache = new Map();
 async function autoSuggestPlanResponsibles(form) {
   if (busy || !detail || actor !== 'admin' || form.dataset.suggesting === 'true') return;
   const rows = [...form.querySelectorAll('.task-editor')];
-  if (!rows.length) return;
+  if (!rows.length || rows.length > 60) return;
   if (!rows.some(row => !row.querySelector('[name="department"]').value.trim())) return;
   const tasks = rows.map(row => ({
     request_id: row.querySelector('[name="request_id"]').value,
     instruction: row.querySelector('[name="instruction"]').value.trim(),
   }));
+  if (tasks.some(task => task.instruction.length > 8000)) return;
   const caseId = detail.case_id;
   const revision = detail.revision;
   const status = form.querySelector('[data-plan-ai-status]');
   const cacheKey = `${caseId}:${revision}:${JSON.stringify(tasks)}`;
   const cached = planSuggestionCache.get(cacheKey);
   if (cached) {
-    applyPlanSuggestions(form, cached);
+    applyPlanSuggestions(form, cached, {tasks});
     if (status && cached.length) {
       status.textContent = 'Responsables sugeridos con IA. Revisa y ajusta antes de publicar.';
       status.hidden = false;
@@ -101,7 +104,7 @@ async function autoSuggestPlanResponsibles(form) {
     if (!form.isConnected || detail?.case_id !== caseId || detail.revision !== revision) return;
     const suggestions = result.suggestions || [];
     planSuggestionCache.set(cacheKey, suggestions);
-    const {filled, alternative} = applyPlanSuggestions(form, suggestions);
+    const {filled, alternative} = applyPlanSuggestions(form, suggestions, {tasks});
     if (status) {
       if (filled || alternative) {
         status.textContent = 'Responsables sugeridos con IA. Revisa y ajusta antes de publicar.';
@@ -120,6 +123,13 @@ async function autoSuggestPlanResponsibles(form) {
   }
 }
 
+function setActiveTab(activeTab) {
+  document.querySelectorAll('.tabs [data-page]').forEach(link => {
+    if (link.dataset.page === activeTab) link.setAttribute('aria-current','page');
+    else link.removeAttribute('aria-current');
+  });
+}
+
 function renderCase({keepReader = false} = {}) {
   const reader = keepReader && workspace.querySelector('.document-reader');
   const paper = reader ? reader.querySelector('.reader-paper') : null;
@@ -133,6 +143,12 @@ function renderCase({keepReader = false} = {}) {
     if (scroll) paper.scrollTo(...scroll);
     focused?.focus({preventScroll:true});
   } else bindCaseView(workspace, detail);
+  bindTurns(workspace);
+  bindIntegration(workspace);
+  if (detail.stage === 'pool' && actor !== 'admin') {
+    const tab = activeTurn(detail)?.owner_id === actor ? 'trabajo' : 'pool';
+    setActiveTab(tab);
+  }
   annexes = bindPoolAnnexes(workspace, detail, actor, api, updated => {
     // Conservar el plan en edición, su selección, el foco y cualquier texto aún sin guardar.
     detail = updated;
@@ -254,10 +270,7 @@ async function load({focus = false} = {}) {
   document.querySelectorAll('[data-operator-only]').forEach(el => { el.hidden = actor === 'admin'; });
   const resources = document.querySelector('.resources');
   if (resources) resources.open = false;
-  document.querySelectorAll('.tabs [data-page]').forEach(link => {
-    if (link.dataset.page === activeTab) link.setAttribute('aria-current','page');
-    else link.removeAttribute('aria-current');
-  });
+  setActiveTab(activeTab);
   showFeedback('');
   workspace.setAttribute('aria-busy','true');
   try {
@@ -336,8 +349,8 @@ async function route(url) {
 async function perform(label, operation, {openPage = false, successMessage = ''} = {}) {
   if (busy) return;
   if (annexes?.saving || annexes?.changed) {
-    showFeedback(annexes.saving ? 'Espera a que se guarden los anexos.' : 'Guarda los anexos o deshaz la selección antes de continuar.', true);
-    workspace.querySelector('[data-annex-save]')?.focus();
+    announcement.textContent = annexes.saving ? 'Espera a que se guarden los anexos.' : 'Guarda los anexos o deshaz la selección antes de continuar.';
+    annexes.focus();
     return;
   }
   busy = true;
@@ -446,10 +459,11 @@ document.addEventListener('click', event => {
   if (command === 'retry') void perform('Reiniciando el procesamiento…', async () => { await api(path + '/start', {actor_id:actor}); });
   if (command === 'claim') void perform('Tomando el trámite…', async () => { await api(path + '/tasks/' + encodeURIComponent(button.dataset.task) + '/claim', body); });
   if (command === 'approve' && annexes?.needsConfirmation) {
-    showFeedback('Confirma los anexos vigentes antes de aprobar la respuesta.', true);
-    workspace.querySelector('[data-annex-save]')?.focus();
+    announcement.textContent = 'Confirma los anexos vigentes antes de aprobar la respuesta.';
+    annexes.focus();
     return;
   }
+  if (command === 'approve' && dirty && !window.confirm('Hay una devolución sin publicar. ¿Descartarla y aprobar el oficio?')) return;
   if (command === 'approve') void perform('Registrando la aprobación…', async () => {
     await api(path + '/approve', body);
     return caseLink(detail.case_id);
@@ -512,11 +526,7 @@ workspace.addEventListener('submit', event => {
     });
   } else if (form.id === 'contribute') {
     void perform('Guardando el aporte…', async () => {
-      const body = new FormData(form);
-      const files = [...form.elements.files.files];
-      body.delete('files');
-      files.forEach(file => body.append('files', file));
-      if (!String(body.get('note') || '').trim() && !files.length) throw new Error('Escribe una respuesta o adjunta un archivo para completar el trámite.');
+      const body = readContribution(form);
       body.set('actor_id', actor);
       body.set('revision', String(detail.revision));
       await api(path + '/tasks/' + encodeURIComponent(form.dataset.task) + '/complete', body);

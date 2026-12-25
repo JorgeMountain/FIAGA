@@ -4,4 +4,5 @@ icons.mail="<!-- @license lucide-static v1.56.0 - ISC -->\n<svg\n  class=\"lucid
 const outline = paths => `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
 icons.layers = outline('<path d="m3 7 9-5 9 5-9 5zM3 12l9 5 9-5M3 17l9 5 9-5"/>');
 icons.flag = outline('<path d="M4 22V3c5-4 11 4 16 0v11c-5 4-11-4-16 0"/>');
+icons.grip="<!-- @license lucide-static v1.56.0 - ISC -->\n<svg\n  class=\"lucide lucide-grip-vertical\"\n  xmlns=\"http://www.w3.org/2000/svg\"\n  width=\"24\"\n  height=\"24\"\n  viewBox=\"0 0 24 24\"\n  fill=\"none\"\n  stroke=\"currentColor\"\n  stroke-width=\"2\"\n  stroke-linecap=\"round\"\n  stroke-linejoin=\"round\"\n>\n  <circle cx=\"9\" cy=\"12\" r=\"1\" />\n  <circle cx=\"9\" cy=\"5\" r=\"1\" />\n  <circle cx=\"9\" cy=\"19\" r=\"1\" />\n  <circle cx=\"15\" cy=\"12\" r=\"1\" />\n  <circle cx=\"15\" cy=\"5\" r=\"1\" />\n  <circle cx=\"15\" cy=\"19\" r=\"1\" />\n</svg>";
 export const icon=name=>(icons[name]||icons.file).replace('<svg','<svg aria-hidden="true" focusable="false"');

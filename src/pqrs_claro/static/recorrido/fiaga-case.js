@@ -1,6 +1,8 @@
 import {esc} from './views.js';
 import {adminReviewLink, caseLink, stages, stateChip} from './fiaga-home.js';
-import {planForm} from './fiaga-plan.js';
+import {needsTask as needsInput, planForm} from './fiaga-plan.js';
+import {activeTurn, taskPanel} from './fiaga-turns.js';
+import {citedTurn, integrationPanel} from './fiaga-integration.js';
 import {officePreview} from './fiaga-office.js';
 import {caseDownload} from './annexes.js';
 import {poolAnnexPanel} from './fiaga-annexes.js';
@@ -12,7 +14,6 @@ import {analysisSteps, caseHeadingMarkup, caseRouteMarkup, caseSidebarMarkup, up
 import {fiagaStages as sections} from './fiaga-stages.js';
 export {bindDocumentReader as bindCaseView} from './fiaga-document.js';
 
-const taskStates = {waiting: 'En espera', available: 'Disponible', claimed: 'En gestión', completed: 'Completado'};
 const management = [['recepcion', 'Recepción'], ['faltantes', 'Revisión de faltantes'], ['tramites', 'Trámites'], ['decision', 'Revisión final']];
 const reviewSection = {initial_review: 'faltantes', pool: 'tramites', integration: 'tramites',
   final_review: 'decision', approved: 'decision'};
@@ -25,8 +26,6 @@ const eventLabels = {
   annexes_selected: 'Selección de anexos del oficio',
 };
 
-function needsInput(request) { return Boolean(request.gap || !request.answer?.trim()); }
-
 function draftPanel(detail) {
   const final = ['final_review','approved'].includes(detail.stage);
   const title = detail.stage === 'approved' ? 'Respuesta aprobada' : final ? 'Borrador para revisión final'
@@ -37,61 +36,6 @@ function draftPanel(detail) {
     ${detail.draft && detail.initial_draft && detail.initial_draft !== detail.draft ? `<details class="previous"><summary>Consultar borrador inicial</summary>${officePreview(detail, 'initial_draft', 'Borrador inicial')}</details>` : ''}
     ${detail.previous_draft && detail.previous_draft !== detail.initial_draft && detail.previous_draft !== detail.draft
       ? `<details class="previous"><summary>Consultar borrador anterior a la revisión administrativa</summary>${officePreview(detail, 'previous_draft', 'Borrador anterior a la revisión administrativa')}</details>` : ''}
-    </section>`;
-}
-
-function contributions(task, people) {
-  return (task.contributions || []).map(item => `<div class="contribution">
-    <strong>Aporte de ${esc(people(item.actor_id))}</strong>
-    ${item.note ? `<p>${esc(item.note)}</p>` : ''}
-    ${item.files?.length ? `<ul>${item.files.map(f => {
-      const url = String(f.url || '');
-      return `<li>${url.startsWith('/api/') ? `<a href="${esc(url)}" download>${esc(f.filename)}</a>` : esc(f.filename)}
-        ${f.extraction_error ? '<span class="help"> · Revisar el original. La lectura automática quedó incompleta.</span>' : ''}</li>`;
-    }).join('')}</ul>` : ''}</div>`).join('');
-}
-
-function taskAction(task, actor, people) {
-  if (task.status === 'claimed' && task.owner_id === actor) return `
-    <form id="contribute" data-task="${esc(task.id)}"><label class="field">Respuesta o constancia de gestión<textarea name="note" rows="3" maxlength="16000"></textarea></label>
-      <label class="field">Archivos de soporte<input name="files" type="file" accept=".pdf,.docx,.txt,.png,.jpg,.jpeg" multiple></label>
-      <p class="help">Registra una respuesta o adjunta soportes en PDF, Word (.docx), TXT, PNG o JPG. Hasta 20 MB en total.</p>
-      <button type="submit" class="primary">Completar trámite</button></form>`;
-  if (task.status === 'claimed') return `<p class="help">Lo está tramitando ${esc(people(task.owner_id))}.</p>`;
-  if (task.status !== 'available') return '';
-  if (actor === 'admin') return '<p class="help">Selecciona un perfil de tramitador para tomar este turno.</p>';
-  if (task.manager_id && task.manager_id !== actor) return `<p class="help">Turno reservado para ${esc(people(task.manager_id))}.</p>`;
-  return `<button type="button" class="primary" data-command="claim" data-task="${esc(task.id)}">Tomar trámite</button>`;
-}
-
-function taskPanel(detail, actor, people) {
-  if (!detail.tasks?.length) {
-    const message = ['preparing', 'admin_review', 'initial_review'].includes(detail.stage)
-      ? 'El administrador publica los trámites después de revisar los faltantes del borrador.'
-      : 'Esta solicitud pasó a revisión final sin requerir aportes de las dependencias.';
-    return emptyPanel('Secuencia de trámites', message);
-  }
-  const rounds = new Map();
-  for (const task of detail.tasks) {
-    const round = task.round || 1;
-    if (!rounds.has(round)) rounds.set(round, []);
-    rounds.get(round).push(task);
-  }
-  const currentRound = Math.max(...rounds.keys());
-  const turns = tasks => `<ol class="turns">${tasks.map(task => {
-      const requestIndex = detail.requests.findIndex(r => r.id === task.request_id);
-      return `<li class="turn turn-${esc(task.status)}">
-        <div class="turn-top"><span>${requestIndex >= 0 ? 'Petición ' + (requestIndex + 1) : 'Trámite de la solicitud'}</span>
-          <span class="chip">${esc(taskStates[task.status] || task.status)}</span></div>
-        <h3>${esc(task.department)}</h3><p>${esc(task.instruction)}</p>
-        ${requestIndex >= 0 ? `<details><summary>Consultar petición ${requestIndex + 1}</summary><p>${esc(detail.requests[requestIndex].text)}</p></details>` : ''}
-        ${contributions(task, people)}${taskAction(task, actor, people)}</li>`;
-    }).join('')}</ol>`;
-  return `<section class="panel exp-turn-panel"><div class="section-head"><h2>Secuencia de trámites</h2>
-    <span class="exp-count">Ronda ${currentRound}</span></div>
-    <div class="panel-body">${turns(rounds.get(currentRound))}</div>
-    ${[...rounds.entries()].reverse().filter(([round]) => round !== currentRound).map(([round, tasks]) =>
-      `<details class="exp-old-round"><summary>Consultar ronda ${round} · ${tasks.length} ${tasks.length === 1 ? 'trámite' : 'trámites'}</summary>${turns(tasks)}</details>`).join('')}
     </section>`;
 }
 
@@ -118,16 +62,6 @@ export function refreshAnnexReview(workspace,detail,managers) {
   updated.innerHTML = historyPanel(detail,peopleNames(managers));
   const list = updated.content.querySelector('.history');
   if (list) history.querySelector('.history').replaceWith(list);
-}
-
-function reviewAction(detail) {
-  const missing = detail.requests.some(needsInput);
-  return `<section class="panel panel-body"><h2>Decisión del administrador</h2>
-    <p>Revisa la respuesta y los soportes antes de aprobar el documento.</p>
-    ${missing ? '<p class="gap">Quedan peticiones por completar. Solicita un nuevo aporte o registra una corrección en la petición correspondiente.</p>' : ''}
-    <a data-home href="${caseLink(detail.case_id)}#redaccion">Revisar peticiones y fuentes</a>
-    <button type="button" class="primary" data-command="approve" ${missing ? 'disabled' : ''}>Aprobar respuesta final</button>
-    <details class="return-panel"><summary>Solicitar un nuevo aporte</summary>${planForm(detail, true)}</details></section>`;
 }
 
 function emptyPanel(title, message) {
@@ -189,11 +123,45 @@ function caseRouteOptions(detail, actor, selected) {
   return {stage, view, targets, substeps:view === 'analysis' ? analysisSubsteps(detail, selected) : []};
 }
 
-function caseLayout(detail, actor, selected, content, back) {
+function poolHeading(detail, actor, selected) {
+  const {stage, requests = [], tasks = []} = detail;
+  if (selected === 'tramites' && stage === 'pool') {
+    const task = activeTurn(detail);
+    if (!task) return;
+    const index = requests.findIndex(r => r.id === task.request_id);
+    const turns = tasks.filter(t => t.round === task.round);
+    const turn = 'Turno ' + (turns.indexOf(task) + 1) + ' de ' + turns.length;
+    const parts = [index >= 0 && 'Petición ' + (index + 1), task.department, turn, task.round > 1 && 'Ronda ' + task.round];
+    return {title: requests[index]?.title || 'Aporte de la dependencia', subtitle: parts.filter(Boolean).join(' · ')};
+  }
+  if (actor !== 'admin' || detail.scope_revoked) return;
+  const pending = requests.filter(needsInput).length;
+  const answered = requests.length - pending;
+  const count = requests.length === 1 ? '1 petición' : requests.length + ' peticiones';
+  if (selected === 'faltantes' && stage === 'initial_review' && detail.review_imported && requests.length) {
+    const status = pending === 1 ? '1 requiere aporte' : pending + ' requieren aporte';
+    return {title: 'Gestión de pendientes', subtitle: count + ' · ' + answered + ' con respuesta · ' + (pending ? status : 'Sin faltantes')};
+  }
+  if (selected === 'decision' && stage === 'final_review') {
+    const deliveries = tasks.reduce((n, task) => n + (task.contributions?.length || 0), 0);
+    const answers = (answered === 1 ? '1 petición' : answered + ' peticiones') + ' con respuesta';
+    const contributions = tasks.filter(t => t.contributions?.length);
+    const cited = new Set(contributions.map(t => t.request_id)).size === contributions.length
+      && contributions.every(t => citedTurn(requests.find(r => r.id === t.request_id) || {}, t, detail.events));
+    const received = deliveries === 1 ? '1 aporte recibido' : deliveries + ' aportes recibidos';
+    const integrated = deliveries === 1 ? '1 aporte integrado' : deliveries + ' aportes integrados';
+    return {title: deliveries ? 'Integración y revisión final' : 'Revisión final',
+      subtitle: deliveries ? (pending || !cited ? received : integrated) + ' · ' + answers : answers};
+  }
+}
+
+function caseLayout(detail, actor, selected, content, back, pool) {
   const title = detail.subject || detail.filename || 'Solicitud PQRS';
-  const heading = caseHeadingMarkup({title, stage: detail.stage, reference: detail.case_number});
+  const heading = caseHeadingMarkup({title, stage: detail.stage, reference: detail.case_number, ...pool});
   const route = caseRouteOptions(detail, actor, selected);
-  return `<div class="fiaga-route-layout">${caseSidebarMarkup(route)}<div class="fiaga-route-main">${back}
+  const crumb = pool ? `<nav class="pool-crumb" aria-label="Ubicación"><a data-home href="/#expedientes">Expedientes</a>
+    ${detail.case_number ? `<span>${esc(detail.case_number)}</span>` : ''}<span aria-current="page">${esc(title)}</span></nav>` : back;
+  return `<div class="fiaga-route-layout${pool ? ' pool-layout' : ''}">${caseSidebarMarkup(route)}<div class="fiaga-route-main">${crumb}
     ${heading}${caseRouteMarkup(route)}${analysisSteps(route.substeps)}${content}</div></div>`;
 }
 
@@ -229,6 +197,11 @@ function currentLink(detail, selected) {
   return `<a data-home href="${caseLink(detail.case_id)}#${active}">Ir a ${label}</a>`;
 }
 
+function fullDraft(detail) {
+  return `<details class="panel panel-body pool-office" data-pool-office>
+    <summary>Ver oficio completo</summary>${draftPanel(detail)}</details>`;
+}
+
 function sectionContents(key, detail, actor, people, page) {
   const isAdmin = actor === 'admin';
   const stage = detail.stage;
@@ -246,13 +219,19 @@ function sectionContents(key, detail, actor, people, page) {
       ${zip ? `<a class="button" href="${esc(zip)}" download>Descargar paquete con anexos</a>` : ''}</div></section>
       ${draftPanel(detail)}${poolAnnexPanel(detail,actor)}`;
     if (stage !== 'final_review') return emptyPanel('Revisión final', 'La decisión se habilita cuando el administrador cierra la revisión inicial y se han integrado los aportes requeridos.');
-    return `<div class="exp-split">${draftPanel(detail)}<div class="column">${poolAnnexPanel(detail,actor)}${isAdmin ? reviewAction(detail)
-      : emptyPanel('Decisión pendiente', 'El administrador revisa la respuesta antes de aprobarla o solicitar otro aporte.')}</div></div>`;
+    if (detail.scope_revoked && isAdmin) return emptyPanel('Revisión final', 'Cambió el acceso a la biblioteca. Vuelve a preparar la respuesta con las fuentes disponibles.');
+    if (!isAdmin) return `<div class="exp-split">${draftPanel(detail)}
+      ${emptyPanel('Decisión pendiente', 'El administrador revisa la respuesta antes de aprobarla o solicitar otro aporte.')}</div>`;
+    return integrationPanel(detail) + fullDraft(detail) + poolAnnexPanel(detail, actor);
+  }
+  if (key === 'faltantes' && stage === 'initial_review' && detail.review_imported && isAdmin && detail.requests?.length) {
+    if (detail.scope_revoked) return emptyPanel('Gestión de pendientes', 'Cambió el acceso a la biblioteca. Vuelve a preparar la respuesta con las fuentes disponibles.');
+    return planForm(detail) + fullDraft(detail) + gapsPanel(detail) + poolAnnexPanel(detail, actor);
   }
   if (!detail.requests?.length || (!detail.initial_draft && !detail.draft)) return draftPanel(detail);
   return `<div class="exp-split">${draftPanel(detail)}<div class="column">${gapsPanel(detail)}
     ${stage === 'initial_review' ? poolAnnexPanel(detail,actor) : ''}
-    ${stage === 'initial_review' && detail.review_imported ? (isAdmin ? planForm(detail) : emptyPanel('Revisión inicial', 'El administrador revisa la respuesta y organiza los aportes pendientes antes de abrir los turnos.')) : ''}</div></div>`;
+    ${stage === 'initial_review' && detail.review_imported && !isAdmin ? emptyPanel('Revisión inicial', 'El administrador revisa la respuesta y organiza los aportes pendientes antes de abrir los turnos.') : ''}</div></div>`;
 }
 
 export function caseView(detail, actor, managers, hash = '') {
@@ -273,11 +252,12 @@ export function caseView(detail, actor, managers, hash = '') {
       <a href="/api/cases/${encodeURIComponent(detail.case_id)}/original" target="_blank" rel="noopener">Consultar el documento recibido</a></section>`, back);
   }
   const {selected, page} = sectionRoute(hash, detail);
+  const pool = poolHeading(detail, actor, selected);
   return caseLayout(detail, actor, selected, `
-    <div class="page-head fiaga-case-metadata"><div class="subheading"><span class="exp-origin">${icon(detail.origin?.kind === 'gmail' ? 'mail' : 'file')}${originLabel(detail)}</span>
+    ${pool ? '' : `<div class="page-head fiaga-case-metadata"><div class="subheading"><span class="exp-origin">${icon(detail.origin?.kind === 'gmail' ? 'mail' : 'file')}${originLabel(detail)}</span>
     <span class="exp-stage">Estado actual ${stateChip(detail.stage)}</span>${detail.round && detail.tasks?.length ? `<span>Ronda ${esc(detail.round)}</span>` : ''}
     <span data-active-link>${currentLink(detail, selected)}</span></div>
-    <button data-command="refresh" class="quiet" type="button">Actualizar</button></div>
+    <button data-command="refresh" class="quiet" type="button">Actualizar</button></div>`}
     ${['preparing', 'initial_review'].includes(detail.stage) && !detail.review_imported && actor === 'admin'
       ? `<section class="panel panel-body fiaga-resume-review"><div><h2>Revisión del administrador</h2>
         <p>${detail.draft || detail.initial_draft
@@ -286,7 +266,7 @@ export function caseView(detail, actor, managers, hash = '') {
         <button type="button" class="primary" data-command="open-review">Revisar las cuatro etapas</button></section>` : ''}
     ${detail.stage === 'preparing' || selected === 'recepcion' ? '' : caseProgress(detail, actor, selected)}
     <div class="exp-content">${sectionContents(selected, detail, actor, people, page)}</div>
-    ${historyPanel(detail, people)}`, back);
+    ${historyPanel(detail, people)}`, back, pool);
 }
 
 export function updateCaseProgress(workspace, detail, actor, previous) {
