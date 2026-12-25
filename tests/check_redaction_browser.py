@@ -151,7 +151,10 @@ def test_resume_and_correct_open_petition(tmp_path, monkeypatch):
             context = page.locator("#redaction-context")
             pending = context.locator(".pending-task h4")
             quote = context.locator("blockquote")
-            original = context.locator('a[href*="/api/sources/"][href*="/original"]')
+            # La consulta interna también enlaza el respaldo. Ambos accesos
+            # deben apuntar a la misma versión y retirarse durante la corrección.
+            links = context.locator('a[href*="/api/sources/"][href*="/original"]')
+            original = context.get_by_role("link", name="Ver documento fuente", exact=True)
             expect(pending).to_have_text(OLD_PENDING)
             old_quote = quote.inner_text()
             assert old_quote and old_quote != NEW_QUOTE
@@ -160,7 +163,9 @@ def test_resume_and_correct_open_petition(tmp_path, monkeypatch):
             assert seen.value.ok and seen.value.json()["request_id"] == "P2"
             expect(quote).to_have_text(old_quote)
             expect(pending).to_have_text(OLD_PENDING)
-            assert source["id"] in original.get_attribute("href")
+            previous = original.get_attribute("href")
+            assert source["id"] in previous
+            assert {link.get_attribute("href") for link in links.all()} == {previous}
             document_origin = page.evaluate("performance.timeOrigin")
 
             fields = {key: source[key] for key in ("document_id", "title", "category", "origin")}
@@ -172,7 +177,7 @@ def test_resume_and_correct_open_petition(tmp_path, monkeypatch):
             expect(notice).to_contain_text("Se corrigió un documento", timeout=15000)
             expect(quote).to_have_count(0)
             expect(pending).to_have_count(0)
-            expect(original).to_have_count(0)
+            expect(links).to_have_count(0)
             expect(page.locator("#view")).not_to_contain_text(old_quote)
             expect(page.locator("#view")).not_to_contain_text(OLD_PENDING)
             page.get_by_role("button", name="Recalcular preparación").click()
@@ -183,6 +188,7 @@ def test_resume_and_correct_open_petition(tmp_path, monkeypatch):
             expect(pending).to_have_text(NEW_PENDING)
             href = original.get_attribute("href")
             assert corrected.json()["id"] in href
+            assert {link.get_attribute("href") for link in links.all()} == {href}
             original_bytes = api.get(href)
             original_bytes.raise_for_status()
             assert original_bytes.content.decode() == NEW_QUOTE
