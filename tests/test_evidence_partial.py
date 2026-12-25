@@ -204,6 +204,88 @@ def test_contract_heading_is_a_candidate_only():
     assert "debe verificarse" in draft["paragraphs"][0]["text"]
 
 
+def test_catalog_family_and_cited_header_without_fixed_counterparty():
+    heading = "CONVENIO DE COOPERACIÓN ENTRE MINERA EJEMPLO Y LA FUNDACIÓN CENTRAL"
+    row, f = make_case(
+        "Solicito copia del convenio entre Minera Ejemplo y la Fundación Central.",
+        heading,
+        doc_family="contract_record",
+    )
+    paragraph = DraftService._draft_option(row, f)["draft"]["paragraphs"][0]
+    assert heading in paragraph["text"] and "debe verificarse" in paragraph["text"]
+    candidate, finding = make_case(
+        row["request_snapshot"]["description"],
+        heading.replace("MINERA EJEMPLO", "MINERA DISTINTA"),
+        doc_family="contract_record",
+    )
+    draft = DraftService._draft_option(candidate, finding)["draft"]
+    assert "no confirma la identidad de las partes" in draft["paragraphs"][0]["text"]
+    assert draft["status"] == "needs_evidence" and draft["pending"]
+    for text, page in (
+        (heading, 2),
+        ("CONVENIO DE COOPERACIÓN ENTRE MINERA DISTINTA Y LA FUNDACIÓN SUR", 1),
+        (heading + " NIT 777", 1),
+        ("CONVENIO BORRADOR ENTRE MINERA EJEMPLO Y LA FUNDACIÓN CENTRAL", 1),
+    ):
+        bad, finding = make_case(
+            row["request_snapshot"]["description"], text, doc_family="contract_record", page=page
+        )
+        assert not DraftService._ready_for_draft(bad, finding)
+
+
+@pytest.mark.parametrize(
+    ("name", "title", "meta", "valid"),
+    [
+        ("del Manual de Matrícula", "Manual de Matrícula", {"article_number": "15"}, True),
+        ("del Manual de Matrícula", "Manual de Contratación", {}, False),
+        ("del Manual de Matrícula", "Manual de Matrícula", {"article_number": "18"}, False),
+        (
+            "del Manual de Matrícula", "Manual de Matrícula",
+            {"article_status": "derogado_o_suprimido"}, False,
+        ),
+        ("de la Ley 123 de 2019", "Ley 123 de 2019", {}, True),
+        ("de la Ley 123 de 2019", "Ley 123 de 2023", {}, False),
+        ("de la Ley 123 de 2019", "Circular sobre la Ley 123 de 2019", {}, False),
+        ("", "Manual de Matrícula", {}, False),
+    ],
+)
+def test_article_requires_catalog_identity_and_consistent_unit(name, title, meta, valid):
+    row, f = make_case(
+        f"¿Qué autorización requiere el estudiante según el artículo 15 {name}?",
+        ARTICLE,
+        category="institutional_norm",
+        role="rule",
+        doc_family="norm",
+        title=title,
+        validity="current",
+        retrieval_metadata=meta,
+    )
+    assert DraftService._ready_for_draft(row, f) is valid
+
+
+def test_possession_requires_one_explicit_effective_date_in_the_cited_line():
+    source = dict(
+        provenance_receipt={"origin": "institutional_extract"},
+        title="Acta de posesión del 2024-04-18",
+        retrieval_metadata={"issued_on": "2024-04-18"},
+    )
+    text = "El acta rige desde el 18 de abril de 2024."
+    row, f = make_case(text=text, **source)
+    paragraph = DraftService._draft_option(row, f)["draft"]["paragraphs"][0]
+    assert "rige desde el 18 de abril" in paragraph["text"]
+    assert "pendiente" in paragraph["text"]
+    for invalid in (
+        "El acta se firmó el 18 de abril de 2024.",
+        "El acta no rige desde el 18 de abril de 2024.",
+        "El acta rige desde el 19 de abril de 2024.",
+        text + " Se corrige al 20 de abril de 2024.",
+    ):
+        bad, finding = make_case(text=invalid, **source)
+        assert not DraftService._ready_for_draft(bad, finding)
+    f["supports"][0]["retrieval_metadata"]["issued_on"] = "2024-04-20"
+    assert not DraftService._ready_for_draft(row, f)
+
+
 def test_review_keeps_the_unanswered_point_and_does_not_automatically_attach(draft_app):  # noqa: F811
     app, client, engine, _ = draft_app
     case, _ = prepared_case(app, count=1)

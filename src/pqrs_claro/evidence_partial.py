@@ -2,6 +2,11 @@
 
 La selección del lector orienta el tema. Ninguna conclusión del lector sustituye
 la cita literal y ninguna cita cierra los pendientes de la revisión.
+
+No agregar plantillas ni expresiones regulares por PQRS. Extender la cobertura
+con identificadores, metadatos de catálogo y comprobaciones compartidas. Si el
+pasaje no permite separar el encabezado, la fecha o la norma, queda pendiente.
+La fecha de un acto no prueba por sí sola sus efectos ni el ejercicio del cargo.
 """
 
 from __future__ import annotations
@@ -10,10 +15,11 @@ import re
 
 from .independent_support import secondary_source_ids
 from .information_requests import awaiting_condition
+from .retrieval_local import _EFFECTIVE, _labelled_date
 from .source_scope import _plain_lexical_text as plain
 from .source_scope import source_in_scope, tokenize
 from .source_sufficiency import coverage_uses
-from .source_validity import parse_date_text
+from .source_validity import extract_date_intervals, parse_date_text
 
 _ARTICLE = re.compile(r"\bart(?:iculo|\.)\s*(\d+)\b")
 _ACT = re.compile(
@@ -92,27 +98,32 @@ def _appointment(query, text, reference_date, original):
     return None
 
 
-def _contract(query, text):
+def _contract(query, source, text):
     """Un encabezado relacionado es una pista de identificación, nunca una entrega."""
-    from .contract_copies import copy_clues
+    from .contract_copies import _SECONDARY, copy_clues
 
-    title = re.search(
-        r"\b(?:CONTRATO|CONVENIO)\b.{5,115}?\bENTRE\b.{3,100}?\bY (?:LA |EL )?"
-        r"(?:UNIVERSIDAD|MUNICIPIO|GOBERNACIÓN|ALCALDÍA)\b[^,;\n]{3,75}",
-        text.split(" […] ")[0],
-        re.I,
-    )
-    if not title:
+    # La familia contract_record no distingue un encabezado de una cláusula.
+    # Exigir un bloque inicial completo y aislado dentro de la cita cotejada.
+    if source["page"] != 1 or source["line_start"] != 1:
         return None
-    heading = re.split(r" (?=N[.°ºo]|Nit\b|NIT\b|REPRESENTADA\b|IDENTIFICAD)", title[0])[0]
-    if not any(phrase in plain(heading) for phrase, _ in copy_clues(query)):
+    heading = text.split(" […] ")[0]
+    header = " ".join(source["quote"].split())[:220]
+    normalized = plain(heading)
+    if (
+        not normalized.startswith(("contrato ", "convenio "))
+        or {"nit", "representada", "representado"}.intersection(tokenize(heading))
+        or heading not in header
+        or heading not in {" ".join(p.split()) for p in source["quote"].split("\n\n")}
+        or _SECONDARY.search(plain(header))
+        or _SECONDARY.search(plain(source.get("title") or ""))
+        or not any(f" {phrase} " in f" {normalized} " for phrase, _ in copy_clues(query))
+    ):
         return None
-    description = ""
-    if obj := re.search(r'\bdenominad[oa] ["“]([^"”]{10,220})["”]', text, re.I):
-        description = f"El texto menciona «{obj[1]}». "
+    # Las demás pistas pueden ser alternativas o referirse al objeto. Una sola
+    # coincidencia permite mostrar el candidato sin confirmar sus partes.
     return (
         f"En la búsqueda de la copia se localizó un documento con el encabezado «{heading}». "
-        f"{description}"
+        "La coincidencia de nombre no confirma la identidad de las partes. "
         "Antes de entregar una copia debe verificarse si corresponde al instrumento solicitado."
     )
 
@@ -121,23 +132,54 @@ def _possession(source, text, reference_date):
     """La fecha de efectos y el ejercicio actual son afirmaciones diferentes."""
     if (source.get("provenance_receipt") or {}).get("origin") != "institutional_extract":
         return None
-    if "acta de posesion" not in plain(source.get("title") or ""):
+    title = source.get("title") or ""
+    if "acta de posesion" not in plain(title):
         return None
-    effects = re.search(
-        r"La presente acta surte efectos a partir del (\d{1,2} de \w+ de \d{4})\b", text, re.I
-    )
-    effective = effects and parse_date_text(effects[1])
+    # Citar la línea completa. La fecha del catálogo solo sirve de contraste.
+    lines = (" ".join(line.split()) for line in (source.get("quote") or text).splitlines())
+    effects = [line for line in lines if line in text and _labelled_date(_EFFECTIVE, plain(line))]
+    if len(effects) != 1 or len(effects[0]) > 300 or "no" in tokenize(effects[0]):
+        return None
+    dates = extract_date_intervals(effects[0], mask_norm_citations=False)
+    issued = (source.get("retrieval_metadata") or {}).get("issued_on")
     cutoff = parse_date_text(reference_date)
-    if not effective or not cutoff or effective[1] > cutoff[0]:
+    if (
+        len(dates) != 1 or dates[0][0] != dates[0][1]
+        or dates != extract_date_intervals(title, mask_norm_citations=False)
+        or (issued and parse_date_text(issued) != dates[0])
+        or not cutoff or dates[0][1] > cutoff[0]
+    ):
         return None
     return (
-        f"El acta de posesión precisa «{effects[0]}». "
-        "Esta fecha establece el inicio de los efectos del acta."
+        f"El acta de posesión precisa «{effects[0].rstrip('.')}». "
+        "La continuidad en el cargo sigue pendiente de verificación."
     )
+
+
+def _matches_norm(query, title, number, source_id):
+    """Reutilizar la identificación de normas por nombre o referencia numerada."""
+    from .retrieval_normative import _named_articles
+    from .retrieval_query import _articles_by_norm, _extract_norm_title_refs
+
+    requested = _articles_by_norm(query)
+    if requested:
+        refs = _extract_norm_title_refs([title])
+        return (
+            len(refs) == 1
+            and plain(title).startswith(refs[0][0].split("_")[0] + " ")
+            and number in requested.get(refs[0], ())
+        )
+    doc = {"doc_id": source_id, "titulo_original_bd": title}
+    return (source_id, number) in _named_articles(query, [doc])
 
 
 def _norm_excerpt(query, source, text, supported):
-    if source.get("validity") in {"superseded", "repealed"}:
+    meta = source.get("retrieval_metadata") or {}
+    if (
+        source.get("validity") in {"superseded", "repealed"}
+        or meta.get("article_status") not in (None, "vigente")
+        or meta.get("inferred_doc_status") == "derogada_o_sustituida"
+    ):
         return None
     named = set(_ARTICLE.findall(plain(query)))
     if named:
@@ -146,10 +188,11 @@ def _norm_excerpt(query, source, text, supported):
         direct = [i for i in _ARTICLE.finditer(plain(heading)) if i[1] in named]
         if not direct:
             return None
-        norm = plain(source.get("title") or source.get("filename") or "")
-        if "reglamento" in plain(query) and "reglamento" not in norm:
+        norm = source.get("title") or source.get("filename") or ""
+        number = direct[0][1]
+        if meta.get("article_number") is not None and str(meta["article_number"]) != number:
             return None
-        if "pregrado" in plain(query) and "pregrado" not in norm:
+        if not _matches_norm(query, norm, number, source["source_id"]):
             return None
         start = direct[0].start()
         passage = heading[start:]
@@ -161,7 +204,8 @@ def _norm_excerpt(query, source, text, supported):
         # No cortar a mitad de frase ni presentar el inciso siguiente como parte del artículo.
         end = re.search(r"(?<=\w)\.(?=\s|$)", passage[65:600])
         text = passage[: 65 + end.end()] if end else passage
-        topical = {x for x in tokenize(text) if len(x) > 5 and x not in {"articulo", "reglamento"}}
+        topical = {x for x in tokenize(text) if len(x) > 5 and x != "articulo"}
+        topical.difference_update(tokenize(norm))
         if not topical.intersection(tokenize(query)):
             return None
     elif not supported or source.get("validity") != "current":
@@ -183,7 +227,7 @@ def _excerpt(request, source, text, supported):
     if family == "institutional_locator":
         return None
     if category == "historical_attachment" and family == "contract_record":
-        return _contract(query, text)
+        return _contract(query, source, text)
     if family == "institutional_act" or category == "case_evidence":
         if family == "institutional_act":
             possession = _possession(source, text, request.get("reference_date"))
