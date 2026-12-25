@@ -1,0 +1,124 @@
+.exp-turn-panel {margin-bottom: 1rem;}
+.turn-grid {
+  display: grid;
+  grid-template-columns: minmax(16rem, 32%) minmax(0, 1fr);
+  padding-block: 1rem;
+}
+.turn-sequence, .turn-current {
+  min-width: 0;
+  padding: .4rem var(--pool-pad) .8rem;
+  overflow-wrap: anywhere;
+}
+.turn-sequence {border-right: 1px solid var(--color-line);}
+.exp-turn-panel .turns {
+  list-style: none;
+  padding: 0;
+  margin: .8rem 0 0;
+}
+.exp-turn-panel .turns > li {position: relative;}
+.exp-turn-panel .turns > li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  top: 3.25rem;
+  left: 1.8rem;
+  bottom: -1.4rem;
+  border-left: 2px solid var(--color-line);
+  pointer-events: none;
+}
+.turn-step {
+  display: flex;
+  align-items: center;
+  gap: .9rem;
+  padding: 1.15rem .8rem;
+  width: 100%;
+  min-height: 5.5rem;
+  border-radius: .65rem;
+  color: var(--color-ink);
+  font-weight: 400;
+  font-size: 1rem;
+  line-height: 1.4;
+}
+.turn-step::-webkit-details-marker {display: none;}
+.turn-step strong {display: block; font-size: 1.08em;}
+.turn-state {color: var(--color-secondary); font-size: .94em;}
+.turn-step[aria-current] {background-color: var(--color-green-soft);}
+summary.turn-step:hover {background-color: var(--color-surface-soft);}
+.turn-step > svg {margin-left: auto; color: var(--color-secondary);}
+details[open] > .turn-step > svg {transform: rotate(180deg);}
+.turn-index {
+  display: grid;
+  place-items: center;
+  position: relative;
+  z-index: 1;
+  flex: 0 0 2rem;
+  height: 2rem;
+  border-radius: 50%;
+  background: var(--color-neutral);
+  font-weight: 700;
+}
+.turn-step[aria-current] .turn-index, .turn-completed .turn-index {background: var(--color-green); color: white;}
+.turn-record {padding: 0 .75rem 1rem 3.6rem;}
+.turn-record > p, .turn-petition p, .turn-instruction p {white-space: pre-wrap;}
+.turn-record > p, .turn-petition p {margin-bottom: .6rem;}
+.turn-petition {border-top: 1px solid var(--color-line); margin-top: 1rem; padding-top: 1rem;}
+.turn-petition summary {display: flex; align-items: center; gap: .6rem; min-height: 2.6rem; font-size: 1rem;}
+.turn-petition summary:hover {text-decoration: underline;}
+.turn-current {display: grid; align-content: start; gap: 1.1rem;}
+.turn-instruction {display: flex; gap: .4rem 1.25rem; align-items: start;}
+.turn-instruction strong {min-width: 6em;}
+.turn-instruction p {min-width: 0; padding-left: 1.25rem; border-left: 1px solid var(--color-line);}
+.turn-current .field, .turn-upload-title {font-size: 1rem; font-weight: 700;}
+.turn-guidance {margin-top: -.9rem;}
+.turn-upload-title, .turn-picker, .turn-files li {display: flex; align-items: center; gap: .6rem; flex-wrap: wrap;}
+.turn-upload-title {justify-content: space-between;}
+.turn-picker {
+  position: relative;
+  overflow: hidden;
+  color: var(--color-green);
+  font-size: .94rem;
+  font-weight: 500;
+  min-height: 2.6rem;
+  gap: .4rem;
+}
+.turn-picker input {position: absolute; inset: 0; height: 100%; opacity: 0; cursor: pointer;}
+.turn-picker:hover {text-decoration: underline;}
+.turn-picker:focus-within {outline: 3px solid var(--color-focus); outline-offset: 2px;}
+.turn-files {padding: 0; list-style: none;}
+.turn-files li {
+  font-size: 1rem;
+  background: var(--color-surface-soft);
+  border: 1px solid var(--color-line);
+  border-radius: .5rem;
+  margin-bottom: .4rem;
+  padding: .35rem .6rem;
+}
+.turn-files strong {flex: 1 1 6rem; min-width: 0;}
+.turn-files span {font-size: .9rem; color: var(--color-secondary);}
+.turn-files button {color: var(--color-green); padding-inline: .5rem;}
+.turn-files [data-turn-preview] {text-decoration: underline; text-underline-offset: .2em;}
+.turn-files [data-turn-remove] {color: var(--color-danger); min-width: 2.5rem;}
+#turn-file-error {color: var(--color-danger); font-size: .94rem;}
+.exp-turn-panel .pool-footer p {display: flex; align-items: center; gap: .7rem; flex: 1 1 16rem;}
+.exp-turn-panel .pool-footer svg {font-size: 1.2em; color: var(--color-green);}
+@media (min-width: 73rem) and (min-height: 58rem) {
+  .turn-step {font-size: 1.14rem;}
+  .turn-index {flex-basis: 2.25rem; height: 2.25rem;}
+  .exp-turn-panel .turns > li:not(:last-child)::after {left: 1.925rem;}
+  .turn-current .field, .turn-upload-title, .turn-current :is(textarea,select) {font-size: 1.1rem;}
+  .turn-files li {font-size: 1.05rem;}
+}
+@media (max-width: 52rem) {
+  .turn-grid {grid-template-columns: minmax(0, 1fr);}
+  .turn-sequence {border-right: 0; border-bottom: 1px solid var(--color-line);}
+  .turn-current {padding-top: var(--pool-pad);}
+  .turn-step {padding-block: .55rem; min-height: 3.5rem;}
+  .turn-step strong {display: inline; margin-right: .55rem;}
+  .turn-petition {margin-top: .4rem; padding-top: .25rem;}
+  .exp-turn-panel .turns > li:not(:last-child)::after {top: 2rem;}
+}
+@media (max-width: 34rem) {
+  .turn-instruction {flex-direction: column;}
+  .turn-instruction p {padding-left: 0; border-left: 0;}
+  .turn-record {padding-left: 2.85rem;}
+  .exp-turn-panel .pool-footer button {width: 100%;}
+}

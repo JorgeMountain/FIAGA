@@ -1,4 +1,19 @@
-import {annexMarkup,annexSummary,syncAnnexes,toggleAttachment} from './annexes.js';
+import {annexMarkup,annexSummary,caseDownload,syncAnnexes,toggleAttachment} from './annexes.js';
+import {esc} from './views.js';
+
+// Use the same source IDs, order and size limits as the complete annex picker.
+export function contributionOptions(options, requestId, caseId) {
+  const files = options.filter(item => item.kind === 'contribution' && item.request_ids?.includes(requestId));
+  return files.map(item => {
+    const name = esc(item.filename || item.title);
+    const duplicate = files.some(other => other !== item && other.filename === item.filename);
+    const url = duplicate && caseDownload(item.download_url, caseId);
+    return `<div class="integration-option">
+      <label><input type="checkbox" data-attachment="${esc(item.source_id)}"> Incluir ${name} como anexo</label>
+      ${url ? `<a href="${esc(url)}" download>Verificar archivo</a>` : ''}
+    </div>`;
+  }).join('');
+}
 
 const editable=stage=>stage==='initial_review'||stage==='final_review';
 const visible=(detail,actor)=>!detail.scope_revoked&&(detail.stage==='approved'
@@ -21,8 +36,18 @@ export function bindPoolAnnexes(workspace,detail,actor,api,onSaved){
   const status=panel.querySelector('[data-annex-status]');
   const path=`/api/cases/${encodeURIComponent(detail.case_id)}/pool/annexes`;
   const readOnly=actor!=='admin'||!editable(detail.stage);
+  const review=detail.stage==='final_review' && workspace.querySelector('[data-integration]');
+  const quick=review && review.querySelector('[data-quick-actions]');
+  const loading=review && review.querySelector('[data-quick-load]');
+  const approve=review && review.querySelector('[data-command="approve"]:not(:disabled)');
   let data,ids,save,reset,revision=detail.revision;
   const state={changed:false,saving:false,needsConfirmation:false};
+  state.focus=()=>{
+    const disclosure=content.querySelector('details');
+    if(disclosure)disclosure.open=true;
+    (save?.disabled ? reset : save)?.focus();
+    panel.scrollIntoView({block:'start'});
+  };
   function sync(){
     const saved=data.attachment_source_ids;
     state.changed=saved.length!==ids.length||ids.some((id,index)=>saved[index]!==id);
@@ -33,6 +58,15 @@ export function bindPoolAnnexes(workspace,detail,actor,api,onSaved){
     status.textContent=state.saving?'Guardando anexos…':state.needsConfirmation?
       'Un anexo cambió o dejó de estar disponible. Revisa y confirma la selección actual, incluso si decides no incluir archivos.':
       state.changed?'Selección sin guardar.':'';
+    if(quick){
+      syncAnnexes(review,data,ids,state.saving);
+      quick.hidden=!state.changed && !state.needsConfirmation;
+      if(approve)approve.disabled=state.changed||state.needsConfirmation||state.saving;
+      quick.querySelector('[data-quick-save]').disabled=save.disabled;
+      quick.querySelector('[data-quick-save]').textContent=save.textContent;
+      quick.querySelector('[data-quick-reset]').disabled=reset.disabled;
+      quick.querySelector('[data-quick-status]').textContent=valid ? status.textContent : content.querySelector('[data-annex-total]')?.textContent;
+    }
   }
   async function persist(){
     if(save.disabled||state.saving)return;
@@ -52,18 +86,36 @@ export function bindPoolAnnexes(workspace,detail,actor,api,onSaved){
       if(panel.isConnected){
         sync();
         status.textContent=error.status===409?'El expediente cambió. La selección se conserva aquí. Actualiza antes de volver a guardar.':error.message;
+        if(quick)quick.querySelector('[data-quick-status]').textContent=status.textContent;
       }
     }
+  }
+  function unavailable(message){
+    status.textContent=message;
+    if(!loading)return;
+    loading.hidden=false;
+    loading.querySelector('[role=status]').textContent=message;
+    loading.querySelector('button').hidden=false;
+    loading.querySelector('button').onclick=()=>load();
   }
   async function load(afterSave=false){
     content.replaceChildren();
     content.onchange=null;
+    if(quick){
+      if(approve)approve.disabled=true;
+      loading.hidden=false;
+      loading.querySelector('button').hidden=true;
+      loading.querySelector('[role=status]').textContent='Consultando anexos…';
+      quick.hidden=true;
+      review.onchange=null;
+      for(const slot of review.querySelectorAll('[data-quick-annex]'))slot.replaceChildren();
+    }
     status.textContent='Consultando anexos…';
     try{
       data=await api(path);
       if(!panel.isConnected)return;
       if(data.revision!==revision||data.stage!==detail.stage){
-        status.textContent='El expediente cambió. Actualiza la página para revisar los anexos vigentes.';
+        unavailable('El expediente cambió. Actualiza la página para revisar los anexos vigentes.');
         return;
       }
       ids=[...data.attachment_source_ids];
@@ -83,12 +135,21 @@ export function bindPoolAnnexes(workspace,detail,actor,api,onSaved){
         ids=toggleAttachment(ids,event.target);
         sync();
       };
+      if(quick){
+        loading.hidden=true;
+        for(const slot of review.querySelectorAll('[data-quick-annex]')){
+          slot.innerHTML=contributionOptions(data.attachment_options||[],slot.dataset.quickAnnex,detail.case_id);
+        }
+        review.onchange=content.onchange;
+        quick.querySelector('[data-quick-save]').onclick=persist;
+        quick.querySelector('[data-quick-reset]').onclick=reset.onclick;
+      }
       state.saving=false;
       sync();
       if(afterSave&&!state.needsConfirmation)status.textContent='Anexos guardados. Se actualizó el borrador.';
     }catch(error){
       if(!panel.isConnected)return;
-      status.textContent=error.message;
+      unavailable(error.message);
       content.innerHTML='<button type="button">Volver a consultar anexos</button>';
       content.querySelector('button').onclick=()=>load();
     }finally{

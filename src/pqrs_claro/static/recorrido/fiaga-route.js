@@ -15,11 +15,13 @@ const stagePhases = {
 };
 export const routePhase = stage => stagePhases[stage] ?? null;
 
-export function caseHeadingMarkup({title, stage, reference}) {
+export function caseHeadingMarkup({title, stage, reference, subtitle}) {
   const phase = phases.find(([id]) => id === routePhase(stage));
   return `<header class="fiaga-case-heading">
-    <div class="fiaga-case-identity"><p class="fiaga-case-kicker">${icon('file')} Expediente${reference ? ' · ' + esc(reference) : ''}</p>
-    <h1>${esc(title)}</h1></div><div class="fiaga-heading-actions">
+    <div class="fiaga-case-identity">${subtitle ? '' : `<p class="fiaga-case-kicker">${icon('file')} Expediente${reference ? ' · ' + esc(reference) : ''}</p>`}
+    <h1>${esc(title)}</h1>${subtitle ? `<p class="pool-subtitle">${esc(subtitle)}</p>` : ''}</div>
+    <div class="fiaga-heading-actions">
+      ${subtitle ? `<button data-command="refresh" class="quiet" type="button">${icon('refresh')}Actualizar</button>` : ''}
       ${phase ? `<span class="fiaga-phase-badge">Fase actual: ${phase[1]}</span>` : ''}
     </div></header>`;
 }

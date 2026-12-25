@@ -6,6 +6,7 @@ import threading
 import time
 from contextlib import contextmanager
 from urllib.parse import parse_qs, urlparse
+from zipfile import ZipFile
 
 import httpx
 import pymupdf
@@ -297,6 +298,10 @@ def serve(app):
 
 def test_fiaga_through_the_user_interface(tmp_path, pdf_bytes, monkeypatch):  # noqa: F811
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    # Verify the ZIP and Word document on every machine without launching Office.
+    monkeypatch.setattr(
+        "pqrs_claro.pool_service.pdf_capabilities", lambda: {"pdf_available": False},
+    )
     with pymupdf.open(stream=pdf_bytes, filetype="pdf") as pdf:
         pdf[0].insert_text((50, 120), "Camila Restrepo\ncamila@example.invalid")
         pdf_bytes = pdf.tobytes()
@@ -624,7 +629,14 @@ def test_fiaga_through_the_user_interface(tmp_path, pdf_bytes, monkeypatch):  # 
         page.locator("nav.fiaga-phase-route [data-phase=gaps] a").click()
         rows = plan.locator("fieldset")
         expect(rows).to_have_count(2)
+        plan.locator("[data-plan-select]").last.press("Enter")
+        expect(rows.last.locator("[name=request_id]")).to_be_focused()
+        rows.last.locator('[data-plan="up"]').click()
+        expect(rows.first.locator("[name=request_id]")).to_have_value("P2")
+        rows.first.locator('[data-plan="down"]').click()
+        expect(rows.first.locator("[name=request_id]")).to_have_value("P1")
         for i, name in enumerate(("Coordinación", "Secretaría")):
+            plan.locator("[data-plan-select]").nth(i).click()
             rows.nth(i).locator("[name=department]").fill(name)
             rows.nth(i).locator("[name=manager_id]").select_option(f"gestor-{i + 1}")
         plan.locator("[data-plan-submit]").click()
@@ -646,14 +658,20 @@ def test_fiaga_through_the_user_interface(tmp_path, pdf_bytes, monkeypatch):  # 
         page.locator('.tabs [data-page="trabajo"]').click()
         page.locator(".task-list a").click()
         page.locator("#contribute [name=note]").fill("La inscripción vence el 18 de junio.")
-        page.locator("#contribute button").click()
+        page.locator("#contribute button[type=submit]").click()
         expect(page.locator(".turn-completed")).to_have_count(1)
         page.locator("#actor").select_option("gestor-2")
         page.locator("[data-command=claim]").click()
-        page.locator("#contribute [name=files]").set_input_files({
-            "name": "acta.txt", "mimeType": "text/plain", "buffer": b"Acta de practica 003.",
-        })
-        page.locator("#contribute button").click()
+        upload = page.locator("#contribute [name=files]")
+        expect(upload).to_have_accessible_name("Archivos de soporte Elegir archivos")
+        upload.set_input_files([
+            {"name": "acta.txt", "mimeType": "text/plain", "buffer": b"Acta de practica 003."},
+            {"name": "otro.txt", "mimeType": "text/plain", "buffer": b"No entregar."},
+        ])
+        page.get_by_role("button", name="Quitar otro.txt").click()
+        expect(upload).to_have_accessible_name("Archivos de soporte Cambiar archivos")
+        expect(page.locator(".turn-files li")).to_have_count(1)
+        page.locator("#contribute button[type=submit]").click()
         expect(page.locator(".stage-final_review")).to_be_visible(timeout=20000)
         page.locator("#actor").select_option("admin")
         page.get_by_role("link", name="Revisar peticiones y fuentes").click()
@@ -664,9 +682,18 @@ def test_fiaga_through_the_user_interface(tmp_path, pdf_bytes, monkeypatch):  # 
         expect(history.get_by_text(gap, exact=True)).to_be_visible()
         expect(history.locator("blockquote")).to_have_text("La inscripción vence el 18 de junio.")
         page.locator("nav.fiaga-phase-route [data-phase=final] a").click()
-        page.locator(".return-panel > summary").click()
+        page.locator("[data-integration-select]").filter(has_text="Petición 2").click()
+        page.get_by_role("button", name="Devolver a Secretaría").click()
+        expect(plan).to_have_attribute("data-edited", "true")
+        page.locator("[data-integration-select]").filter(has_text="Petición 1").click()
+        page.get_by_role("button", name="Devolver a Coordinación").click()
+        expect(rows).to_have_count(2)
+        expect(rows.last.locator("[name=request_id]")).to_have_value("P1")
+        rows.last.locator('[data-plan="remove"]').click()
+        expect(rows).to_have_count(1)
         row = plan.locator("fieldset").first
-        row.locator("[name=request_id]").select_option("P2")
+        expect(row.locator("[name=request_id]")).to_have_value("P2")
+        expect(row.locator("[name=department]")).to_have_value("Secretaría")
         row.locator("[name=instruction]").fill("Verificar la versión del acta.")
         row.locator("[name=department]").fill("Secretaría")
         plan.locator("[data-plan-submit]").click()
@@ -675,13 +702,38 @@ def test_fiaga_through_the_user_interface(tmp_path, pdf_bytes, monkeypatch):  # 
         page.locator("#actor").select_option("gestor-2")
         page.locator("[data-command=claim]").click()
         page.locator("#contribute [name=note]").fill("Se verificó la versión 2 del acta 003.")
-        page.locator("#contribute button").click()
+        page.locator("#contribute button[type=submit]").click()
         expect(page.locator(".stage-final_review")).to_be_visible(timeout=20000)
         page.locator("#actor").select_option("admin")
-        page.get_by_role("button", name="Aprobar respuesta final").click()
+        approve = page.get_by_role("button", name="Aprobar oficio")
+        quick = page.locator('[data-quick-annex="P2"] [data-attachment]')
+        expect(quick).to_be_visible()
+        source = quick.get_attribute("data-attachment")
+        full = page.locator(f'[data-pool-annexes] [data-attachment="{source}"]')
+        expect(approve).to_be_enabled()
+        selected = quick.is_checked()
+        quick.click()
+        expect(full).to_be_checked(checked=not selected)
+        expect(approve).to_be_disabled()
+        page.locator("[data-quick-reset]").click()
+        expect(quick).to_be_checked(checked=selected)
+        expect(approve).to_be_enabled()
+        if not selected:
+            quick.check()
+            page.locator("[data-quick-save]").click()
+            expect(approve).to_be_enabled()
+        expect(full).to_be_checked()
+        approve.click()
         expect(page.get_by_role("link", name="Descargar Word")).to_be_visible()
         expect(brandbar).to_be_visible()
         page.reload()
+        with page.expect_download() as package:
+            page.get_by_role("link", name="Descargar paquete con anexos").click()
+        with ZipFile(package.value.path()) as archive:
+            assert "Oficio.docx" in archive.namelist()
+            assert not any(name.endswith("otro.txt") for name in archive.namelist())
+            (acta,) = [name for name in archive.namelist() if name.endswith("acta.txt")]
+            assert archive.read(acta) == b"Acta de practica 003."
         with page.expect_download() as capture:
             page.get_by_role("link", name="Descargar Word").click()
         saved = api.get(path + "/pool").json()["draft"]
