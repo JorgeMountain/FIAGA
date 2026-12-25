@@ -430,7 +430,21 @@ def test_legacy_saved_read_requires_new_context_and_coverage_policy(source_app, 
     assert second["status"] == "ready" and assessor.calls == {"P1": 2, "P2": 2}
 
 
-@pytest.mark.parametrize("previous_version", [10, 12, 14, 15, 16])
+def test_legacy_reader_compatibility_only_applies_to_matching_terminal_views():
+    policy = dict(reader_version=19, reader="a", independent_ocr_read=True, passage_version=3)
+    saved = dict(policy, reader_version=18)
+    run = dict(status="ready", reader_policy=saved)
+    matches = source_service._matches_reader
+    assert matches(run, policy, viewing_saved=True)
+    assert matches(dict(run, status="error"), policy, viewing_saved=True)
+    assert not matches(run, policy)
+    assert not matches(dict(run, status="running"), policy, viewing_saved=True)
+    for changed in (dict(reader="b"), dict(independent_ocr_read=False),
+                    dict(passage_version=4), dict(reader_version=20)):
+        assert not matches(run, {**policy, **changed}, viewing_saved=True)
+
+
+@pytest.mark.parametrize("previous_version", [10, 12, 14, 15, 16, 17, 18])
 def test_saved_reader_results_stay_visible_without_reusing_them_for_new_work(
     source_app, pdf_bytes, monkeypatch, previous_version,
 ):
