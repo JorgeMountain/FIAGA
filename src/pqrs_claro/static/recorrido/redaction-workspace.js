@@ -3,7 +3,7 @@ import {icon} from './inbox-icons.js';
 import {expedienteHeading} from './expediente-workspace.js?v=stage-progress1';
 import {pendingCards,isLater,isOpen} from './live-pending-view.js?v=secop-ext2';
 import {allowsBulkQuickConfirm,pendingBadgeLabel,pendingGuidance,quickConfirmSupport,suggestsExternalSecop,suggestsExternalSecopForRequest} from './pending-guidance.js?v=audit-fix1';
-import {analysisErrorDetail,failedDrafts,failedRequests,hasCompleteMapping,retryFailedAction,secondaryChecksNote,preparationErrorNotice,queueRetryPayload} from './source-analysis-feedback.js';
+import {analysisErrorDetail,failedDrafts,failedRequests,fieldCoverageNote,hasCompleteMapping,retryFailedAction,secondaryChecksNote,preparationErrorNotice,queueRetryPayload} from './source-analysis-feedback.js';
 import {stageProgress} from './stage-progress.js?v=stage-progress1';
 import {responseReading} from './response-reading.js?v=reading-confirmation1';
 import {responseSourcePanel,responseSources} from './fiaga-response-sources.js';
@@ -181,7 +181,8 @@ function contextPanel(current,item,mapping,options){
   const staleMessage=finding&&!mapping.stale&&!mapping.scope_revoked?'La respuesta guardada necesita actualizarse. Puedes consultar los respaldos de la búsqueda vigente.':'Las fuentes cambiaron. Estos resultados son anteriores y necesitan actualizarse.';
   const hideSecop=item.hideSecop||mapping.stale||mapping.status==='stale'||mapping.scope_revoked||finding?.stale||finding?.scope_revoked;
   const secop=requestSecopPanel(mapping,r.id,current.id,{stale:hideSecop,refineIndex:options.fiaga?i:null});
-  const sourceFeedback=(options.fiaga?'':secop)+(stale?'':secondaryChecksNote(finding?.secondary_source_checks))+analysisErrorDetail(finding);
+  const coverage=stale||hideSecop?'':fieldCoverageNote(finding,mapping);
+  const sourceFeedback=(options.fiaga?'':secop)+coverage+(stale?'':secondaryChecksNote(finding?.secondary_source_checks))+analysisErrorDetail(finding);
   if(options.fiaga){
     const allowManualSecop=!stale&&!hideSecop&&!secop;
     const pendingHtml=poolPending({...item,allowManualSecop},options.queueRetry,options.selectedChunk);

@@ -249,18 +249,27 @@ def _alnum_count(text: str) -> int:
     return sum(1 for ch in text if ch.isalnum())
 
 
-def extract_pdf_file(path: Path, doc_id: str, sha256: str) -> ExtractionOutcome:
+def extract_pdf_file(
+    path: Path, doc_id: str, sha256: str, *, snapshot: bytes | None = None
+) -> ExtractionOutcome:
     """Extrae páginas literales de PDF con PyMuPDF y detecta escaneados para cola OCR."""
     try:
-        size_b = os.stat(_win_long(path)).st_size
+        size_b = len(snapshot) if snapshot is not None else os.stat(_win_long(path)).st_size
     except OSError:
         return ExtractionOutcome(doc_id=doc_id, sha256=sha256, status="error", error_code="missing")
     if size_b > MAX_INGEST_PDF_BYTES:
         return ExtractionOutcome(
             doc_id=doc_id, sha256=sha256, status="error", error_code="pdf_oversized"
         )
+    if snapshot is not None and hashlib.sha256(snapshot).hexdigest() != sha256:
+        return ExtractionOutcome(
+            doc_id=doc_id, sha256=sha256, status="error", error_code="sha256_mismatch"
+        )
     try:
-        doc = pymupdf.open(_win_long(path))
+        doc = (
+            pymupdf.open(stream=snapshot, filetype="pdf")
+            if snapshot is not None else pymupdf.open(_win_long(path))
+        )
     except Exception:
         return ExtractionOutcome(
             doc_id=doc_id, sha256=sha256, status="error", error_code="pdf_corrupt"
@@ -684,11 +693,17 @@ def extract_odt_file(path: Path, doc_id: str, sha256: str) -> ExtractionOutcome:
         )
 
 
-def extract_plain_file(path: Path, ext: str, doc_id: str, sha256: str) -> ExtractionOutcome:
+def extract_plain_file(
+    path: Path, ext: str, doc_id: str, sha256: str, *, verify_digest: bool = False
+) -> ExtractionOutcome:
     try:
         raw = Path(_win_long(path)).read_bytes()
     except OSError:
         return ExtractionOutcome(doc_id=doc_id, sha256=sha256, status="error", error_code="missing")
+    if verify_digest and hashlib.sha256(raw).hexdigest() != sha256:
+        return ExtractionOutcome(
+            doc_id=doc_id, sha256=sha256, status="error", error_code="sha256_mismatch"
+        )
     if len(raw) > MAX_INGEST_OFFICE_BYTES:
         return ExtractionOutcome(
             doc_id=doc_id, sha256=sha256, status="error", error_code="text_oversized"
@@ -986,10 +1001,13 @@ def _save_extraction_outcome(
         ai_summary = prev_ai["ai_summary"] if prev_ai else None
         ai_meta = prev_ai["ai_metadata_json"] if prev_ai else None
 
-        text_conn.execute("DELETE FROM docs_fts WHERE doc_id = ?", (doc_id,))
-        text_conn.execute("DELETE FROM blocks_fts WHERE doc_id = ?", (doc_id,))
-        text_conn.execute("DELETE FROM document_blocks WHERE doc_id = ?", (doc_id,))
-        text_conn.execute("DELETE FROM document_pages WHERE doc_id = ?", (doc_id,))
+        # FTS5 no tiene índice por doc_id. En la primera extracción no hay
+        # entradas que sustituir. La metadata y los índices se guardan juntos.
+        if prev_ai is not None:
+            text_conn.execute("DELETE FROM docs_fts WHERE doc_id = ?", (doc_id,))
+            text_conn.execute("DELETE FROM blocks_fts WHERE doc_id = ?", (doc_id,))
+            text_conn.execute("DELETE FROM document_blocks WHERE doc_id = ?", (doc_id,))
+            text_conn.execute("DELETE FROM document_pages WHERE doc_id = ?", (doc_id,))
         text_conn.execute(
             """
             INSERT INTO document_text_meta (

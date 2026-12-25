@@ -5,6 +5,26 @@ export const isLater=p=>p.stage==='fulfillment'&&p.blocks_approval===false;
 export const isOpen=p=>!p.resolution||p.resolution.action==='open';
 export const when=value=>value?new Intl.DateTimeFormat('es-CO',{dateStyle:'short',timeStyle:'short'}).format(new Date(value)):'';
 
+function informationRequest(row,index) {
+  const item=row.information_request;
+  if(!item||row.stale||item.revision!==row.revision||item.request_id!==row.request_id)return '';
+  const evidence=item.evidence.map(source=>{
+    const url='/api/sources/'+encodeURIComponent(source.source_id)+'/original?case_id='+encodeURIComponent(row.case_id);
+    const page=source.page?' · '+(source.location_kind==='section'?'sección ':'página ')+esc(source.page):'';
+    return `<li><a href="${url}" target="_blank" rel="noopener">${esc(source.title)}${page}</a></li>`;
+  });
+  return `<details class="pending-inquiry" data-redaction-disclosure="inquiry-${esc(row.request_id)}">
+    <summary>Consulta a la dependencia</summary>
+    <p>Revisa y copia este borrador interno. FIAGA no lo envía ni adjunta documentos.</p>
+    <textarea readonly rows="8" aria-label="Borrador de consulta a la dependencia">${esc(item.text)}</textarea>
+    <h4>Aspectos por completar en esta respuesta</h4>
+    <ul>${item.questions.map(q=>`<li>${esc(q.affected_claim)}</li>`).join('')}</ul>
+    ${evidence.length?`<h4>Fuentes para contrastar</h4><ul>${evidence.join('')}</ul>`:''}
+    <p>Cuando llegue el respaldo, FIAGA volverá a evaluar esta petición y conservará tus ediciones. Revisa el resultado antes de aprobar.</p>
+    <button type="button" data-action="live-evidence" data-index="${index}">Aportar respuesta de la dependencia</button>
+  </details>`;
+}
+
 export function pendingCards(row,index) {
   if(!row?.pending?.length)return '';
   const button=(action,p,label,primary=false)=>'<button type="button" class="'+(primary?'primary':'')+'" data-action="live-pending" data-index="'+index+'" data-pending="'+esc(p.id)+'" data-decision="'+action+'">'+label+'</button>';
@@ -15,7 +35,7 @@ export function pendingCards(row,index) {
     return '<article class="pending-task '+(open?'':'is-done')+'"><div class="pending-task-top"><span class="pending-task-number" aria-hidden="true">'+(open?i+1:'✓')+'</span><span class="pending-kind">'+(open?guide.label:p.resolution.action==='not_applicable'?'No corresponde':'Resuelto')+'</span>'+(isLater(p)?'<span class="pending-optional">Actuación posterior</span>':'')+'</div><h4>'+esc(p.description)+'</h4>'+(open?(p.state==='analysis_error'||isLater(p)?'<p>'+esc(guide.help)+'</p>':'')+(p.why_unresolved?'<details data-redaction-disclosure="pending-'+esc(p.id)+'"><summary>Por qué se necesita</summary><p>'+esc(p.why_unresolved)+'</p></details>':'')+'<div class="pending-task-actions">'+(row.stale?'':p.state==='analysis_error'?'<button type="button" data-action="live-resume" data-retry-analysis="true">Reintentar análisis</button>':button(action,p,action==='provenance_reviewed'||action==='document_choice'?'Revisar archivo':'Resolver punto',true))+'</div>':'<p>'+esc(p.resolution.note)+'</p><small>'+esc(p.resolution.by)+' · '+esc(when(p.resolution.at))+'</small><div class="pending-task-actions">'+button('detail',p,'Ver decisión')+button('open',p,'Reabrir')+'</div>')+'</article>';
   };
   const message=row.stale?'Las fuentes cambiaron. Actualiza la preparación antes de guardar decisiones.':row.pre_draft&&blocking.length?'Resuelve '+(blocking.length===1?'este punto':'estos '+blocking.length+' puntos')+' para que comience la redacción.':row.pre_draft?'Las confirmaciones necesarias están guardadas. La preparación continuará automáticamente.':'Comprueba estos puntos antes de aprobar la respuesta.';
-  return '<section class="pending-workspace" aria-label="Pendientes de esta respuesta"><div class="pending-overview"><div><h3>'+(pending.length?'Pendientes por resolver':'Pendientes resueltos')+'</h3><span>'+done.length+' de '+row.pending.length+' resueltos</span></div><progress max="'+row.pending.length+'" value="'+done.length+'" aria-label="Pendientes resueltos"></progress><p>'+message+'</p></div>'+pending.map(render).join('')+(done.length?'<details class="pending-completed" data-redaction-disclosure="done-'+esc(row.request_id)+'"><summary>Ver '+done.length+' '+(done.length===1?'punto resuelto':'puntos resueltos')+'</summary>'+done.map(render).join('')+'</details>':'')+'<button class="text-button" data-action="live-pending-history" data-index="'+index+'">Historial de decisiones</button></section>';
+  return '<section class="pending-workspace" aria-label="Pendientes de esta respuesta"><div class="pending-overview"><div><h3>'+(pending.length?'Pendientes por resolver':'Pendientes resueltos')+'</h3><span>'+done.length+' de '+row.pending.length+' resueltos</span></div><progress max="'+row.pending.length+'" value="'+done.length+'" aria-label="Pendientes resueltos"></progress><p>'+message+'</p></div>'+informationRequest(row,index)+pending.map(render).join('')+(done.length?'<details class="pending-completed" data-redaction-disclosure="done-'+esc(row.request_id)+'"><summary>Ver '+done.length+' '+(done.length===1?'punto resuelto':'puntos resueltos')+'</summary>'+done.map(render).join('')+'</details>':'')+'<button class="text-button" data-action="live-pending-history" data-index="'+index+'">Historial de decisiones</button></section>';
 }
 
 export function decisionForm(row,p,action,actor) {

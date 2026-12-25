@@ -88,6 +88,21 @@ def _finding():
     return dict(request_id="PX", status="no_matches", supports=[], missing=[])
 
 
+def test_detailed_listing_also_reports_covered_amount_without_filling_blanks(sample):
+    lib, _, _, _ = sample
+    req = _request()
+    req["description"] += " Remitir el listado en una tabla de Excel."
+    result = attach_tables(lib, req, _finding())
+    paragraphs = table_paragraphs(result)
+    line = next(p for p in paragraphs if "$1.234,50" in p["text"])
+    assert "Falta la cuantía de 1 fila." in line["text"]
+    assert "no acredita pagos" in line["text"]
+    assert line["cited_chunk_ids"] == [result["supports"][0]["chunk_id"]]
+    assert "$150" not in line["text"]
+    result["tabular_result"]["totals"]["value"] = "0"
+    assert not table_paragraphs(result)
+
+
 def test_attaches_only_with_scope_and_recovers_real_sheet_even_without_hits(sample):
     lib, _, sid, path = sample
     req = _request()

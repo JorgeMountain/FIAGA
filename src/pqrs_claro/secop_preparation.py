@@ -576,6 +576,17 @@ class AutomaticSecop:
             self._logs[rid] = logs
         return (rows + [row for row in candidates if not is_constancia(row)])[:24]
 
+    def preview(self, request, finding):
+        """Contexto de lectura sin mutar el registro ni publicar constancias."""
+        rid = request["id"]
+        with self._lock:
+            logs = [dict(row) for row in self._logs.get(rid, ())]
+            inventory = self._summaries.get(rid)
+        supports = list(finding.get("supports", []))
+        if inventory and all(s["chunk_id"] != inventory["chunk_id"] for s in supports):
+            supports.insert(0, inventory)
+        return {**finding, "supports": supports, "secop_lookups": logs}
+
     def annotate(self, request, finding):
         rid = request["id"]
         logs = self._logs.get(rid)

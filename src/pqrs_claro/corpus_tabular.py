@@ -668,9 +668,11 @@ def _save_tabular_outcome(
     doc_id = outcome.doc_id
     if outcome.status == "ready" and outcome.sheets:
         total_rows = sum(len(s.rows) for s in outcome.sheets)
-        tab_conn.execute("DELETE FROM sheets_fts WHERE doc_id = ?", (doc_id,))
-        tab_conn.execute("DELETE FROM rows_fts WHERE doc_id = ?", (doc_id,))
-        tab_conn.execute("DELETE FROM workbooks WHERE doc_id = ?", (doc_id,))
+        # Evitar dos recorridos de FTS5 por libro nuevo.
+        if tab_conn.execute("SELECT 1 FROM workbooks WHERE doc_id=?", (doc_id,)).fetchone():
+            tab_conn.execute("DELETE FROM sheets_fts WHERE doc_id = ?", (doc_id,))
+            tab_conn.execute("DELETE FROM rows_fts WHERE doc_id = ?", (doc_id,))
+            tab_conn.execute("DELETE FROM workbooks WHERE doc_id = ?", (doc_id,))
         tab_conn.execute(
             """
             INSERT INTO workbooks

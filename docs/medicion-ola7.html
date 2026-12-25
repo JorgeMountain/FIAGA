@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FIAGA · Resultados por pregunta</title>
+<style>
+:root{--ink:#102e30;--green:#016351;--muted:#506768;--line:#cedad7;--bad:#a13721}
+*{box-sizing:border-box}
+body{font:16px/1.5 system-ui,sans-serif;color:var(--ink);background:#f5f7f3;margin:0}
+main{max-width:1190px;margin:auto;padding:32px}
+header{border-top:5px solid var(--green);padding:14px 0}
+.kicker{font-size:.78rem;letter-spacing:.14em;font-weight:720;color:var(--green)}
+h1{margin:.3em 0;font:normal clamp(2rem,4vw,3.15rem) Georgia,serif;letter-spacing:-.035em}
+p{max-width:900px;color:var(--muted);margin:.5em 0}
+form{display:flex;flex-wrap:wrap;gap:14px;padding:16px 0 22px;align-items:end}
+label,small{display:block;font-size:.83rem;font-weight:600;color:var(--muted)}
+select,button{border:1px solid #adc0bd;padding:9px 12px;border-radius:6px;font:inherit;background:white;color:var(--ink);display:block;margin-top:4px}
+button{cursor:pointer;background:var(--green);color:white}
+#stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+#stats div{padding:14px 16px;background:#e4eee9;border-radius:8px}
+strong{font-size:clamp(1.05rem,1.9vw,1.6rem);font-weight:630}
+table,#stats{font-variant-numeric:tabular-nums}
+#wrap{overflow:auto;max-height:62vh;border:1px solid var(--line);border-radius:7px}
+table{border-collapse:collapse;text-align:left;white-space:nowrap;background:white;width:100%;font-size:.9rem}
+th{background:#123e3a;color:white;position:sticky;top:0;z-index:1}
+th,td{padding:11px;border-bottom:1px solid #e0e9e6}
+tr:hover td{background:#f5f8f4}
+td:nth-last-child(-n+3),th:nth-last-child(-n+3){text-align:right}
+td:first-child{font-weight:650}
+.good{color:var(--green);font-weight:640}.bad{color:var(--bad);font-weight:640}
+#detail{font-size:.86rem;margin:15px 0}
+footer{font-size:.85rem;margin:16px 0 6px;max-width:960px}
+@media(max-width:810px){main{padding:16px}#stats{grid-template-columns:1fr 1fr}form{gap:8px}select{max-width:86vw}label{flex-grow:1}}
+</style>
+<main>
+<header><div class="kicker">FIAGA &nbsp; / &nbsp; OLA 6 → OLA 7</div>
+<h1>Resultados por pregunta</h1>
+<p>51 preguntas de cinco escritos y 22 controles técnicos. Cada posición indica dónde apareció una referencia esperada. Una referencia puede cubrir solo una parte de la respuesta.</p></header>
+<form id="filters">
+<label hidden id="pairs">Medición<select id="session"><option value="avg">Media por pregunta</option><option value="first">Primera ronda</option><option value="second">Orden inverso</option></select></label>
+<label>Muestra<select id="sample"><option value="real">Preguntas reales</option><option value="control">Controles técnicos</option><option value="all">Todas</option></select></label>
+<label>Tema<select id="topic"><option value="">Todos los temas</option></select></label>
+<label>Qué revisar<select id="flag"><option value="">Sin filtro</option><option value="lost">Pérdidas en los 10 primeros</option><option value="gain">Nuevas referencias</option><option value="miss">Referencias pendientes</option><option value="caution">Con advertencia</option><option value="slow">Mayor demora</option><option value="fast">Menor demora</option><option value="negative">Códigos ausentes</option></select></label>
+<label>Orden<select id="sort"><option value="case">Expediente y punto</option><option value="time">Mayor aumento</option><option value="delay">Mayor tiempo actual</option></select></label>
+<button type="reset">Restablecer</button></form>
+<section id="stats" aria-live="polite"></section>
+<p id="detail">Posiciones en la Ola 6 y en la Ola 7, en el mismo orden de requisitos. El guion indica que la referencia quedó fuera de las primeras 24 citas. Un tiempo positivo en la última columna indica demora adicional.</p>
+<div id="wrap" tabindex="0" role="region" aria-label="Detalle de la comparación"><table>
+<thead><tr><th>Punto</th><th>Tema</th><th>Puestos antes</th><th>Puestos ahora</th><th>Resultado</th><th>Antes (s)</th><th>Ahora (s)</th><th>Cambio (s)</th></tr></thead>
+<tbody id="body"></tbody></table></div>
+<footer><b>Cómo leer esta prueba</b><p>Las mismas preguntas se ejecutaron alternando el orden de las versiones, con el modelo precargado. El tiempo corresponde a la búsqueda local, sin redacción ni consulta externa. Cada pregunta se midió una vez por versión. Con menos de 20 observaciones, el percentil 95 es el máximo.</p>
+<p>R01 aporta 44 preguntas. Los escritos H02 a H05 aportan siete. SYN identifica los controles construidos. Para códigos ausentes se comprueba el vínculo exacto o enlazado. Que existan resultados parecidos no demuestra que el código se haya encontrado. La muestra se usó durante el desarrollo.</p><p>Las referencias con advertencia cuentan en la comparación literal. Una mención dentro de otra acta o un código contradictorio requieren cotejo. El objeto de una adición puede diferir del contrato original. Las filas de Excel son ejemplos y por sí solas no demuestran un total.</p></footer>
+</main>
+<script>
+const data=[{"key": "H02 \u00b7 P1", "group": "historico", "topic": "normas", "old": [1], "new": [1], "a": 3186.31, "b": 3135.1, "false_link": 0, "count": 24, "caution": "", "a2": 3116.48, "b2": 3257.02}, {"key": "H03 \u00b7 P1", "group": "historico", "topic": "normas", "old": [1], "new": [1], "a": 2078.09, "b": 2054.95, "false_link": 0, "count": 24, "caution": "", "a2": 2050.31, "b2": 2115.67}, {"key": "H04 \u00b7 P18", "group": "historico", "topic": "normas", "old": [1], "new": [1], "a": 2122.25, "b": 2246.31, "false_link": 0, "count": 24, "caution": "", "a2": 2091.68, "b2": 2247.44}, {"key": "H04 \u00b7 P19", "group": "historico", "topic": "normas", "old": [1], "new": [1], "a": 1204.95, "b": 1211.57, "false_link": 0, "count": 24, "caution": "", "a2": 1188.57, "b2": 1232.77}, {"key": "H04 \u00b7 P20", "group": "historico", "topic": "normas", "old": [1], "new": [1], "a": 1372.27, "b": 1365.44, "false_link": 0, "count": 24, "caution": "", "a2": 1363.87, "b2": 1274.58}, {"key": "H04 \u00b7 P33", "group": "historico", "topic": "normas", "old": [1], "new": [1], "a": 2659.75, "b": 2443.46, "false_link": 0, "count": 24, "caution": "", "a2": 2636.6, "b2": 2493.86}, {"key": "H05 \u00b7 P4", "group": "historico", "topic": "normas", "old": [1], "new": [1], "a": 3063.32, "b": 3018.87, "false_link": 0, "count": 24, "caution": "", "a2": 3041.62, "b2": 3238.47}, {"key": "R01 \u00b7 P11", "group": "piloto", "topic": "planeacion", "old": [1], "new": [1], "a": 1806.44, "b": 1834.23, "false_link": 0, "count": 24, "caution": "", "a2": 1915.73, "b2": 1784.58}, {"key": "R01 \u00b7 P15", "group": "piloto", "topic": "planeacion", "old": [1, 2], "new": [1, 2], "a": 1966.6, "b": 1966.62, "false_link": 0, "count": 24, "caution": "", "a2": 1992.68, "b2": 2086.25}, {"key": "R01 \u00b7 P16", "group": "piloto", "topic": "planeacion", "old": [1, 2], "new": [1, 2], "a": 1513.13, "b": 1556.41, "false_link": 0, "count": 24, "caution": "", "a2": 1458.69, "b2": 1555.47}, {"key": "R01 \u00b7 P17", "group": "piloto", "topic": "planeacion", "old": [1, 2], "new": [1, 2], "a": 1442.89, "b": 1559.94, "false_link": 0, "count": 24, "caution": "", "a2": 1410.39, "b2": 1486.92}, {"key": "R01 \u00b7 P27", "group": "piloto", "topic": "ejecucion", "old": [2], "new": [2], "a": 772.17, "b": 845.42, "false_link": 0, "count": 24, "caution": "", "a2": 798.56, "b2": 794.95}, {"key": "R01 \u00b7 P29", "group": "piloto", "topic": "planeacion", "old": [3, 1], "new": [3, 1], "a": 1258.89, "b": 1392.98, "false_link": 0, "count": 24, "caution": "", "a2": 1276.86, "b2": 1273.18}, {"key": "R01 \u00b7 P30", "group": "piloto", "topic": "planeacion", "old": [1], "new": [1], "a": 1980.3, "b": 1960.87, "false_link": 0, "count": 24, "caution": "", "a2": 2007.61, "b2": 2062.79}, {"key": "R01 \u00b7 P31", "group": "piloto", "topic": "planeacion", "old": [2, 1], "new": [2, 1], "a": 1166.24, "b": 1067.45, "false_link": 0, "count": 24, "caution": "", "a2": 1101.03, "b2": 1135.97}, {"key": "R01 \u00b7 P33", "group": "piloto", "topic": "convenios", "old": [1, 1], "new": [1, 1], "a": 948.53, "b": 977.18, "false_link": 0, "count": 24, "caution": "", "a2": 938.19, "b2": 918.24}, {"key": "R01 \u00b7 P34", "group": "piloto", "topic": "convenios", "old": [1], "new": [1], "a": 1201.96, "b": 1112.4, "false_link": 0, "count": 24, "caution": "", "a2": 1136.01, "b2": 1094.08}, {"key": "R01 \u00b7 P35", "group": "piloto", "topic": "convenios", "old": [1], "new": [1], "a": 677.75, "b": 728.72, "false_link": 0, "count": 24, "caution": "", "a2": 726.58, "b2": 723.04}, {"key": "R01 \u00b7 P36", "group": "piloto", "topic": "convenios", "old": [1], "new": [1], "a": 962.17, "b": 959.68, "false_link": 0, "count": 24, "caution": "", "a2": 1041.3, "b2": 945.32}, {"key": "R01 \u00b7 P38", "group": "piloto", "topic": "convenios", "old": [1], "new": [1], "a": 1424.12, "b": 1490.65, "false_link": 0, "count": 24, "caution": "", "a2": 1388.93, "b2": 1439.51}, {"key": "R01 \u00b7 P40", "group": "piloto", "topic": "convenios", "old": [1], "new": [1], "a": 1106.67, "b": 1128.53, "false_link": 0, "count": 24, "caution": "", "a2": 1177.32, "b2": 1074.07}, {"key": "R01 \u00b7 P43", "group": "piloto", "topic": "convenios", "old": [1], "new": [1], "a": 784.31, "b": 811.92, "false_link": 0, "count": 24, "caution": "", "a2": 824.56, "b2": 789.99}, {"key": "R01 \u00b7 P45", "group": "piloto", "topic": "convenios", "old": [1], "new": [1], "a": 2184.59, "b": 2091.08, "false_link": 0, "count": 24, "caution": "", "a2": 2049.69, "b2": 2147.69}, {"key": "R01 \u00b7 P50", "group": "piloto", "topic": "convenios", "old": [1], "new": [1], "a": 1704.75, "b": 1653.54, "false_link": 0, "count": 24, "caution": "", "a2": 1610.32, "b2": 1611.81}, {"key": "R01 \u00b7 P51", "group": "piloto", "topic": "convenios", "old": [1], "new": [1], "a": 760.34, "b": 718.83, "false_link": 0, "count": 24, "caution": "", "a2": 713.24, "b2": 721.28}, {"key": "R01 \u00b7 P54", "group": "piloto", "topic": "convenios", "old": [1], "new": [1], "a": 2002.25, "b": 1815.4, "false_link": 0, "count": 24, "caution": "", "a2": 1903.13, "b2": 1899.07}, {"key": "R01 \u00b7 P69", "group": "piloto", "topic": "ejecucion", "old": [1], "new": [1], "a": 848.45, "b": 783.46, "false_link": 0, "count": 24, "caution": "", "a2": 715.78, "b2": 802.72}, {"key": "R01 \u00b7 P71", "group": "piloto", "topic": "ejecucion", "old": [3], "new": [3], "a": 1137.93, "b": 1100.16, "false_link": 0, "count": 24, "caution": "", "a2": 1189.23, "b2": 1266.2}, {"key": "R01 \u00b7 P80", "group": "piloto", "topic": "publicacion", "old": [1, 2, 3], "new": [1, 2, 3], "a": 1094.52, "b": 1028.1, "false_link": 0, "count": 24, "caution": "", "a2": 1206.04, "b2": 1247.77}, {"key": "R01 \u00b7 P90", "group": "piloto", "topic": "concentracion", "old": [2], "new": [2], "a": 1620.09, "b": 1637.95, "false_link": 0, "count": 24, "caution": "", "a2": 1620.47, "b2": 1656.84}, {"key": "R01 \u00b7 P91", "group": "piloto", "topic": "concentracion", "old": [1], "new": [1], "a": 2104.6, "b": 2158.26, "false_link": 0, "count": 23, "caution": "", "a2": 2142.07, "b2": 2311.05}, {"key": "R01 \u00b7 P92", "group": "piloto", "topic": "concentracion", "old": [1], "new": [1], "a": 1052.39, "b": 1079.39, "false_link": 0, "count": 24, "caution": "", "a2": 1010.12, "b2": 1119.42}, {"key": "R01 \u00b7 P94", "group": "piloto", "topic": "concentracion", "old": [1], "new": [1], "a": 1703.82, "b": 1741.27, "false_link": 0, "count": 24, "caution": "", "a2": 1628.66, "b2": 1833.62}, {"key": "R01 \u00b7 P96", "group": "piloto", "topic": "concentracion", "old": [1], "new": [1], "a": 1610.3, "b": 1459.91, "false_link": 0, "count": 24, "caution": "", "a2": 1537.46, "b2": 1692.99}, {"key": "R01 \u00b7 P101", "group": "piloto", "topic": "programas", "old": [1], "new": [1], "a": 945.87, "b": 889.58, "false_link": 0, "count": 24, "caution": "", "a2": 850.36, "b2": 934.04}, {"key": "R01 \u00b7 P103", "group": "piloto", "topic": "programas", "old": [1], "new": [1], "a": 2318.62, "b": 2418.3, "false_link": 0, "count": 24, "caution": "", "a2": 2383.04, "b2": 2458.77}, {"key": "R01 \u00b7 P104", "group": "piloto", "topic": "programas", "old": [1], "new": [1], "a": 1518.52, "b": 1498.63, "false_link": 0, "count": 24, "caution": "", "a2": 1500.05, "b2": 1570.86}, {"key": "R01 \u00b7 P19", "group": "ampliacion", "topic": "planeacion", "old": [2, 2, 3, 3], "new": [2, 2, 3, 3], "a": 2724.55, "b": 2760.78, "false_link": 0, "count": 24, "caution": "", "a2": 2833.6, "b2": 2827.38}, {"key": "R01 \u00b7 P37", "group": "ampliacion", "topic": "convenios", "old": [1, 1], "new": [1, 1], "a": 992.55, "b": 940.94, "false_link": 0, "count": 24, "caution": "", "a2": 899.27, "b2": 1022.47}, {"key": "R01 \u00b7 P41", "group": "ampliacion", "topic": "convenios", "old": [1], "new": [1], "a": 798.69, "b": 810.29, "false_link": 0, "count": 24, "caution": "", "a2": 862.74, "b2": 848.25}, {"key": "R01 \u00b7 P42", "group": "ampliacion", "topic": "convenios", "old": [1], "new": [1], "a": 830.71, "b": 877.33, "false_link": 0, "count": 24, "caution": "", "a2": 865.39, "b2": 898.51}, {"key": "R01 \u00b7 P63", "group": "ampliacion", "topic": "ejecucion", "old": [1, 3], "new": [1, 3], "a": 1545.48, "b": 1541.21, "false_link": 0, "count": 24, "caution": "", "a2": 1691.5, "b2": 1777.03}, {"key": "R01 \u00b7 P64", "group": "ampliacion", "topic": "ejecucion", "old": [2, 2], "new": [2, 2], "a": 1167.46, "b": 1152.16, "false_link": 0, "count": 24, "caution": "", "a2": 1220.03, "b2": 1260.98}, {"key": "R01 \u00b7 P66", "group": "ampliacion", "topic": "ejecucion", "old": [2], "new": [2], "a": 1769.66, "b": 1858.22, "false_link": 0, "count": 24, "caution": "", "a2": 1752.07, "b2": 1949.08}, {"key": "R01 \u00b7 P70", "group": "ampliacion", "topic": "ejecucion", "old": [2, 2], "new": [2, 2], "a": 905.53, "b": 914.51, "false_link": 0, "count": 24, "caution": "", "a2": 925.39, "b2": 884.68}, {"key": "R01 \u00b7 P75", "group": "ampliacion", "topic": "ejecucion", "old": [1], "new": [1], "a": 1671.71, "b": 1678.65, "false_link": 0, "count": 24, "caution": "", "a2": 1618.14, "b2": 1610.01}, {"key": "R01 \u00b7 P81", "group": "ampliacion", "topic": "publicacion", "old": [2, 2], "new": [2, 2], "a": 1244.15, "b": 1361.34, "false_link": 0, "count": 24, "caution": "", "a2": 1270.44, "b2": 1288.76}, {"key": "R01 \u00b7 P95", "group": "ampliacion", "topic": "concentracion", "old": [2], "new": [2], "a": 1160.74, "b": 1170.46, "false_link": 0, "count": 24, "caution": "", "a2": 1219.85, "b2": 1107.04}, {"key": "R01 \u00b7 P98", "group": "ampliacion", "topic": "concentracion", "old": [1, 1], "new": [1, 1], "a": 1247.41, "b": 1156.72, "false_link": 0, "count": 24, "caution": "", "a2": 1295.47, "b2": 1222.22}, {"key": "R01 \u00b7 P102", "group": "ampliacion", "topic": "programas", "old": [1], "new": [1], "a": 1257.7, "b": 1241.34, "false_link": 0, "count": 24, "caution": "", "a2": 1315.36, "b2": 1219.63}, {"key": "R01 \u00b7 P108", "group": "ampliacion", "topic": "programas", "old": [2, 2], "new": [2, 2], "a": 1212.0, "b": 1213.04, "false_link": 0, "count": 24, "caution": "", "a2": 1272.52, "b2": 1174.76}, {"key": "SYN \u00b7 C01", "group": "control", "topic": "articulos", "old": [1], "new": [1], "a": 1986.52, "b": 1963.23, "false_link": 0, "count": 24, "caution": "", "a2": 2089.77, "b2": 2031.99}, {"key": "SYN \u00b7 C02", "group": "control", "topic": "articulos", "old": [3, 1, 2], "new": [3, 1, 2], "a": 1357.78, "b": 1353.55, "false_link": 0, "count": 24, "caution": "", "a2": 1290.28, "b2": 1354.08}, {"key": "SYN \u00b7 C03", "group": "control", "topic": "articulos", "old": [3, 1], "new": [3, 1], "a": 1910.59, "b": 1886.04, "false_link": 0, "count": 24, "caution": "", "a2": 2106.02, "b2": 2097.34}, {"key": "SYN \u00b7 C04", "group": "control", "topic": "articulos", "old": [1, 3], "new": [1, 3], "a": 2627.2, "b": 2623.44, "false_link": 0, "count": 24, "caution": "", "a2": 2545.28, "b2": 2537.04}, {"key": "SYN \u00b7 C05", "group": "control", "topic": "parafrasis", "old": [1], "new": [1], "a": 989.57, "b": 1103.09, "false_link": 0, "count": 24, "caution": "", "a2": 1013.37, "b2": 1163.27}, {"key": "SYN \u00b7 C06", "group": "control", "topic": "parafrasis", "old": [1], "new": [1], "a": 787.86, "b": 821.75, "false_link": 0, "count": 24, "caution": "", "a2": 797.65, "b2": 868.58}, {"key": "SYN \u00b7 C07", "group": "control", "topic": "parafrasis", "old": [1], "new": [1], "a": 726.43, "b": 740.57, "false_link": 0, "count": 24, "caution": "", "a2": 736.95, "b2": 787.9}, {"key": "SYN \u00b7 C08", "group": "control", "topic": "actas", "old": [10], "new": [10], "a": 2006.35, "b": 2074.02, "false_link": 0, "count": 17, "caution": "Solo una menci\u00f3n", "a2": 1944.4, "b2": 2057.13}, {"key": "SYN \u00b7 C09", "group": "control", "topic": "actas", "old": [1], "new": [1], "a": 1206.65, "b": 1112.83, "false_link": 0, "count": 24, "caution": "", "a2": 1129.63, "b2": 1142.52}, {"key": "SYN \u00b7 C10", "group": "control", "topic": "actas", "old": [1], "new": [1], "a": 1636.54, "b": 1540.13, "false_link": 0, "count": 24, "caution": "C\u00f3digo en conflicto", "a2": 1735.99, "b2": 1638.0}, {"key": "SYN \u00b7 C11", "group": "control", "topic": "actas", "old": [1, 1], "new": [1, 1], "a": 1209.12, "b": 1292.0, "false_link": 0, "count": 16, "caution": "", "a2": 1210.01, "b2": 1299.62}, {"key": "SYN \u00b7 C12", "group": "control", "topic": "oficios", "old": [8], "new": [8], "a": 2730.71, "b": 2623.82, "false_link": 0, "count": 24, "caution": "", "a2": 2576.97, "b2": 2754.55}, {"key": "SYN \u00b7 C13", "group": "control", "topic": "oficios", "old": [3], "new": [3], "a": 930.03, "b": 988.95, "false_link": 0, "count": 24, "caution": "", "a2": 1006.43, "b2": 1057.89}, {"key": "SYN \u00b7 C14", "group": "control", "topic": "oficios", "old": [1], "new": [1], "a": 1374.62, "b": 1364.43, "false_link": 0, "count": 24, "caution": "", "a2": 1416.29, "b2": 1352.26}, {"key": "SYN \u00b7 C15", "group": "control", "topic": "contratos", "old": [5], "new": [5], "a": 1662.91, "b": 1629.63, "false_link": 0, "count": 24, "caution": "", "a2": 1685.02, "b2": 1620.35}, {"key": "SYN \u00b7 C16", "group": "control", "topic": "contratos", "old": [2], "new": [2], "a": 1034.84, "b": 976.74, "false_link": 0, "count": 24, "caution": "Objeto de una modificaci\u00f3n", "a2": 1023.73, "b2": 924.91}, {"key": "SYN \u00b7 C17", "group": "control", "topic": "pedidos", "old": [2, 2], "new": [2, 2], "a": 1163.53, "b": 1234.63, "false_link": 0, "count": 24, "caution": "", "a2": 1195.23, "b2": 1211.7}, {"key": "SYN \u00b7 C18", "group": "control", "topic": "pedidos", "old": [2, 2], "new": [2, 2], "a": 1182.69, "b": 1245.55, "false_link": 0, "count": 24, "caution": "", "a2": 1189.97, "b2": 1280.05}, {"key": "SYN \u00b7 C19", "group": "control", "topic": "pedidos", "old": [2], "new": [2], "a": 1012.81, "b": 1002.87, "false_link": 0, "count": 24, "caution": "", "a2": 956.46, "b2": 1028.61}, {"key": "SYN \u00b7 C20", "group": "control", "topic": "sin_soporte", "old": [], "new": [], "a": 1148.59, "b": 1205.23, "false_link": 0, "count": 15, "caution": "", "a2": 1159.32, "b2": 1174.49}, {"key": "SYN \u00b7 C21", "group": "control", "topic": "sin_soporte", "old": [], "new": [], "a": 992.49, "b": 1079.12, "false_link": 0, "count": 24, "caution": "", "a2": 1029.53, "b2": 1100.18}, {"key": "SYN \u00b7 C22", "group": "control", "topic": "sin_soporte", "old": [], "new": [], "a": 1485.58, "b": 1385.33, "false_link": 0, "count": 1, "caution": "", "a2": 1452.23, "b2": 1507.31}];
+const paired=data.length>0&&data.every(r=>Number.isFinite(r.a2)&&Number.isFinite(r.b2));
+const pairSelector=document.getElementById("pairs");
+if(paired){
+  pairSelector.hidden=false;
+  const sample=document.getElementById("sample");
+  for(const option of sample.options)option.defaultSelected=option.value==="all";
+  sample.value="all";
+  document.getElementById("detail").textContent+=" Cada consulta se midió dos veces por versión, invirtiendo el orden. La vista inicial calcula primero el promedio de ambas rondas para cada pregunta.";
+}else{
+  pairSelector.style.display="none";
+}
+const verified=data.length>0&&data.every(r=>Number.isFinite(r.repeat));
+if(verified){
+  const heading=document.createElement("th");
+  heading.textContent="Final (s)";
+  document.querySelector("thead tr").append(heading);
+  document.getElementById("detail").textContent+=" La columna Final muestra la repetición individual tras los ajustes de SQLite y caché. Se verificaron las mismas citas en el mismo orden. La mediana, el P95 y el cambio corresponden a la comparación emparejada.";
+}
+const names={planeacion:"Planeación y contratos",ejecucion:"Ejecución y supervisión",convenios:"Convenios",publicacion:"Publicación",concentracion:"Concentración por importe",programas:"Programas",normas:"Normas",articulos:"Artículos",parafrasis:"Paráfrasis",actas:"Actas",oficios:"Oficios",contratos:"Contratos",pedidos:"Pedidos SAP",sin_soporte:"Sin soporte"};
+const el=id=>document.getElementById(id), label=row=>names[row.topic]||row.topic;
+const fmt=ms=>(ms/1000).toLocaleString("es-CO",{minimumFractionDigits:3,maximumFractionDigits:3});
+const hits=rr=>rr.filter(Boolean).length,delta=r=>r.b-r.a;
+const loss=r=>r.old.some((p,i)=>p&&p<=10&&(!r.new[i]||r.new[i]>10));
+const gain=r=>r.new.some((v,i)=>v&&!r.old[i]);
+const filters={lost:loss,gain,miss:r=>r.new.includes(0),caution:r=>r.caution,slow:r=>delta(r)>0,fast:r=>delta(r)<0,negative:r=>!r.new.length};
+function cell(tr,text,style=""){let t=tr.insertCell();t.textContent=text;t.className=style}
+function fillTopics(){
+  let topic=el("topic");topic.length=1;
+  for(const k of Array.from(new Set(data.filter(inSample).map(r=>r.topic))).sort())
+    topic.add(new Option(names[k]||k,k));
+}
+function inSample(r){
+ const s=el("sample").value;
+ return s==="all"||(s==="control")===(r.group==="control")
+}
+function update(){
+ let topic=el("topic").value,flag=el("flag").value,sort=el("sort").value;
+ let session=el("session").value;
+ let rows=data.filter(r=>inSample(r)&&(!topic||topic===r.topic));
+ if(paired && session!=="first"){
+   rows=rows.map(r=>session==="second"?{...r,a:r.a2,b:r.b2}:{...r,a:(r.a+r.a2)/2,b:(r.b+r.b2)/2});
+ }
+ if(flag)rows=rows.filter(filters[flag]);
+ rows.sort(sort==="time"?(r,s)=>delta(s)-delta(r):sort==="delay"?(r,s)=>s.b-r.b:(r,s)=>r.key.localeCompare(s.key,"es",{numeric:true}));
+ const stats=el("stats"),table=el("body");stats.replaceChildren();table.replaceChildren();
+ const count=key=>rows.reduce((n,r)=>n+hits(r[key]),0);
+ const total=rows.reduce((n,r)=>n+r.new.length,0);
+ const measure=(field,tail=false)=>{
+   let t=rows.map(r=>r[field]).sort((a,b)=>a-b),n=t.length;
+   if(!n)return "—";
+   return fmt(tail?t[Math.ceil(n*.95)-1]:(t[Math.floor(n/2)]+t[Math.floor((n-1)/2)])/2);
+ };
+ const cards=[["Preguntas visibles",rows.length],["Referencias de "+total,total?count("old")+" → "+count("new"):"Sin metas positivas"],["Mediana (s)",measure("a")+" → "+measure("b")],["Percentil 95 (s)",measure("a",true)+" → "+measure("b",true)]];
+ for(const [k,v] of cards){
+   let card=document.createElement("div"),small=document.createElement("small"),num=document.createElement("strong");
+   small.textContent=k;num.textContent=v;card.append(small,num);stats.append(card);
+ }
+ for(const r of rows){
+   const tr=table.insertRow();cell(tr,r.key);cell(tr,label(r));
+   for(const ranks of [r.old,r.new])cell(tr,ranks.length?ranks.map(p=>p||"—").join(" / "):"No aplica");
+   if(!r.new.length)cell(tr,r.false_link?"Vínculo incorrecto":r.count?"Solo contexto":"Sin resultados",r.false_link?"bad":"");
+   else if(r.caution)cell(tr,r.caution,"bad");
+   else if(loss(r))cell(tr,"Sale de los 10 primeros","bad");
+   else if(gain(r))cell(tr,r.new.includes(0)?"Mejora parcial":"Más referencias","good");
+   else if(r.new.includes(0))cell(tr,"Falta evidencia","bad");
+   else cell(tr,"Todas localizadas");
+   cell(tr,fmt(r.a));cell(tr,fmt(r.b));cell(tr,(delta(r)>0?"+":"")+fmt(delta(r)),delta(r)>0?"bad":"good");
+   if(verified)cell(tr,fmt(r.repeat));
+ }
+ if(!rows.length){cell(table.insertRow(),"No hay preguntas con esos filtros.");table.rows[0].cells[0].colSpan=verified?9:8}
+ el("wrap").scrollTop=0;
+}
+el("sample").onchange=fillTopics;
+el("filters").onchange=update;
+el("filters").onreset=()=>setTimeout(()=>{fillTopics();update()},0);
+fillTopics();update();
+</script></html>

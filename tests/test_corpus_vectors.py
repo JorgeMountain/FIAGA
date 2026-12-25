@@ -1,6 +1,7 @@
 """La matriz es una pista local. La prueba no necesita pesos, GPU ni servicios de red."""
 
 import json
+import os
 import sqlite3
 
 import numpy as np
@@ -106,16 +107,39 @@ def test_later_corpus_change_invalidates_and_falls_back(ready):
 
 
 @pytest.mark.parametrize("broken", ["vectors.f32", "keys.bin", "groups.json"])
-def test_modified_index_is_never_trusted(ready, broken):
+@pytest.mark.parametrize("offset", [0, -4])
+def test_modified_index_is_never_trusted(ready, broken, offset):
     root, cache, info = ready
     index = cv.CorpusVectorSearch(root, cache)
     ids = set(cv._documents(root))
     assert index.search("autonomía", allowed_ids=ids)
     file = root / "vector_index" / info["generation"] / broken
+    previous = file.stat()
     with file.open("r+b") as stream:
+        stream.seek(offset, os.SEEK_END if offset else os.SEEK_SET)
         stream.write(b"XXXX")
+    # En Windows dos escrituras pueden compartir marca de tiempo. Forzar
+    # esa colisión evita depender de la resolución del reloj del entorno.
+    os.utime(file, ns=(previous.st_atime_ns, previous.st_mtime_ns))
+    assert cv._stat(file) == (previous.st_size, previous.st_mtime_ns)
     assert not index.search("autonomía", allowed_ids=ids)
     assert index.diagnostics["status"] == "invalid"
+
+
+def test_large_map_guard_checks_both_ends_without_rehashing_the_matrix(tmp_path, monkeypatch):
+    path = tmp_path / "matrix"
+    size = 1024 * 1024
+    path.write_bytes(bytes(size))
+    monkeypatch.setattr(cv, "_digest", lambda _: pytest.fail("Relectura completa"))
+    before = cv._map_guard(path, size)
+    with path.open("r+b") as stream:
+        stream.write(b"primero")
+    changed = cv._map_guard(path, size)
+    assert changed != before
+    with path.open("r+b") as stream:
+        stream.seek(-1, os.SEEK_END)
+        stream.write(b"X")
+    assert cv._map_guard(path, size) != changed
 
 
 def test_model_missing_and_unknown_manifest_never_trigger_a_download(ready):

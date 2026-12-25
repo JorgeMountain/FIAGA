@@ -317,6 +317,7 @@ class SourceLibrary:
                 CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY, document_id TEXT,
                     version INTEGER, body TEXT, pages TEXT, UNIQUE(document_id,version));
                 CREATE TABLE IF NOT EXISTS source_reviews(id TEXT, created_at TEXT, body TEXT);
+                CREATE TABLE IF NOT EXISTS source_provenance_cache(receipt TEXT PRIMARY KEY);
                 CREATE TABLE IF NOT EXISTS source_runs(
                     id TEXT PRIMARY KEY, case_id TEXT, body TEXT);
                 CREATE TABLE IF NOT EXISTS source_run_progress(
@@ -1257,6 +1258,16 @@ class SourceLibrary:
         with ThreadPoolExecutor(max_workers=4, thread_name_prefix="ra-sha") as workers:
             for offset in range(0, len(sources), 256):
                 list(workers.map(verify, sources[offset:offset + 256]))
+
+    def provenance_receipt(self, case_id, source):
+        """Comprobar la procedencia de un pasaje sin registrar una revisión humana."""
+        from .automatic_provenance import verify
+
+        if not case_id or self.corpus is None or not source.get("collection_id"):
+            return None
+        if source["collection_id"] not in self.linked_collections(case_id):
+            return None
+        return verify(self, case_id, source)
 
     def snapshot(
         self, case_id, *, source_ids=None, chunk_ids=None, for_search=False, previous=None

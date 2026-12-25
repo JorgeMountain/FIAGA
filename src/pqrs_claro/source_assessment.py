@@ -12,6 +12,7 @@ from pydantic import Field, ValidationError
 
 from .config import DEFAULT_SOURCE_SERVICE_TIER
 from .evidence_contract import apply_evidence_contract, requested_delivery_task
+from .information_requests import awaiting_condition
 from .models import DomainError, StrictModel
 from .performance_metrics import metrics_http_client, provider_call
 from .request_intent import PENDING_TASK_GUIDANCE
@@ -294,6 +295,9 @@ de aplicabilidad, no prueba de inexistencia ni entrega de archivos.
 requested_document_target, si existe, sólo resuelve una referencia literal y única del
 escrito a su objeto documental. No es evidencia: comprueba encabezado, versión, ámbito
 y usos autorizados. status ambiguous/unresolved requiere identidad, nunca presume ausencia.
+Si se pide una copia solo en caso afirmativo y la condición no está comprobada, conserva
+en missing el hecho por confirmar y la copia condicionada por separado. No presupongas
+que el documento exista ni exijas identificarlo sin resolver la condición.
 
 INCONGRUENCIAS MATERIALES ENTRE FUENTES (obligatorio detener antes de redactar):
 Si detectas una contradicción o incongruencia material sobre el MISMO proyecto, contrato,
@@ -657,10 +661,12 @@ class OpenAISourceAssessor:
     """Responses API estructurada, sin almacenar respuestas ni reintentos ilimitados."""
 
     def __init__(
-        self, api_key: str, model: str, *, service_tier: str = DEFAULT_SOURCE_SERVICE_TIER
+        self, api_key: str, model: str, *, service_tier: str = DEFAULT_SOURCE_SERVICE_TIER,
+        provenance_checker=None,
     ) -> None:
         self.model = model
         self.service_tier = service_tier
+        self.provenance_checker = provenance_checker
         self.client = OpenAI(api_key=api_key, timeout=80.0, max_retries=2,
                              http_client=metrics_http_client())
 
@@ -685,6 +691,12 @@ class OpenAISourceAssessor:
             raise DomainError("La evaluación admite hasta veinticuatro fragmentos candidatos.")
         if len({candidate["chunk_id"] for candidate in candidates}) != len(candidates):
             raise DomainError("Las fuentes candidatas contienen identificadores repetidos.")
+        # Las pistas que contradicen la carpeta del expediente sirven para cotejo
+        # interno. No enviarlas al redactor como soporte de una atribución.
+        candidates = [
+            c for c in candidates
+            if not (c.get("retrieval_metadata") or {}).get("review_only")
+        ]
         # Los alias solo simplifican la selección remota; las citas y referencias persistidas
         # siguen siendo las originales. No se buscan identificadores parecidos ni alternativas.
         candidates_by_alias = {
@@ -716,6 +728,14 @@ class OpenAISourceAssessor:
             for alias, candidate in candidates_by_alias.items()
         ]
         for candidate in api_candidates:
+            # La validación local conserva una mención de un adjunto histórico como
+            # contexto. No ofrecer una entrega que ese mismo pasaje no puede probar.
+            if (
+                document_kind and "document" in candidate["allowed_roles"]
+                and candidate.get("category") in {"historical_attachment", "historical_response"}
+                and not document_matches(request, candidate, document_kind)
+            ):
+                candidate["allowed_roles"].remove("document")
             candidate["allowed_coverage_uses"] = {
                 role: coverage_uses(candidate, role) for role in candidate["allowed_roles"]
             }
@@ -729,6 +749,33 @@ class OpenAISourceAssessor:
             "coverage_uses_by_role": COVERAGE_USES_BY_ROLE,
         }
         instructions = INSTRUCTIONS
+        if any((c.get("retrieval_metadata") or {}).get("row_example") for c in candidates):
+            instructions += (
+                "\nLas filas marcadas row_example son ejemplos individuales. Verifica el valor "
+                "de la celda y si corresponde al sentido de la pregunta. Una columna o una "
+                "muestra no acreditan un total, una ausencia ni un listado completo. Solo "
+                "relaciona hojas cuando se compruebe la identidad del registro."
+            )
+        if any((c.get("retrieval_metadata") or {}).get("object_scope") for c in candidates):
+            instructions += (
+                "\nDistingue el objeto inicial del objeto de una modificación o una adición. "
+                "Un código de proyecto, por sí solo, no identifica un contrato individual."
+            )
+        if any((c.get("retrieval_metadata") or {}).get("partial_extract") for c in candidates):
+            instructions += (
+                "\nLos extractos financieros son parciales y requieren cotejo. Una pista de "
+                "localización no demuestra un pago. No atribuyas giros por coincidencia de "
+                "entidad, fecha o importe. No infieras totales ni reconstruyas campos omitidos."
+            )
+        if reader_request.get("_field_review"):
+            instructions += (
+                "\nUsa _field_review como guía de campos solicitados y de vacíos de Excel y SECOP. "
+                "No es una fuente citable. Evalúa cada campo con los pasajes autorizados. "
+                "Una fila no acredita un total. Una factura u orden de pago no demuestra "
+                "un giro y una celda vacía no significa cero. Separa importes pactados, ejecutados "
+                "y girados. Mantén pendientes los campos incompletos y los conflictos "
+                "entre fuentes. Solo atribuye pagos al contrato inequívocamente identificado."
+            )
         if hypotheses:
             payload["hypotheses_to_verify"] = hypotheses
             instructions += (
@@ -1026,7 +1073,10 @@ class OpenAISourceAssessor:
                     "warnings": [readable(value) for value in parsed.warnings],
                 }
             )
-            result = self._materialize(selection, request, candidates)
+            result = self._materialize(
+                selection, request, candidates,
+                provenance_checker=getattr(self, "provenance_checker", None),
+            )
             if selection.supports and not selection.coverage and not selection.missing:
                 raise DomainError("La evaluación no explicó qué contenido respaldan las fuentes.")
             if (not selection.coverage_complete and not selection.missing
@@ -1047,7 +1097,8 @@ class OpenAISourceAssessor:
 
     @staticmethod
     def _materialize(
-        selection: _SourceSelection, request: dict[str, Any], candidates: list[dict[str, Any]]
+        selection: _SourceSelection, request: dict[str, Any], candidates: list[dict[str, Any]],
+        *, provenance_checker=None,
     ) -> dict:
         index = {candidate["chunk_id"]: candidate for candidate in candidates}
         if len(index) != len(candidates):
@@ -1165,6 +1216,7 @@ class OpenAISourceAssessor:
                 )
             # El modelo jamás puede reescribir las citas o las referencias.
             supports.append({**source, "reason": reason, "role": role})
+            supports[-1].pop("provenance_receipt", None)
             title = str(source.get("title") or source.get("filename") or source["source_id"])
             if is_historical:
                 add_warning(
@@ -1209,12 +1261,23 @@ class OpenAISourceAssessor:
                 is_historical
                 and source.get("verification_status") in {"reported_by_user", "documented"}
             ):
-                message = f"Revisar la procedencia y el contenido de «{title}»."
-                add_warning(message)
-                add_missing(
-                    "clarification", message, reason_code="provenance", basis="metadata_only",
-                    catalog_check="review_status",
+                receipt = (
+                    provenance_checker(request.get("case_id"), source)
+                    if provenance_checker else None
                 )
+                if receipt:
+                    supports[-1]["provenance_receipt"] = receipt
+                    add_warning(
+                        f"FIAGA cotejó el origen, la huella y el pasaje de «{title}». "
+                        "Este cotejo automático no certifica su vigencia ni su autenticidad."
+                    )
+                else:
+                    message = f"Revisar la procedencia y el contenido de «{title}»."
+                    add_warning(message)
+                    add_missing(
+                        "clarification", message, reason_code="provenance", basis="metadata_only",
+                        catalog_check="review_status",
+                    )
             validity_check = validity_check_outcome(source, request)
             if validity_check["required"]:
                 message = validity_check["message"]
@@ -1251,7 +1314,7 @@ class OpenAISourceAssessor:
                     support.get("category"), document_kind, request=request, source=support)
                 for support in supports
             )
-            if not located:
+            if not located and not awaiting_condition(request, missing):
                 if target["status"] in {"ambiguous", "unresolved"}:
                     add_missing(
                         "clarification",
@@ -1526,6 +1589,15 @@ class OpenAISourceAssessor:
                 }
             )
         sufficiency = validated_coverage(selection, request, supports)
+        # La designación y la posesión, por sí solas, no prueban que la persona
+        # consultada seguía en el puesto en una fecha posterior.
+        from .institutional_acts import current_office_gap
+
+        gap = current_office_gap(request, supports, sufficiency, missing)
+        if gap:
+            missing.append(gap)
+            status = "needs_evidence"
+            summary = "Evaluación preliminar: " + gap["why_unresolved"]
         missing.extend(uncertainty_pending(sufficiency["uncertainties"]))
         missing, gap_decisions = classify_proposed_gaps(missing, supports, sufficiency)
         for decision in gap_decisions:

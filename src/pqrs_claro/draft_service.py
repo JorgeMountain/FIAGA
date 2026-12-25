@@ -12,6 +12,7 @@ from .answer_coverage import DETAIL_POLICY_HASH
 from .draft_repair import has_repair_targets
 from .draft_store import DraftStore
 from .evidence_contract import pending_identity
+from .evidence_partial import evidence_partial
 from .intake_drafting import drafting_context
 from .models import DomainError
 from .performance_metrics import operation, submit_context, track_case
@@ -374,8 +375,18 @@ class DraftService:
                         )
                     seen.add(chunk_id)
                     extra = {"reason": support.get("reason", ""), "role": support.get("role")}
+                    if receipt := support.get("provenance_receipt"):
+                        if self.library.provenance_receipt(case_id, support) != receipt:
+                            raise Conflict(
+                                "Cambió la procedencia de una cita. Actualiza las fuentes."
+                            )
+                        extra["provenance_receipt"] = receipt
                     if support.get("tabular_query") and chunk.get("lane") == "tabular":
                         extra["tabular_query"] = support["tabular_query"]
+                    if support.get("sap_citation") and chunk.get("lane") == "tabular":
+                        extra["sap_citation"] = support["sap_citation"]
+                    if support.get("dossier_citation") and chunk.get("lane") == "documental":
+                        extra["dossier_citation"] = support["dossier_citation"]
                     if support.get("ocr_vision_verified") and support.get("ocr_verification"):
                         extra["needs_review"] = False
                         extra["ocr_vision_verified"] = True
@@ -451,6 +462,8 @@ class DraftService:
                     "supports": supports,
                     "candidate_documents": documents,
                 }
+                # El mapa y los adaptadores de evaluación no proporcionan borradores.
+                reconciled[finding["request_id"]].pop("_checked_partial", None)
                 if finding.get("secop_lookups"):
                     # Solo el generador local necesita identificar las fichas
                     # verificadas. Los candidatos se conservan en el mapa original.
@@ -576,23 +589,26 @@ class DraftService:
             if ready_only:
                 rows = {r["request_id"]: r for r in self.reviews.get(case_id)["requests"]}
                 allow_advisory = getattr(self.settings, "draft_with_advisory_checks", False)
-                findings = {
-                    rid: self._reviewed_finding(finding, rows[rid])
-                    for rid, finding in findings.items()
-                    if rid in rows
-                    and (not target_set or rid in target_set)
-                    and self._ready_for_draft(
+                findings = {}
+                for rid, finding in all_findings.items():
+                    if rid not in rows or (target_set and rid not in target_set):
+                        continue
+                    option = self._draft_option(
                         rows[rid],
                         finding,
                         allow_advisory_checks=allow_advisory,
                         force_redraft=rid in force_set,
                     )
-                }
+                    if option:
+                        findings[rid] = self._reviewed_finding(finding, rows[rid])
+                        if isinstance(option, dict):
+                            findings[rid]["_checked_partial"] = option
                 review_snapshots = {rid: self._review_input(rows[rid]) for rid in findings}
                 if not findings:
                     return self.get(case_id)
             if not self.settings.api_key and self.engine is None and any(
-                _secop_partial_state(request, findings[request["id"]]) is None
+                not findings[request["id"]].get("_checked_partial")
+                and _secop_partial_state(request, findings[request["id"]]) is None
                 for request in case["identification"]["requests"] if request["id"] in findings
             ):
                 raise ValueError("Falta configurar OpenAI para preparar los borradores.")
@@ -674,6 +690,13 @@ class DraftService:
 
     @staticmethod
     def _ready_for_draft(row, finding, *, allow_advisory_checks=False, force_redraft=False):
+        return bool(DraftService._draft_option(
+            row, finding, allow_advisory_checks=allow_advisory_checks, force_redraft=force_redraft
+        ))
+
+    @staticmethod
+    def _draft_option(row, finding, *, allow_advisory_checks=False, force_redraft=False):
+        """Un parcial ya cotejado no habilita el paso al redactor de texto libre."""
         if (
             row.get("stale")
             or (row.get("paragraphs") and not (force_redraft and not row.get("edited_by")))
@@ -683,6 +706,20 @@ class DraftService:
         ):
             return False
         allow_advisory = bool(allow_advisory_checks and finding.get("supports"))
+        # Si la vigencia en el cargo sigue abierta, redactar solo los hechos de
+        # designación/posesión ya verificados. No gastar otra lectura para afirmar
+        # una continuidad que la prueba no cubre.
+        if (
+            allow_advisory and not row.get("edited_by")
+            and all(DraftService._is_open_pending(p) for p in row.get("pending", []))
+            and any(p.get("reason_code") == "applicability" and p.get("basis") == "content_gap"
+                    for p in row.get("pending", []))
+            and any((s.get("provenance_receipt") or {}).get("origin") == "institutional_extract"
+                    for s in finding.get("supports", []))
+        ):
+            limited = evidence_partial(row.get("request_snapshot"), finding, row["pending"])
+            if limited:
+                return limited
         for item in row.get("pending", []):
             if not item.get("blocks_approval", True):
                 continue
@@ -695,9 +732,14 @@ class DraftService:
                 and item.get("kind") != "document"
             ):
                 continue
-            # El pendiente sigue impidiendo aprobar. Solo el texto determinista
-            # con respaldos de la ficha oficial puede franquear este control.
-            return _secop_partial_state(row.get("request_snapshot"), finding) is not None
+            request = row.get("request_snapshot")
+            if _secop_partial_state(request, finding) is not None:
+                return True
+            if row.get("edited_by") or any(
+                not DraftService._is_open_pending(p) for p in row["pending"]
+            ):
+                return False
+            return evidence_partial(request, finding, row["pending"]) or False
         return True
 
     @staticmethod
@@ -927,7 +969,9 @@ class DraftService:
 
                 try:
                     check_inputs()
-                    partial = _secop_partial_state(request, finding)
+                    partial = finding.pop("_checked_partial", None) or _secop_partial_state(
+                        request, finding
+                    )
                     # Las coincidencias ambiguas solo pertenecen al seguimiento
                     # de fuentes, nunca a las entradas del redactor ni a su caché.
                     finding.pop("secop_lookups", None)

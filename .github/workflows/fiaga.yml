@@ -2,7 +2,7 @@ name: Verificación de FIAGA
 
 on:
   pull_request:
-    branches: [master]
+    branches: [main, master]
 
 permissions:
   contents: read
@@ -30,7 +30,7 @@ jobs:
       - name: Comprobar que el servidor abre la recepción y la bandeja
         run: uv run --no-sync python scripts/check-fiaga-startup.py
       - name: Comprobar el código con Ruff
-        run: uv run --no-sync ruff check src tests scripts/check-fiaga-startup.py
+        run: uv run --no-sync ruff check src tests scripts
       - name: Descargar el modelo público de la prueba semántica
         run: uv run --no-sync python -m pqrs_claro.source_semantic --download
       - name: Preparar Indra Tiny para las pruebas locales de OCR

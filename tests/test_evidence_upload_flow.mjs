@@ -122,3 +122,15 @@ test('llamadas sin contexto conservan el flujo público de cuatro argumentos',as
   const form=h.active;await h.submit();
   assert.equal(updated,1);assert.equal(form.isConnected,false);assert.equal(h.opened.length,1);
 });
+
+test('el aporte contextual conserva la identidad del pendiente y la versión revisada',async()=>{
+  const h=harness();
+  await h.upload.uploadForm('P1',false,null,null,{
+    description:'Confirmar el acto de nombramiento',pendingId:'check-8',reviewRevision:4
+  });
+  await h.submit();
+  const form=h.calls.find(c=>c.url==='/api/evidence').options.body;
+  assert.equal(form.get('request_id'),'P1');
+  assert.equal(form.get('pending_id'),'check-8');
+  assert.equal(form.get('review_revision'),4);
+});

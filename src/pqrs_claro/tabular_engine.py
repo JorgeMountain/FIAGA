@@ -13,6 +13,9 @@ from decimal import Decimal, InvalidOperation, localcontext
 from .corpus_entities import fold_ascii
 from .corpus_master import open_corpus_master
 from .corpus_tabular import open_tabular_store
+from .generation_cache import Versions
+
+_CALCULATIONS = Versions(limit=16, ttl=180)
 
 _MONTHS = {
     key: number
@@ -185,7 +188,8 @@ def _authorized_sheet(engine, master, table, sheet_id, collections, case_id, inp
     # Mismos predicados que unified_vector_candidates._allowed_ids, restringidos a un
     # libro y su ubicación autorizada. Un duplicado podría tener otro nombre privado.
     meta = master.execute(
-        """SELECT l.collection_id, l.original_filename, d.extract_status
+        """SELECT l.collection_id, l.original_filename, d.extract_status,
+                  d.doc_id, d.sha256, d.doc_family, d.needs_review
            FROM documents d JOIN document_locations l ON l.doc_id=d.doc_id AND l.is_active=1
            JOIN collections c ON c.collection_id=l.collection_id
            WHERE d.doc_id=? AND d.sha256=? AND d.lane='tabular'
@@ -200,7 +204,9 @@ def _authorized_sheet(engine, master, table, sheet_id, collections, case_id, inp
         (sheet["doc_id"], sheet["sha256"], case_id or None, input_sha, input_sha),
     )
     location = next((row for row in meta if row["collection_id"] in scope), None)
-    if location is None:
+    from .financial_access import in_scope
+
+    if location is None or not in_scope(master, location, input_sha):
         raise PermissionError("Hoja fuera del alcance autorizado o versión desactualizada.")
     schema = hashlib.sha256(sheet["columns_json"].encode("utf-8")).hexdigest()[:24]
     if schema != sheet["schema_fingerprint"]:
@@ -299,6 +305,21 @@ def query_sheet(
         if any(c is not None and c not in known for c in requested):
             raise ValueError("Se solicitó una columna que no existe en la hoja.")
         left, right = _range(date_from, date_to, start_column, end_column)
+        # La autorización se repite incluso para cálculos recientes sobre la misma hoja.
+        from .unified_retriever import _stable_files
+
+        files = (engine.master_db, engine.tabular_db)
+        stamp = _stable_files(*files)
+        cache_key = None
+        if stamp is not None and limit <= 200:
+            cache_key = (stamp, case_id, input_sha, sheet_id, location["collection_id"],
+                         sheet["sha256"], limit, sum_column, tuple(sums), tuple(group),
+                         tuple(distinct), tuple(sorted(eq.items())), tuple(sorted(ct.items())),
+                         date_from is not None, date_to is not None, left, right,
+                         start_column, end_column)
+            cached = _CALCULATIONS.get(cache_key)
+            if cached is not None and before == versions() and _stable_files(*files) == stamp:
+                return cached
         total = _Totals(sums)
         groups = {}
         rows = []
@@ -341,8 +362,10 @@ def query_sheet(
         if scanned != sheet["row_count"]:
             raise ValueError("El número de filas no coincide con la versión indexada.")
         truncated = bool(sheet["truncated"])
+        excerpt = location["doc_family"] == "financial_extract"
         source_complete = not (
-            truncated or location["extract_status"] == "partial" or date_missing or date_invalid
+            truncated or excerpt or location["extract_status"] == "partial"
+            or date_missing or date_invalid
         )
         legacy = total.sums.get(sum_column)
         result = dict(
@@ -351,6 +374,7 @@ def query_sheet(
             sha256=sheet["sha256"],
             collection_id=location["collection_id"],
             extract_status=location["extract_status"],
+            **({"partial_extract": True, "needs_review": True} if excerpt else {}),
             filename=location["original_filename"],
             sheet_name=sheet["sheet_name"],
             sheet_index=sheet["sheet_index"],
@@ -380,4 +404,7 @@ def query_sheet(
         )
         if before != versions():
             raise ValueError("El catálogo o la hoja cambió durante el cálculo. Repita la consulta.")
+        if (cache_key and scanned <= 2500 and len(groups) <= 100
+                and _stable_files(*files) == stamp and len(str(result)) <= 256000):
+            _CALCULATIONS.store(cache_key, result)
         return result

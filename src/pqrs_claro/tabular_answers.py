@@ -7,14 +7,18 @@ import json
 import logging
 import re
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 
 from .external_evidence import read_inventory
+from .field_review import field_review, matrix_coverage
+from .field_routing import BY_NAME
 from .secop_listing import _period, summary_text
 from .secop_partial import _date_label, pesos
 from .source_scope import _plain_lexical_text
-from .tabular_report import build_report, choose_sheet
+from .tabular_report import build_report, choose_sheet, reference_counts
 
 _LOG = logging.getLogger(__name__)
+_AUX = ThreadPoolExecutor(max_workers=2, thread_name_prefix="expediente-finanzas")
 _PENDING = (
     "Conciliar la matriz y los expedientes con el inventario institucional, "
     "verificar las actuaciones del periodo y solicitar los comprobantes de tesorería."
@@ -116,8 +120,8 @@ def _period_plan(request):
     return dict(start=start.isoformat(), end=end.isoformat(), provisional=provisional)
 
 
-def _summary(report):
-    return {
+def _summary(report, *, include_period=True, include_references=True):
+    summary = {
         k: report[k]
         for k in (
             "unit",
@@ -138,9 +142,16 @@ def _summary(report):
             "provisional",
         )
     }
+    if include_period:
+        from .field_review import period_process_count
+
+        summary["period_process_count"] = period_process_count(report)
+    if include_references:
+        summary["references"] = reference_counts(report)[0]
+    return summary
 
 
-def _attach(library, request, finding, input_sha, staged, purpose):
+def _attach(library, request, finding, input_sha, staged, purpose, reports=None, sap_cache=None):
     from .unified_retriever import UnifiedRetriever
 
     case_id = request["case_id"]
@@ -154,7 +165,12 @@ def _attach(library, request, finding, input_sha, staged, purpose):
     if not plan:
         return finding
     scope = dict(case_id=case_id, allowed_collection_ids=allowed, input_sha=input_sha)
-    with UnifiedRetriever(library.corpus.corpus_dir) as engine:
+    key = (case_id, request["id"], tuple(allowed), input_sha, purpose, _hash(plan))
+    cached = reports.get(key) if reports is not None else None
+    if cached:
+        report = cached
+        plan = {**plan, "sheet_id": report["sheet_id"]}
+    else:
         # Exigir una hoja de la clase de instrumento pedida. No inferir que un
         # listado de una subclase representa todos los contratos institucionales.
         text = _plain_lexical_text(request.get("description", "") + " " + request.get("title", ""))
@@ -162,11 +178,12 @@ def _attach(library, request, finding, input_sha, staged, purpose):
             re.search(r"\binteradministrativos?\b", text)
             or ("convenio" in text and "contraparte" in text and "proceso en secop" in text)
         )
-        sid = choose_sheet(engine, scope, interadmin=interadmin)
-        if not sid:
-            return finding
-        plan = {**plan, "sheet_id": sid}
-        report = build_report(engine, plan, scope, payload)
+        with UnifiedRetriever(library.corpus.corpus_dir) as engine:
+            sid = choose_sheet(engine, scope, interadmin=interadmin)
+            if not sid:
+                return finding
+            plan = {**plan, "sheet_id": sid}
+            report = build_report(engine, plan, scope, payload)
     if not report["totals"]["count"]:
         return finding
     did = report["doc_id"]
@@ -185,6 +202,8 @@ def _attach(library, request, finding, input_sha, staged, purpose):
     ):
         return finding
     summary = _summary(report)
+    if reports is not None:
+        reports[key] = report
     trace = dict(
         plan=plan,
         report_hash=_hash(report),
@@ -192,6 +211,10 @@ def _attach(library, request, finding, input_sha, staged, purpose):
         summary=summary,
         purpose=purpose,
     )
+    if purpose == "detail":
+        from .matrix_fields import coverage as breakdown
+
+        trace["coverage_3b"] = breakdown(report)
     locator = {
         **chunk,
         "role": "historical_evidence" if chunk["category"] == "historical_attachment" else "fact",
@@ -216,35 +239,104 @@ def _attach(library, request, finding, input_sha, staged, purpose):
         f"Se revisaron {len(report['rows'])} filas de {report['filename']}, "
         f"hoja {report['sheet_name']}."
     )
+    coverage = matrix_coverage(request, report)
+    missing = [
+        f"{BY_NAME[key].label} ({item['reported_rows']} de {item['rows']} filas con dato)"
+        for key, item in coverage.items()
+        if item["reported_rows"] < item["rows"]
+    ]
     gap = dict(
         kind="document",
         basis="unavailable_document",
         stage="evidence",
         reason_code="document_search",
-        description=_PENDING,
+        description=_PENDING + (" Revisar " + ", ".join(missing[:5]) + "." if missing else ""),
     )
     result = {
         **finding,
         "tabular_result": summary,
+        "matrix_coverage": coverage,
         "supports": supports,
         "status": "needs_evidence",
         "summary": " ".join(filter(None, [message, finding.get("summary")])),
         "missing": [*finding.get("missing", []), gap],
     }
+    from .financial_access import reference_review
+
+    if "paid" in coverage and payload:
+        from .dossier_review import review_dossiers
+
+        dossier_job = _AUX.submit(
+            review_dossiers, library.corpus, scope, report, payload, plan.get("inventory_sha256")
+        )
+        try:
+            hints = reference_review(library.corpus, scope, payload, plan.get("inventory_sha256"))
+            if hints:
+                result["financial_review"] = hints
+        except (KeyError, ValueError, OSError, sqlite3.Error) as exc:
+            _LOG.info("No se pudo cotejar la referencia financiera (%s).", type(exc).__name__)
+        try:
+            from .sap_review import review
+
+            totals, examples, _ = review(
+                library.corpus,
+                scope,
+                report,
+                payload,
+                plan.get("inventory_sha256"),
+                cache=sap_cache,
+            )
+            if library.scope_revoked(case_id, allowed):
+                return finding
+            if totals:
+                result["sap_review"] = {
+                    k: v
+                    for k, v in totals.items()
+                    if k not in {"treasury_review", "project_review", "archive_review"}
+                }
+                for name in ("treasury_review", "project_review", "archive_review"):
+                    if totals.get(name):
+                        result[name] = totals[name]
+            previous = {s["chunk_id"] for s in supports}
+            if len(supports) + len(examples) <= 8 and not any(
+                s["chunk_id"] in previous for s in examples
+            ):
+                result["supports"] = [*supports, *examples]
+        except (KeyError, ValueError, OSError, sqlite3.Error) as exc:
+            _LOG.info("Cruce SAP no disponible (%s).", type(exc).__name__)
+            result["warnings"] = [
+                *result.get("warnings", []),
+                "No se pudo verificar el cruce con SAP y Tesorería.",
+            ]
+        try:
+            counts, more = dossier_job.result()
+            if library.scope_revoked(case_id, allowed):
+                return finding
+            if counts:
+                result["dossier_review"] = counts
+            used = {s["chunk_id"] for s in result["supports"]}
+            if len(used) + len(more) <= 8 and all(s["chunk_id"] not in used for s in more):
+                result["supports"] = [*result["supports"], *more]
+        except (KeyError, ValueError, OSError, sqlite3.Error) as exc:
+            _LOG.info("Cotejo de expediente omitido (%s).", type(exc).__name__)
     if "candidate_documents" in result:
         result["candidate_documents"] = [
-            {**d, "selected_as_support": True} if d.get("source_id") == did else d
+            {**d, "selected_as_support": True}
+            if d.get("source_id") in {s["source_id"] for s in result["supports"]}
+            else d
             for d in result["candidate_documents"]
         ]
     return result
 
 
-def attach_tables(library, request, finding, *, input_sha=None, staged=()):
+def attach_tables(
+    library, request, finding, *, input_sha=None, staged=(), reports=None, sap_cache=None
+):
     purpose = _purpose(request)
     if not purpose or not getattr(library, "corpus", None) or finding.get("status") == "error":
         return finding
     try:
-        return _attach(library, request, finding, input_sha, staged, purpose)
+        return _attach(library, request, finding, input_sha, staged, purpose, reports, sap_cache)
     except (KeyError, ValueError, OSError, sqlite3.Error) as exc:
         _LOG.info("Consulta de matriz omitida (%s).", type(exc).__name__)
         return {
@@ -254,6 +346,85 @@ def attach_tables(library, request, finding, *, input_sha=None, staged=()):
                 "No se pudo verificar la matriz. Revisar su versión y alcance.",
             ],
         }
+
+
+class FieldPreparation:
+    """Solo vive durante una preparación. La lectura y la cita usan la misma hoja."""
+
+    def __init__(self, library, secop, received_date, input_sha):
+        self.library = library
+        self.secop = secop
+        self.received_date = received_date
+        self.input_sha = input_sha
+        self.reports = {}
+        self.eligible_ids = {}
+        self.sap_cache = {}
+
+    def filter_followup(self, request, feedback, candidates):
+        """La ampliación sobre giros colectivos exige un ID único del cruce en el periodo."""
+        from .field_review import filter_transactions
+
+        matrix = (feedback or {}).get("matrix")
+        if not matrix or "paid" not in feedback.get("fields", {}):
+            return candidates
+        key = (
+            request.get("case_id"),
+            request["id"],
+            tuple(sorted(request.get("allowed_collection_ids", []))),
+        )
+        return filter_transactions(candidates, self.eligible_ids.get(key, frozenset()))
+
+    def preview(self, request, finding):
+        req = {**request, "secop_received_date": self.received_date}
+        preview = self.secop.preview(req, finding)
+        purpose = _purpose(req)
+        if purpose and getattr(self.library, "corpus", None) and finding.get("status") != "error":
+            try:
+                preview = _attach(
+                    self.library,
+                    req,
+                    preview,
+                    self.input_sha,
+                    self.secop.staged,
+                    purpose,
+                    self.reports,
+                    self.sap_cache,
+                )
+            except (KeyError, ValueError, OSError, sqlite3.Error) as exc:
+                _LOG.info("No hay prelectura tabular verificada (%s).", type(exc).__name__)
+        key = (req.get("case_id"), req["id"], tuple(sorted(req.get("allowed_collection_ids", []))))
+        self.eligible_ids.pop(key, None)
+        if preview.get("tabular_result"):
+            trace = preview["supports"][0]["tabular_query"]
+            for report in self.reports.values():
+                if (
+                    report["sheet_id"] == trace["plan"]["sheet_id"]
+                    and _hash(report) == trace["report_hash"]
+                ):
+                    self.eligible_ids[key] = frozenset(
+                        row["official_id"]
+                        for row in report["rows"]
+                        if not row["reason"]
+                        and row["official_id"]
+                        and row["match"] == "ID coincidente"
+                    )
+                    break
+        return field_review(req, preview)
+
+    def finish(self, request, finding):
+        from .field_review import finalize_fields
+
+        req = {**request, "secop_received_date": self.received_date}
+        result = attach_tables(
+            self.library,
+            req,
+            finding,
+            input_sha=self.input_sha,
+            staged=self.secop.staged,
+            reports=self.reports,
+            sap_cache=self.sap_cache,
+        )
+        return finalize_fields(req, result)
 
 
 def _amounts(result):
@@ -341,6 +512,40 @@ def table_paragraphs(finding):
         info += " El corte es provisional hasta confirmar la radicación."
     lines = [info]
     if trace["purpose"] == "detail":
+        total = s["totals"]
+        if counts := s.get("references"):
+            lines.append(
+                f"En las filas incluidas se cuentan {counts['parties']} nombres de contraparte "
+                f"y {counts['distinct']} referencias distintas según el texto registrado. "
+                f"Filas sin referencia identificable: {counts['missing']}. "
+                "Estas cifras no confirman el número de convenios únicos."
+            )
+        if total["value_count"]:
+            subtotal = (
+                f"El subtotal de las cuantías registradas en el periodo es "
+                f"{pesos(total['value'])} ({total['value_count']} de {total['count']} filas). "
+            )
+            missing = total["count"] - total["value_count"]
+            if missing:
+                subtotal += f"Falta la cuantía de {missing} fila{'s' if missing != 1 else ''}. "
+            lines.append(
+                subtotal + "Este subtotal corresponde a la matriz y no acredita pagos "
+                "ni el valor total de todos los convenios solicitados."
+            )
+        else:
+            lines.append("No hay cuantías verificables para calcular el subtotal del periodo.")
+        if "period_process_count" in s:
+            message = (
+                f"De las {total['count']} filas con firma en el periodo, "
+                f"{s['period_process_count']} informan el número del proceso SECOP, "
+                f"{total['value_count']} la cuantía y {total['paid_count']} el valor girado. "
+            )
+            if total["paid_count"] < total["count"]:
+                message += (
+                    f"Verificar los giros de {total['count'] - total['paid_count']} filas "
+                    "en los soportes de tesorería. "
+                )
+            lines.append(message.strip())
         lines.append(
             f"El número del proceso SECOP figura en {s['process_count']} de las "
             f"{s['all_rows']['count']} filas. La matriz no acredita por separado los números "
@@ -377,6 +582,26 @@ def table_paragraphs(finding):
         if rec["matched"] and not rec["matched_paid"]:
             text += " Ninguna de las filas coincidentes informa el valor girado por la Universidad."
         paragraphs.append(dict(text=text, cited_chunk_ids=[cid, link]))
+        from .sap_citations import paragraphs as sap_paragraphs
+
+        paragraphs.extend(sap_paragraphs(finding["supports"], link))
+        from .dossier_review import paragraphs as dossier_paragraphs
+
+        paragraphs.extend(dossier_paragraphs(finding["supports"], link))
+    if (
+        trace.get("purpose") == "detail"
+        and trace.get("coverage_3b", {}).get("period_rows") == s["totals"]["count"]
+    ):
+        from .matrix_fields import paragraphs_from_coverage
+
+        paragraphs.extend(
+            dict(text=text, cited_chunk_ids=[cid])
+            for text in paragraphs_from_coverage(trace["coverage_3b"])
+        )
+    from .matrix_fields import additional_breakdown
+
+    if detail := additional_breakdown(trace):
+        paragraphs.append(dict(text=detail, cited_chunk_ids=[cid]))
     return paragraphs
 
 
@@ -394,11 +619,21 @@ def report_for_attachment(library, case_id, support):
         payload = read_inventory(library, source, case_id)
     with UnifiedRetriever(library.corpus.corpus_dir) as engine:
         report = build_report(engine, plan, scope, payload)
+    if "coverage_3b" in trace:
+        from .matrix_fields import coverage as breakdown
+
+        if trace["purpose"] != "detail" or trace["coverage_3b"] != breakdown(report):
+            raise ValueError("Cambió la cobertura por parte del convenio.")
     if (
         support["source_id"] != report["doc_id"]
         or support["sha256"] != report["sha256"]
         or _hash(report) != trace["report_hash"]
-        or _summary(report) != trace.get("summary")
+        or _summary(
+            report,
+            include_period="period_process_count" in trace.get("summary", {}),
+            include_references="references" in trace.get("summary", {}),
+        )
+        != trace.get("summary")
         or _hash(trace["summary"]) != trace.get("summary_hash")
     ):
         raise ValueError("La matriz cambió después de la consulta.")

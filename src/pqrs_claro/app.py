@@ -343,7 +343,7 @@ def create_app(
     app.include_router(preparation_router(preparation))
     app.include_router(source_router(library, sources_service, store))
     app.include_router(document_view_router(store))
-    app.include_router(evidence_router(library, sources_service, store))
+    app.include_router(evidence_router(library, sources_service, store, preparation))
     app.include_router(
         external_router(
             store,

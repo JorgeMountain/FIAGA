@@ -110,6 +110,37 @@ footer{height:51px;border-top:1px solid var(--line);justify-content:space-betwee
 #sections button{gap:6px;white-space:nowrap}
 #sections small{font:11px Consolas,monospace;color:#c8a9f2}
 #viewport{overflow-anchor:none}
+#ragIndex{display:flex;align-items:center;justify-content:center;gap:clamp(10px,1.7vw,26px);min-height:46px;background:#20192d;border-bottom:1px solid var(--line);color:#cec3df;font-size:13px;flex:none}
+#ragIndex button{gap:9px;font-weight:540;line-height:1.2;padding:5px 0}
+#ragIndex b{border:1px solid #bda2e369;border-radius:50%;display:inline-grid;place-items:center;height:23px;width:23px;color:#d4bafc;font-size:12px;font-weight:650}
+#ragIndex button[aria-current],#ragIndex button:hover{color:#fff}
+#ragIndex button[aria-current] b{background:#d9c1ff;color:#2f1f40}
+#ragIndex i{font-style:normal;color:#9e89be}
+#ragIndex button:last-child{border-left:1px solid var(--line);padding-left:20px;color:#bbaaca}
+#ragIndex button:last-child:is([aria-current],:hover){color:#fff}
+.node.phase{border:1.7px solid #d2afff;background:linear-gradient(140deg,#572b81,#442165);border-radius:17px}
+.node.phase .select{font-size:20px;gap:14px}
+.phaseNum{border-right:1px solid #d7b3ff65;font-weight:600;color:#e0caff;font-size:14px;letter-spacing:.02em;padding:3px 14px 3px 0}
+.node.lane{background:#432665;border-color:#b795e3}
+.node.lane .select{font-size:19px}
+.node.lane small{display:block;margin-top:3px;font:14px/1.2 Consolas,monospace;color:#e2cfff}
+.node.lane .jump{width:77px;font-size:14px;line-height:1.18;text-align:center;height:70%}
+#node-tablas.lane .select{font-size:17px;gap:8px;padding-right:5px}
+#node-tablas.lane .select .mark{--sz:23px}
+.node.lanePath{border-color:#dab6ff;box-shadow:0 0 14px #c597ff3d}
+.node.fork .select{font-size:17px;padding:0 3px}
+.node.phase.active,.node.lane.active{background:#643799}
+.node.phase:hover,.node.lane:hover{border-color:#fff}
+#sections .lanePick[aria-current]{color:white;background:#5d4381}
+@media(max-width:920px){#ragIndex{font-size:12px;gap:12px}#ragIndex button{gap:5px}}
+@media(max-width:775px){
+ #ragIndex{min-height:42px;gap:clamp(7px,3vw,23px);font-size:12px}
+ #ragIndex button:last-child,#ragIndex i,#ragIndex .wideText{display:none}
+ #ragIndex b{width:19px;height:19px;font-size:11px}
+ #app:has(#ragIndex:not([hidden])) footer{height:82px;flex-wrap:wrap;align-content:center}
+ #app:has(#ragIndex:not([hidden])) #sections{order:-1;display:flex;width:100%;gap:3px;font-size:12px}
+ #app:has(#ragIndex:not([hidden])) #sections button{font-size:clamp(10px,2.9vw,12px);padding:5px 3px}
+}
 @media(max-width:1120px){#levels button{padding:6px 8px}.mapLink span{display:none}nav{gap:14px}}
 @media(max-width:1190px){#sections small{display:none}#sections button{padding:6px}}
 @media(max-width:920px) and (min-width:776px){header{flex-wrap:wrap;height:88px;padding-top:6px;gap:4px}nav{order:3;height:38px;width:100%;justify-content:center}}
@@ -127,6 +158,264 @@ footer{height:51px;border-top:1px solid var(--line);justify-content:space-betwee
 }
 @media(min-width:776px) and (max-width:920px){header{gap:4px}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+/* Explorador de datos de FIAGA */
+#app.dataView>main,#app.dataView>footer{display:none}
+#dataView{flex:1;min-height:0;display:flex;flex-direction:column;background:radial-gradient(ellipse at 44% 9%,#392d4b,#282036 70%,#231c30)}
+#dbNav,#dbFoot,.dbBar,.dbBrowser,.dbTop,.dbCrumb,.dbMetric,.dbField,.dbRecord,.dbGroup,.dbLegend,.dbName,.dbSearch,.dbSummary,.dbPath{display:flex;align-items:center}
+#dbNav,#dbFoot{background:#201a2b;min-height:47px;gap:12px;padding:0 clamp(14px,2.4vw,40px);color:#c9bdd9;font-size:13px}
+#dbNav{border-bottom:1px solid var(--line)}
+#dbNav button,#dbFoot button,.dbBar button,.dbAction{border:1px solid transparent;border-radius:7px;padding:6px 11px;font-weight:550;font-size:13px;white-space:nowrap}
+#dataView button:hover{background-color:#dfc6ff14;color:white}
+#dataView button[aria-pressed=true],#dbNav button[aria-current]{background:#533775;color:#fff;border-color:#ae8cdf40}
+.dbSpacer{flex:1}
+#dbFrame{position:relative;display:flex;flex:1;min-height:0}
+#dbSurface{flex:1;min-width:0;display:flex;flex-direction:column}
+.dbScroll,#dbDetail,.dbList,.dbMenu{overflow:auto;scrollbar-width:thin;scrollbar-color:#79678e transparent;overscroll-behavior:contain}
+.dbScroll{flex:1;min-height:0}
+.dbLayer{padding:18px clamp(18px,3.8vw,76px) 25px;margin:auto;max-width:1650px}
+.dbTop{gap:15px;margin-bottom:16px}
+.dbTop h2,.dbBar h2{font-size:20px;margin:0;font-weight:630;letter-spacing:-.02em}
+.dbTop p{font-size:13px;margin:4px 0 0;color:#c9bed9}
+.dbLegend{gap:17px;flex-wrap:wrap;color:#dccde9;font-size:12px}
+.dbLegend span{display:inline-flex;align-items:center;gap:6px}
+.dbLegend i{width:25px;border-top:2px dashed #c3acdf}
+.dbLegend i.fk{border-top-style:solid}
+.dbBoard{position:relative;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:clamp(25px,4.1vh,46px) clamp(38px,4.7vw,85px);min-width:905px;isolation:isolate}
+.dbBoard svg{position:absolute;inset:0;pointer-events:none;z-index:-1;width:100%;height:100%;overflow:visible}
+.dbBoard .dbEdge{fill:none;stroke:#cdbce4;stroke-width:1.45;stroke-dasharray:5 4}
+.dbBoard .dbEdge.fk{stroke-dasharray:none}
+.dbBoard .dbEdge.lit{stroke-width:2.5;stroke:#f5e6ff;filter:drop-shadow(0 0 4px #cdb2ff)}
+.dbBoard .dbEdge.dim,.dbBoard .dim{opacity:.27}
+.dbCard,.dbSource{flex-direction:column;gap:0;align-items:stretch;text-align:left;min-width:0;overflow:hidden;transition:opacity .17s,border-color .17s}
+.dbCard{border:1px solid #9674b8;border-radius:12px;background:#21172f;box-shadow:0 5px 18px #16092925;justify-content:flex-start}
+.dbCard .dbName{padding:9px 12px;background:linear-gradient(125deg,#51287d,#3c205c);border-bottom:1px solid #d0acef28;gap:9px}
+.dbName .mark{--sz:24px}
+.dbName div{min-width:0}
+.dbName b,.dbCode,.dbField,.sqlLabel,.dbEntry code,.dbMeta,.dbDetailName{font-family:Consolas,"Cascadia Mono",monospace}
+.dbName b{font-size:clamp(13px,1.13vw,18px);letter-spacing:-.03em;display:block;overflow-wrap:anywhere}
+.dbName small{font-size:11px;color:#dfc8f3;display:block;overflow-wrap:anywhere;margin-bottom:3px}
+.dbField{padding:0 11px;gap:7px;font-size:13px;min-height:24px;line-height:1.15}
+.dbField span{overflow-wrap:anywhere}
+.dbField small{margin-left:auto;color:#b9aacb;font:11px Consolas,monospace}
+.dbCard .dbField:nth-child(2){margin-top:6px}
+.dbCard .dbField:last-child{margin-bottom:7px}
+.dbField em,.dbBadge{font:600 10px/1.35 Consolas,monospace;color:#dfccff;border:1px solid #9578b5;border-radius:4px;padding:0 3px;white-space:nowrap}
+.dbField em:empty{border-color:transparent;min-width:20px}
+.dbSource{background:#251b34;border:1px dashed #b297d5;border-radius:16px;align-self:center;align-items:center;gap:6px;padding:14px 9px;min-height:102px;text-align:center}
+.dbSource small,.dbKicker{font-size:11px;text-transform:uppercase;letter-spacing:.085em;color:#d4bcf1;font-weight:600}
+.dbSource b{font-size:16px;font-weight:600}
+.dbSource .pair{--sz:23px;gap:5px}
+.dbBoard button:hover,.dbBoard button.active{opacity:1;border-color:#fff;box-shadow:0 0 0 2px #ceb3fa4d,0 0 22px #c597ff40}
+.dbBoard button.related{border-color:#ecddff}
+#dbFoot{min-height:43px;border-top:1px solid var(--line);justify-content:center;overflow:auto;scrollbar-width:none}
+#dbDetail{width:clamp(345px,27vw,445px);background:#1d1828;border-left:1px solid var(--line);padding:0 21px 30px}
+.dbCrumb{gap:8px;position:sticky;top:0;z-index:2;background:#1d1828;padding:10px 0;border-bottom:1px solid var(--line);margin-bottom:13px}
+.dbCrumb small{color:#cfb9ec}
+#dbDetail h2{font-size:21px;overflow-wrap:anywhere}
+.dbMeta{font-size:12px;overflow-wrap:anywhere;color:#c6acdF}
+.dbBadge{display:inline-block;margin:0 3px 2px 0}
+.dbPath{width:100%;justify-content:flex-start;text-align:left;padding:9px 3px;border-bottom:1px solid var(--line);gap:9px;overflow-wrap:anywhere}
+.dbPath span{min-width:0;flex:1;font-size:13px}
+.dbPath small{display:block;font-size:12px;color:#c4b7d1;margin-top:3px}
+.dbPath b{font-weight:600}
+.dbAction{background:#513473;color:white;margin-top:12px}
+.dbBar{gap:13px;padding:14px 20px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.dbBar small{color:#d4c4e5;font-size:12px}
+.dbSearch{background:#1b1528;border:1px solid #b79dd052;border-radius:8px;padding:0 10px;gap:7px;min-width:150px;flex:0 1 340px;color:#c7b7da}
+.dbSearch:focus-within{border-color:#ceb6f7}
+.dbSearch input{color:white;font:inherit;font-size:13px;padding:8px 0;width:100%;min-width:0;outline:none;border:0;background:none}
+.dbSearch input::placeholder{color:#ad9bbf}
+.dbBrowser{flex:1;min-height:0;align-items:stretch}
+.dbList{flex:1;background:#1d172759}
+.dbMenu{width:clamp(205px,20vw,280px);flex:none;border-right:1px solid var(--line);padding:12px 10px;background:#211a2d}
+.dbMenu h3{margin:15px 10px 7px}
+.dbMenu button{display:flex;border-radius:7px;width:100%;padding:9px 9px;justify-content:space-between;text-align:left;font-size:13px;gap:6px;overflow-wrap:anywhere;border:1px solid transparent}
+.dbMenu small{color:#cfb8ee;font:12px Consolas,monospace}
+.dbEntry{width:100%;justify-content:flex-start;text-align:left;padding:14px 18px;gap:12px;border-bottom:1px solid var(--line);border-left:3px solid transparent}
+.dbEntry.active{background:#603f8173;border-left-color:#c19bf4}
+.dbEntry .mark{--sz:26px}
+.dbEntry span:nth-child(2){min-width:0;flex:1}
+.dbEntry code{display:block;font-size:15px;overflow-wrap:anywhere;font-weight:600}
+.dbEntry small{display:block;color:#cfc2dd;font-size:12px;margin-top:4px;overflow-wrap:anywhere}
+.dbEntry .dbDesc{display:-webkit-box;-webkit-line-clamp:2;line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:1.45}
+.dbEmpty{padding:22px;color:#d4c8df}
+.dbGrid{width:100%;border-collapse:collapse;font-size:13px}
+.dbGrid td,.dbGrid th{border-bottom:1px solid var(--line);text-align:left;padding:10px 8px;vertical-align:middle;overflow-wrap:anywhere}
+.dbGrid th{font-weight:600;color:#d4c1ea;font-size:12px}
+.dbGrid td:first-child,.dbGrid th:first-child{padding-left:0}
+.dbGrid td:last-child,.dbGrid th:last-child{padding-right:0}
+.dbGrid .dbType{color:#c7b5dc;font-size:12px}
+.dbGrid .dbCode{font-size:12px}
+.dbStats{font:600 17px Consolas,monospace;color:#f5ebff;white-space:nowrap}
+.dbRecord{align-items:flex-start;gap:10px;font-weight:600;justify-content:flex-start;text-align:left;padding:8px 0;width:100%}
+.dbRecord .mark{--sz:22px}
+.dbRecord small{color:#c3b2d4;display:block;font-size:11px;font-weight:400;margin-top:4px}
+.dbGrid.origins td{padding:9px 13px}
+.origins tbody tr{cursor:pointer}
+.origins tr.active,.origins tbody tr:hover{background:#bf9aff1a}
+.origins td:nth-child(3){color:#ddd2e6;line-height:1.48}
+.origins td:last-child,.origins th:last-child{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.dbSummary{gap:16px;flex-wrap:wrap;align-items:baseline;line-height:1.5;color:#d7c6e9;font-size:13px}
+.dbSummary strong{font-size:20px;color:white}
+.dbSelect{color:white;font:inherit;font-size:13px;background:#211a30;border-radius:6px;border:1px solid #ac95c652;padding:7px 9px;max-width:100%}
+.dbNote{color:#ccbedf;font-size:12px}
+#dbPick{display:none}
+@media(min-width:1001px) and (max-height:760px){
+ .dbLayer{padding-top:11px;padding-bottom:9px}
+ .dbLayer .dbTop{margin-bottom:10px}
+ .dbBoard{row-gap:24px}
+ .dbCard .dbName{padding:6px 11px}
+ .dbCard .dbField{min-height:21px}
+ .dbCard .dbField:nth-child(2){margin-top:4px}
+ .dbCard .dbField:last-child{margin-bottom:4px}
+}
+@media(min-width:1160px) and (max-width:1350px){#tabs{gap:17px}header{gap:12px}}
+@media(max-width:1159px){header{gap:8px}header .mapLink span{display:none}#tabs{gap:12px}#tabs button{font-size:13px}}
+@media(max-width:1350px){#dbDetail.panelMap{position:absolute;inset:0 0 0 auto;box-shadow:-12px 0 42px #10081c69;z-index:3}}
+@media(max-width:1100px){#dbDetail{position:absolute;inset:0 0 0 auto;box-shadow:-12px 0 42px #10081c69;z-index:3}.dbTop{align-items:flex-start;flex-wrap:wrap;gap:7px}.dbLayer{padding:16px 18px}.dbTop .dbSpacer{display:none}}
+@media(max-width:1000px) and (min-width:776px){header{height:88px;flex-wrap:wrap;padding-top:6px;gap:4px}header #tabs{order:3;height:38px;width:100%;justify-content:center}}
+@media(max-width:775px){
+ #dbNav,#dbFoot{padding:0 7px;gap:4px;min-height:42px}
+ #dbNav button,#dbFoot button{padding:6px;font-size:12px}
+ #dbNav .dbMeta,#dbNav .dbSpacer,.dbMenu,.dbBar h2{display:none}
+ #dbNav{justify-content:center}
+ #dbFoot{justify-content:safe center}
+ .dbBar{padding:10px;gap:7px}.dbBar .dbSpacer{display:none}.dbSearch{flex:1 1 100%}
+ #dbDetail,#dbDetail.panelMap{width:100%;height:60%;top:auto;border-top:1px solid #9476ae;border-left:0;box-shadow:0 -14px 28px #0d051d77}
+ .dbTop h2{font-size:18px}.dbBoard{min-width:850px;gap:26px 34px}.dbLayer{padding:14px}
+ .dbCard .dbField{font-size:12px}.dbName{padding:6px}.dbEntry{padding:12px}
+ #dbPick{display:block;width:62%}.dbSelect{font-size:12px}
+ .origins{font-size:12px}.origins td:nth-child(2),.origins th:nth-child(2){display:none}.dbGrid.origins td{padding:8px 4px}
+ .dbRecord{font-size:12px;gap:4px}.dbRecord .mark{display:none}.dbGrid.origins td:nth-child(3){max-width:43vw;overflow-wrap:anywhere}
+ .dbSummary{gap:9px}
+}
+
+/* Organización por carpetas. Las ramas corresponden a archivos y subcarpetas reales. */
+#dbNav .dbMeta{white-space:nowrap}
+#dbSurface{min-height:0}
+.orgWrap{max-width:1700px;margin:0 auto;width:100%;padding:clamp(14px,2.5vh,32px) clamp(16px,2.8vw,54px) 20px}
+.orgIntro,.orgRoot,.orgBranchLabel,.orgFile,.orgFound,.orgBottom{display:flex;align-items:center}
+.orgIntro{gap:18px;margin-bottom:clamp(13px,2.3vh,27px);justify-content:space-between}
+.orgIntro h2{margin:0;font-size:clamp(21px,1.85vw,31px);font-weight:635;letter-spacing:-.025em}
+.orgIntro p{font-size:13px;margin:4px 0 0;color:#cec1de}
+.orgIntro .dbSearch{flex-basis:clamp(250px,25vw,410px);background:#1b1528e3}
+.orgIntro .dbSearch input{padding:10px 0}
+.orgColumns{--gutter:clamp(14px,1.7vw,28px);--inset:clamp(13px,1.5vw,26px);--row:clamp(48px,7.15vh,74px);display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--gutter)}
+.orgFolders{display:none}
+.orgFolder{background:#21192eee;border:1px solid #ad84d25e;border-radius:15px;box-shadow:0 8px 34px #1108201a;overflow:hidden;min-width:0}
+.orgProject{grid-column:span 2}
+.orgRoot{gap:13px;padding:clamp(12px,1.9vh,21px) var(--inset);background:linear-gradient(105deg,#4b276e,#37204f);border-bottom:1px solid #b390d44f}
+.orgRoot>svg{width:29px;height:29px;color:#ecdfff;fill:#dfbeff16}
+.orgRoot h3{margin:0;color:white;font-size:clamp(16px,1.24vw,21px);font-weight:620;text-transform:none;letter-spacing:0}
+.orgRoot code,.orgFile code,.orgBranchLabel code,.orgPath{font-family:Consolas,"Cascadia Mono",monospace;letter-spacing:0}
+.orgRoot code{display:block;color:#dfc9fa;font-size:13px;line-height:1.25;margin-top:2px}
+.orgRoot>span{font-size:12px;color:#eddeff;white-space:nowrap;margin-left:auto}
+.orgTrees{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+.orgTree{padding:clamp(12px,1.8vh,20px) var(--inset) 15px;min-width:0}
+.orgTree+.orgTree{border-left:1px solid var(--line)}
+.orgBranchLabel{font-size:11px;letter-spacing:.105em;color:#c8aedf;text-transform:uppercase;font-weight:650;gap:8px;margin:0 0 4px 0;line-height:1.5}
+.orgBranchLabel.nested{letter-spacing:0;font-size:12px;margin:clamp(10px,1.7vh,21px) 0 4px;text-transform:none;color:#e2c8fb}
+.orgBranchLabel.nested code{font-weight:500}
+.orgBranchLabel svg{width:16px;height:16px}
+.orgBranch{padding-left:18px;position:relative}
+.orgFile{position:relative;justify-content:flex-start;text-align:left;min-height:var(--row);width:100%;border-radius:8px;gap:clamp(8px,.8vw,13px);padding:6px 8px;font-weight:520}
+.orgFile:before,.orgFile:after{position:absolute;content:'';border-left:1px solid #75598e;left:-11px;pointer-events:none}
+.orgFile:before{top:0;height:50%;width:13px;border-bottom:1px solid #75598e;border-bottom-left-radius:5px}
+.orgFile:after{top:50%;bottom:0}
+.orgFile:last-child:after{display:none}
+.orgFile>svg{flex:none;color:#cab0eb;width:18px;height:18px}
+.orgFile .orgLabel{min-width:0;flex:1}
+.orgFile b{font-size:clamp(13px,1.06vw,17px);color:#f5effc;display:block;font-weight:590}
+.orgFile code{display:block;font-size:clamp(11px,.935vw,14px);white-space:normal;overflow-wrap:anywhere;color:#baaacb;margin-top:3px}
+.orgFile .nTables{color:#c5b5d5;font-size:11.5px;font-weight:450;white-space:nowrap}
+.orgChevron{font-size:20px;color:#c2a8e5;font-weight:400;line-height:1;flex:none}
+#dataView .orgFile:hover,#dataView .orgFile.active,#dataView .orgFound.active{background:#56367488;box-shadow:inset 0 0 0 1px #b891eb6b}
+.orgFile:hover code,.orgFile.active code{color:#edddff}
+.orgOther{margin:clamp(15px,2.6vh,32px) 0 0;padding-top:15px;border-top:1px solid var(--line)}
+.orgOther h4{font-size:13px;margin:0 0 4px;font-weight:600;color:#e2ceeF}
+.orgOther p{font-size:13px;color:#c6b8d5;margin:4px 0 9px;line-height:1.45}
+.orgOther button,.orgBottom button{font-weight:550;color:#d9baff;text-align:left;font-size:13px;padding:3px 0;border-radius:4px}
+.orgBottom{gap:8px 22px;flex-wrap:wrap;margin:15px 2px 0;font-size:12px;color:#cec1df}
+.orgBottom button{margin-left:auto}
+.orgResults{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.orgFound{width:100%;background:#251930;border:1px solid #9674ad70;border-radius:11px;padding:15px 18px;text-align:left;justify-content:flex-start}
+.orgFound>span:first-child{flex:1;min-width:0}
+.orgFound b,.orgFound code,.orgFound small{display:block;overflow-wrap:anywhere}
+.orgFound code{margin:5px 0;color:#e3c6ff;font-size:12px}
+.orgFound small{color:#d8cae4;font-size:13px;line-height:1.42}
+.orgResultInfo{font-size:14px;margin:0 0 12px;color:#e0d1f2}
+.orgReset{padding:5px 9px;margin-left:9px;color:white;border:1px solid var(--line);border-radius:6px;font-size:13px}
+#dbDetail.panelOrg{position:absolute;top:0;right:0;bottom:0;z-index:3;width:clamp(390px,34vw,530px);box-shadow:-16px 0 50px #0a071955;border-left:1px solid #916db3}
+.orgPath{display:block;overflow-wrap:anywhere;color:#d8b9ff;font-size:13px;margin-bottom:10px}
+.orgStorageInfo{background:#32263f;border-radius:8px;padding:11px 14px;font-size:13px;margin:10px 0 14px;color:#e4d3f8}
+.orgGroup{margin:8px 0;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.orgGroup summary{font-size:13px;font-weight:600;color:#e4d5f6;padding:11px 12px;margin:0;list-style:revert;user-select:none}
+.orgGroup summary:hover{background:#ffffff08}
+.orgGroup summary small{float:right;font-size:12px;color:#cbb4e1;margin-left:5px}
+.orgGroup .dbPath{padding:10px 12px;border-bottom:0;border-top:1px solid var(--line)}
+.orgGroup .dbPath b{font-family:Consolas,monospace;font-size:13px}
+.orgGroup .dbPath small{line-height:1.4}
+.orgGroup[open] summary{background:#3e2b51}
+.orgHeading{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.orgHeading button{font-size:12px;color:#dfc3ff;padding:5px 0}
+.orgHeading button:hover{text-decoration:underline}
+@media(min-width:1001px) and (max-height:790px){
+ .orgColumns{--row:clamp(39px,6.7vh,50px)}
+ .orgIntro{margin-bottom:13px}
+ .orgWrap{padding-top:14px;padding-bottom:12px}
+ .orgRoot{padding-block:10px}
+ .orgTree{padding-top:11px;padding-bottom:10px}
+ .orgFile{padding-block:4px}
+ .orgBranchLabel.nested{margin-top:7px}
+ .orgBottom{margin-top:10px}
+}
+@media(min-width:1001px) and (max-width:1220px){
+ .orgColumns{--inset:12px;--gutter:14px}
+ .orgWrap{padding-inline:16px}
+ .orgFile{gap:7px;padding-inline:5px}
+ .orgBranch{padding-left:16px}
+ .orgFile>svg{width:16px}
+ .orgFile .nTables{font-size:11px}
+ .orgRoot{gap:8px}
+}
+@media(max-width:1000px){
+ .orgFolders{display:flex;gap:3px;margin-bottom:12px;border-radius:10px;background:#1c1626;padding:4px}
+ .orgFolders button{flex:1;padding:9px 4px;border-radius:7px;font-size:13px;color:#e9d8fa}
+ .orgFolders button[aria-pressed=true]{background:#543570;color:white;font-weight:600}
+ #orgOverview[data-view=project] .orgCorpus,#orgOverview[data-view=corpus] .orgProject{display:none}
+ .orgColumns{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .orgProject,.orgCorpus{grid-column:1/-1}
+ .orgCorpus .orgTree{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:6px 20px}
+ .orgCorpus .orgTree>.orgBranchLabel{grid-column:1/-1}
+ .orgOther{border:0;margin:0;padding:8px 12px}
+ .orgIntro{flex-wrap:wrap;gap:12px}
+ .orgIntro .dbSearch{flex:auto}
+ .orgBottom button{margin-left:0}
+ #dbNav{gap:5px}
+}
+@media(max-width:775px){
+ #dbDetail.panelOrg{width:100%;height:72%;top:auto;left:0;border-left:0}
+ #dbNav{justify-content:safe center;overflow:auto;scrollbar-width:none;gap:2px}
+ #dbNav button{font-size:clamp(11px,2.85vw,13px);padding:7px 5px}
+ #dbReturn{font-size:0!important}
+ #dbReturn:before{content:"←";font-size:17px}
+ .orgIntro h2{font-size:20px}
+ .orgIntro .dbSearch{flex-basis:100%}
+}
+@media(max-width:640px){
+ .orgColumns,.orgTrees,.orgCorpus .orgTree,.orgResults{display:block}
+ .orgTree+.orgTree{border-left:none;border-top:1px solid var(--line)}
+ .orgRoot{gap:10px}
+ .orgRoot>svg{width:23px}
+ .orgIntro p{font-size:12px}
+ .orgOther{margin-top:12px;border-top:1px solid var(--line);padding:12px 4px 4px}
+ .orgWrap{padding:13px}
+ .orgBottom{font-size:12px}
+ .orgFile>svg{width:16px}
+ .orgFile code{font-size:11.5px}
+ .orgFound{margin-bottom:8px}
+ .orgFile .nTables{font-size:11px}
+}
 </style>
 </head>
 <body>
@@ -137,6 +426,32 @@ footer{height:51px;border-top:1px solid var(--line);justify-content:space-betwee
  <nav aria-label="Diagramas de flujo" id="tabs"></nav>
  <a class="mapLink" href="fiaga-sistemas.html" aria-label="Mapa de sistemas"><span>Mapa de sistemas</span> ↗</a>
 </header>
+<div id="ragIndex" role="group" aria-label="Tres etapas de recuperación del corpus" hidden>
+ <button data-stop="inicioPlan"><b>1</b><span>Planificación<span class="wideText"> y ruteo</span></span></button>
+ <i aria-hidden="true">→</i>
+ <button data-stop="canales"><b>2</b><span>Búsqueda<span class="wideText"> por carril</span></span></button>
+ <i aria-hidden="true">→</i>
+ <button data-stop="fusion"><b>3</b><span>Fusión<span class="wideText"> y seguridad</span></span></button>
+ <button data-stop="mezclar">Evidencia y lectura ↓</button>
+</div>
+<section id="dataView" aria-label="Datos de FIAGA" hidden>
+ <div id="dbNav" role="group" aria-label="Explorar datos">
+  <button id="dbReturn" hidden>← Volver</button>
+  <button data-open="datos">Organización</button>
+  <button data-open="datos/relaciones">Relaciones</button>
+  <button data-open="datos/tablas">Tablas SQL</button>
+  <button data-open="datos/origenes">Orígenes</button>
+  <div class="dbSpacer"></div><span class="dbMeta" id="snapshotLabel"></span>
+ </div>
+ <div id="dbFrame">
+  <div id="dbSurface"></div>
+  <aside id="dbDetail" aria-label="Ficha de datos" hidden>
+   <div class="dbCrumb"><button id="dbPrevious" aria-label="Volver a la ficha anterior" class="icon" title="Volver">←</button><small id="dbKind"></small><div class="dbSpacer"></div><button class="icon" id="dbClose" aria-label="Cerrar ficha">×</button></div>
+   <div id="dbDescription" aria-live="polite"></div>
+  </aside>
+ </div>
+ <div id="dbFoot" role="group" aria-label="Áreas del mapa de datos"></div>
+</section>
 <main>
  <section id="viewport" aria-label="Diagrama de flujo"><div id="paper"><div id="board"></div></div></section>
  <aside id="info" hidden aria-label="Detalle del paso"><div class="infoBar"><span id="pageName"></span><button class="icon" id="close" aria-label="Cerrar detalle">×</button></div><div id="content" aria-live="polite"></div></aside>
@@ -292,6 +607,9 @@ Object.assign(refs,{
  ragdocs:['rag','unified_retriever corpus_text'],
  ragnorm:['rag','unified_retriever corpus_master'],
  ragrows:['rag','unified_retriever corpus_tabular'],
+ ragids:['rag','corpus_entities unified_retriever corpus_master'],
+ ragaccess:['rag','unified_retriever source_scope corpus_master'],
+ ragapi:['rag','source_api unified_retriever tabular_engine tabular_answers tabular_report'],
  ragmix:['rag','source_search unified_retriever'],
  ragsec:['secop','secop_preparation secop_lookup secop_listing secop_classifier'],
  raggraph:['citas','source_graph source_service'],
@@ -303,102 +621,162 @@ function rn(id,x,y,w,name,key,actor,body,tools,kind='',link='',h=58){
  n(id,x,y,w,name,key,body,tools,kind,link,h);
  graph.nodes[id].actor=actor;
 }
-page('rag','RAG y fuentes',1200,3615,'punto ambito indicios paralelo ramas corpus reglas usarplan plan canales documentos fusion cupos vector similares combinar reordenar ranking proteger padre mezclar quitar ocr descubrir reunir candidatos reutilizar lector comprobar valida nativa suficiente pista ampliar ineditos releer conservar segunda auditar mapa');
+page('rag','RAG y fuentes',1200,4783,'punto ambito indicios paralelo ramas corpus inicioPlan codigos reglas usarplan plan canales documentos entidades titulos dossiers ganadores acotada sumar docOrden docSalida fusion cupos vector similares combinar reordenar ranking proteger seguridad padre mezclar quitar ocr descubrir reunir candidatos reutilizar lector comprobar valida nativa suficiente pista ampliar ineditos releer conservar segunda auditar mapa');
 rn('punto',600,46,330,'Petición y contexto','scope','FIAGA · Preparación de la consulta','El RAG busca fuentes para una petición concreta. FIAGA conserva el texto de ese punto y añade las referencias pertinentes del escrito, su fecha y su relación con otras peticiones.','lg py','end');
-rn('ambito',600,144,350,'Comprobar permisos y versiones','scope','Python · Control de acceso','FIAGA delimita las colecciones autorizadas y los soportes de este expediente. Excluye el escrito de entrada como prueba de su propia respuesta. El ámbito se vuelve a comprobar antes de leer y guardar los resultados.','py sql');
+rn('ambito',600,144,350,'Comprobar permisos y versiones','scope','Python · Control de acceso','FIAGA delimita las colecciones autorizadas y los soportes de este expediente. Excluye el escrito de entrada como prueba de su propia respuesta. También se excluyen los documentos y las ubicaciones marcados como restricted_pii, las versiones sustituidas y las ubicaciones inactivas. Este filtro depende de la clasificación de la fuente y no garantiza la ausencia de datos personales en cada línea.','py sql');
 rn('indicios',600,242,330,'¿Hay criterios para consultar<br>contratación pública?','secop','Reglas de consulta de SECOP II','Se buscan identificadores, referencias contractuales o criterios de inventario. La búsqueda en las fuentes locales continúa aunque todavía no se pueda consultar el portal.','py gov','choice');
 rn('paralelo',1004,242,302,'Iniciar SECOP II en paralelo','ragsec','AutomaticSecop · Conector de Datos Abiertos','La consulta pública se inicia mientras FIAGA busca en las fuentes locales. Una ficha puntual requiere una identidad inequívoca. Para ciertos inventarios, un clasificador de IA puede ayudar a revisar los registros.','gov py ai','sub','secop');
 rn('ramas',600,340,350,'Preparar las búsquedas locales','ragplan','SourceService · Motor unified_v2.3','El expediente y la biblioteca tienen su propio índice. El corpus unificado añade documentos, normas y tablas si hay colecciones consultables. Las dos vías se combinan antes de enviar pasajes al lector.','lg py sql');
 rn('biblioteca',174,452,286,'Buscar en la biblioteca<br>y los soportes del caso','library','RAIndex · Búsqueda local','Busca en el contenido, títulos y descripciones. Puede usar similitud semántica y completar referencias, requisitos y ediciones. Distingue los soportes privados de los materiales comunes de la biblioteca.','sql py');
 rn('corpus',600,452,328,'¿Hay corpus autorizado<br>para esta petición?','ragplan','Python · Selección de colecciones','El recuperador unificado requiere colecciones permitidas con documentos elegibles. Si no hay ninguna, se conserva la búsqueda de la biblioteca y del expediente.','py sql','choice');
-rn('reglas',600,550,354,'Detectar términos, fechas<br>e identificadores','ragrule','Python · Plan de búsqueda por reglas','Extrae números de contrato, códigos, leyes, artículos y años. Combina términos específicos para buscar con precisión y variantes más amplias, con sinónimos y abreviaturas, para recuperar otras coincidencias.','py');
-rn('usarplan',600,648,326,'¿Está disponible el<br>planificador de IA?','ragplan','SourceService · Configuración del modelo','La consulta inicial puede usar el planificador si se habilitó y hay una clave configurada. Si no está disponible o falla, el plan construido por reglas permite continuar.','py ai','choice');
-rn('plan',992,648,292,'Planificador de IA<br>Ampliar la consulta','ragrule','OpenAIQueryPlanner · Agente de planificación','Propone otras expresiones y canales pertinentes sin eliminar el plan base. Al integrar la propuesta se conservan hasta seis consultas léxicas, cuatro normativas y cuatro tabulares. Aquí todavía no se elige evidencia.','ai py');
-rn('canales',600,746,340,'Activar los canales del plan','ragrule','UnifiedRetriever · Selección de canales','El plan base incluye documentos. Se añaden normativa y tablas cuando la pregunta o el plan lo justifican y existen sus índices. Una consulta normativa sin código de contrato puede empezar por los artículos.','py sql');
-rn('documentos',329,865,256,'Documentos<br>Títulos y fragmentos','ragdocs','SQLite FTS5 · Búsqueda documental','Localiza documentos por términos y referencias. Ordena coincidencias con BM25, busca bloques del texto y recupera las líneas originales, con su página y procedencia.','sql py');
-rn('normas',600,865,242,'Normativa<br>Normas y artículos','ragnorm','SQLite · Índice normativo','Resuelve siglas, número y año de la norma. Prioriza los artículos pedidos explícitamente y coteja que los fragmentos recuperados correspondan a la fuente.','sql py');
-rn('tablas',871,865,252,'Excel y CSV<br>Hojas y filas','ragrows','SQLite · Índice tabular','Localiza hojas relevantes y busca filas por códigos, valores y contexto. El resultado conserva la referencia a la hoja y a la fila para que pueda comprobarse.','xls sql py');
-rn('fusion',600,984,346,'Alternar resultados de los<br>canales con coincidencias','ragrule','Python · Fusión por turnos','En cada vuelta, el canal documental tiene tres turnos, el normativo dos y el tabular dos. Solo se recorren canales activos. El orden depende de la consulta y se saltan duplicados y fuentes que ya alcanzaron su límite.','py');
-rn('cupos',600,1082,356,'Equilibrar fuentes<br>Hasta 30 candidatos del corpus','ragrule','Python · Diversidad y cobertura','La primera lista admite normalmente tres fragmentos por documento. Una misma norma puede aportar hasta ocho si hacen falta para cubrir los artículos o temas pedidos. Se reservan posiciones para artículos citados por número y se evitan repeticiones de la misma fuente.','py');
-rn('vector',600,1180,334,'¿Hay un índice vectorial<br>habilitado y vigente?','vector','CorpusVectorSearch · Comprobación local','El sistema comprueba que el índice y el modelo local correspondan al corpus. Si el índice falta, caducó o falla la búsqueda, se mantiene el resultado por palabras.','py sql','choice');
-rn('similares',990,1180,302,'Buscar pasajes de<br>significado parecido','vector','Potion multilingüe · Modelo vectorial local','Representa la consulta con 256 valores. Examina hasta 32 coincidencias permitidas y exige similitud coseno de al menos 0,20. Vuelve a leer el texto, artículo o fila original antes de incorporarlo.','py sql');
-rn('combinar',600,1278,350,'Combinar coincidencias<br>por texto y significado','vector','Python · Fusión de posiciones (RRF)','Un fragmento bien situado en las dos listas puede subir posiciones. La búsqueda textual pesa 1 y la semántica 0,90, con constante 12. Se protegen coincidencias exactas y se conserva una lista de hasta 30 candidatos. Si solo hay texto, se mantiene su orden.','py');
-rn('reordenar',600,1376,338,'¿Hay varios candidatos<br>y reordenador de IA activo?','ragplan','SourceService · Condición de reordenación','La llamada requiere al menos dos candidatos, la función habilitada y credenciales configuradas. Si no se puede ejecutar, se mantiene el orden local.','py ai','choice');
-rn('ranking',992,1376,296,'Reordenador de IA<br>Priorizar pasajes','ragrule','OpenAIReranker · Agente de priorización','Compara hasta 30 candidatos con la pregunta. Valora el contrato exacto, la cobertura, la vigencia y las discrepancias. Propone identificadores ordenados y una justificación. Solo se aceptan identificadores presentes en la lista.','ai py');
-rn('proteger',600,1474,350,'Proteger artículos pedidos<br>y validar la procedencia','ragrule','Python · Comprobación del resultado','Restituye las reservas de artículos explícitos y completa los huecos con el orden local. El control final comprueba la autorización, excluye el original y descarta citas vacías. De esta búsqueda salen hasta 24 candidatos del corpus.','py sql');
-rn('padre',600,1572,336,'¿El punto depende de otro<br>y solo hay similitudes o nada?','ragmix','UnifiedSearchSession · Contexto heredado','Si la petición depende de una principal y solo aparecen coincidencias vectoriales o ninguna, se intenta recuperar la referencia de la petición principal.','py','choice');
-rn('heredar',992,1572,296,'Consultar también<br>la petición principal','ragmix','Python · Búsqueda contextual','Se repite la consulta con el texto del punto principal, sin planificador ni reordenador de IA. Sus coincidencias léxicas tienen preferencia sobre parecidos temáticos del punto dependiente.','py sql');
-rn('mezclar',600,1670,356,'Unir expediente, corpus<br>y biblioteca','ragmix','UnifiedSearchSession · Distribución de las 24 plazas','Los soportes privados entran primero. Se reserva al corpus hasta la mitad de las 24 plazas según cuántos candidatos tenga. Después se añaden los del corpus, el resto de soportes privados y, al final, la biblioteca común.','py sql');
-rn('quitar',600,1768,350,'Eliminar duplicados y<br>volver a verificar los permisos','ragmix','Python · Identidad y ámbito','Dos pasajes se consideran repetidos si tienen el mismo identificador o proceden del mismo archivo, página e intervalo de líneas. FIAGA comprueba el ámbito, resuelve empates por periodo cuando procede y conserva hasta 24 fragmentos.','py');
-rn('ocr',600,1866,320,'¿Hay texto de OCR<br>que deba cotejarse?','verify','Python · Selección de transcripciones','Si la verificación visual está habilitada y un candidato necesita cotejo, FIAGA puede contrastar la transcripción con la página original.','py ocr','choice');
-rn('vision',992,1866,296,'Verificador visual<br>Contrastar la página','verify','OcrVisionVerifier · IA de visión opcional','Compara el pasaje transcrito con la imagen de su página. Es un control sobre la calidad de la transcripción antes de que el lector valore el contenido.','ai py');
-rn('descubrir',600,1964,332,'¿Apareció una referencia<br>contractual consultable?','secop','AutomaticSecop · Detección de referencias','Un documento local puede aportar un identificador o una referencia que faltaba al principio. Se filtran las constancias que no corresponden a la consulta y se comprueba si hay una nueva búsqueda pública justificada.','py gov','choice');
-rn('portal',992,1964,298,'Consultar la referencia<br>en SECOP II','ragsec','AutomaticSecop · Consulta adicional al portal','El conector tramita la referencia pública hallada en los pasajes. Una identidad ambigua queda pendiente. Esta consulta puede sumarse a la iniciada al recibir la petición.','gov py','sub','secop');
-rn('reunir',600,2062,350,'Dar prioridad a las<br>constancias oficiales vinculadas','secop','AutomaticSecop · Integración de resultados','Recoge los resultados públicos disponibles, incluidas las consultas iniciadas en paralelo. Coloca las constancias vinculadas antes de los pasajes locales y vuelve a aplicar el límite de 24. Una constancia solo acredita los campos que contiene.','gov py');
-rn('candidatos',600,2160,362,'Hasta 24 candidatos para el lector','ragcit','Python · Preparación de pasajes','Cada fragmento recibe un alias temporal, de C1 a C24, con líneas numeradas. Se conservan el archivo y la ubicación originales. Entrar en esta lista solo significa que el lector puede examinarlo.','py lg','end');
-rn('reutilizar',600,2258,342,'¿Hay una lectura válida<br>de los mismos datos?','raggraph','LangGraph · Recuperación del estado','El grafo puede reutilizar una evaluación válida si coinciden la petición, los candidatos y los permisos. Los puntos de reanudación se guardan en SQLite.','lg sql','choice');
-rn('guardada',190,2258,294,'Recuperar la lectura<br>ya comprobada','raggraph','LangGraph · Lectura reutilizada','Se recupera el resultado previo cuando es válido. Aún se comprueba si aparecieron datos externos o hace falta ampliar la búsqueda.','lg sql');
-rn('lector',600,2356,358,'Lector de fuentes · IA<br>Elegir hasta 8 respaldos','ragcit','OpenAISourceAssessor · Agente lector','Lee los candidatos frente a cada requisito. Elige hasta ocho respaldos por lectura, indica los rangos de líneas y explica qué sustentan. Distingue regla, hecho, documento, antecedente y evidencia histórica. Puede declarar que falta información.','ai lg');
-rn('comprobar',600,2454,346,'Copiar las líneas originales<br>y validar el uso de cada cita','ragcit','Python · Validación literal de las citas','El lector indica el alias y el intervalo de líneas. Python recupera el texto literal y comprueba el rango, la identidad del pasaje, el rol permitido y su uso en la respuesta. Una referencia histórica, por ejemplo, no acredita por sí sola un hecho actual.','py');
-rn('valida',600,2552,334,'¿Son válidos los rangos<br>y las referencias?','ragcit','Python · Control de la evaluación','Una selección con una referencia inexistente, líneas fuera de rango o un uso incompatible se devuelve al lector para un único intento de corrección.','py','choice');
-rn('corregir',996,2552,308,'Lector de fuentes · IA<br>Corregir una vez','ragcit','OpenAISourceAssessor · Corrección de citas','El mismo lector recibe los errores concretos y los mismos pasajes. Debe conservar los rangos válidos. Esta corrección no consume la búsqueda complementaria.','ai py');
-rn('corregida',996,2650,300,'¿Pasa la segunda<br>validación?','ragcit','Python · Comprobación de la corrección','Se aplican de nuevo los controles de las citas. Si vuelven a fallar, queda un error de análisis que requiere reintento.','py','choice');
-rn('error',996,2750,306,'Registrar el error<br>y dejar el punto pendiente','raggraph','SourceService · Gestión de errores','Se conserva el diagnóstico para reintentar el análisis. El fallo técnico no demuestra que el documento solicitado no exista.','py sql','exit','',66);
-rn('nativa',600,2650,356,'Contrastar con texto nativo<br>si hay dudas de transcripción','lector','Lector independiente · Segunda lectura opcional','Cuando procede y hay texto nativo utilizable, FIAGA solicita una lectura independiente al mismo evaluador. Python compara los resultados. Si el contraste falla, se conserva la lectura principal y se registra el problema.','ai py');
-rn('suficiente',600,2750,354,'Comprobar cobertura y revisar<br>nuevos datos de SECOP II','gap','LangGraph · Control de suficiencia','FIAGA identifica los requisitos respaldados o pendientes, las incertidumbres y las contradicciones. También revisa si las citas revelaron una referencia contractual que aporta una nueva constancia.','lg py gov');
-rn('pista',600,2848,354,'¿Hay un vacío con pista fiable<br>o evidencia externa nueva?','gap','Python · Condición para ampliar','La búsqueda dirigida exige una referencia comprobable en un respaldo válido y una necesidad pendiente. Una duda sobre la vigencia o la transcripción por sí sola no basta. También puede llegar evidencia externa nueva. Solo se permite una ampliación.','py lg','choice');
-rn('ampliar',600,2946,352,'Ampliar una vez con la pista<br>o el nuevo soporte externo','follow','Python · Búsqueda dirigida','Se busca la referencia concreta sin volver a usar el planificador ni el reordenador de IA. Si solo llegó una constancia nueva, se incorpora directamente. Se filtran los fragmentos que ya estaban en la primera selección.','py sql');
-rn('ineditos',600,3044,326,'¿Quedaron fragmentos<br>que antes no estaban?','follow','Python · Comparación de identificadores','Se comparan los identificadores de fragmento con los de la primera lista. Si todos se repiten, se conserva la evaluación inicial sin otra llamada al lector.','py','choice');
-rn('releer',600,3142,356,'Lector de fuentes · IA<br>Releer hasta 24 fragmentos','follow','OpenAISourceAssessor · Lectura ampliada','Primero se conservan los pasajes citados, luego se añaden los nuevos y al final se completa con el resto de los anteriores. El lector vuelve a evaluar el conjunto y propone hasta ocho respaldos.','ai py lg');
-rn('conservar',600,3240,350,'¿La nueva lectura es válida<br>y mantiene lo ya respaldado?','follow','Python · Comparación de las dos lecturas','Se comprueba que la segunda lectura mantenga todos los fragmentos citados y los requisitos que ya estaban cubiertos. Si falla o pierde alguno, se conserva la primera evaluación completa.','py','choice');
-rn('primera',190,3240,302,'Mantener la primera lectura','follow','Python · Conservación del resultado inicial','Sin una pista útil, sin novedades o si la segunda lectura pierde respaldo, se conserva la primera con sus advertencias y pendientes. Se evita mezclar citas de evaluaciones distintas.','py');
-rn('segunda',600,3338,350,'Aceptar la lectura ampliada','follow','Python · Selección de la evaluación','Se sustituye la primera lectura por la segunda completa, con sus propias citas y relaciones de cobertura. Aquí termina la ampliación.','py');
-rn('auditar',600,3436,352,'Auditar fuentes y versiones<br>y adjuntar las tablas aplicables','ragend','SourceService · Auditoría del resultado','Antes de guardar, se revisan los permisos y el catálogo. Se aplican las reglas de evidencia y se adjuntan las tablas pertinentes. Un cambio de ámbito puede invalidar el resultado y obligar a actualizarlo.','py sql xls');
-rn('mapa',600,3550,376,'Mapa de evidencia por petición','ragend','FIAGA · Entrega a redacción','El resultado vincula cada requisito con sus respaldos, citas y ubicaciones. También conserva lo que falta, los desacuerdos y las advertencias. La preparación usa este mapa para decidir qué puede redactar y qué requiere revisión.','lg py sql','end','redaccion');
+rn('inicioPlan',600,550,394,'Planificación y ruteo','ragplan','build_deterministic_plan · Plan inicial','El recuperador descompone el texto en entidades, referencias jurídicas y términos de búsqueda. La consulta mantiene el contexto y la fecha del caso. Los identificadores orientan la búsqueda, pero no bastan para acreditar una respuesta.','py','phase','',70);
+rn('codigos',232,666,308,'ASCON, BUPPE, ALF<br>Pedidos SAP y OnBase','ragids','corpus_entities · Códigos exactos','Reconoce proyectos ASCON, BUPPE y ALF, pedidos SAP de diez dígitos que empiezan por 45 u 80, códigos OnBase, contratos y números de PQRS u OTRS. Normaliza los valores para buscar coincidencias exactas.','py');
+rn('referencias',600,666,314,'Acuerdos, leyes, resoluciones<br>y artículos solicitados','ragids','Python · Referencias normativas','Extrae el tipo, el número y el año de la norma. También identifica decretos, números de artículo y listas de artículos. Expande abreviaturas para buscar tanto la sigla como el título completo.','py');
+rn('terminos',968,666,308,'Términos, sinónimos<br>y años de referencia','ragrule','Python · Preparación léxica','Normaliza el texto, separa las palabras útiles y da prioridad a términos específicos y códigos. Extrae los años que luego pueden influir en la puntuación de los documentos.','py');
+rn('reglas',600,780,366,'Preparar subconsultas<br>por reglas','ragrule','build_deterministic_plan · Consultas','El plan base combina expresiones precisas con otras de mayor cobertura. AND exige todos los términos indicados y OR admite coincidencias parciales. Las señales de la pregunta determinan los carriles que se van a activar.','py');
+rn('usarplan',600,878,326,'¿Está disponible el<br>planificador de IA?','ragplan','SourceService · Configuración del modelo','La consulta inicial puede usar el planificador si se habilitó y hay una clave configurada. Si no está disponible o falla, el plan construido por reglas permite continuar.','py ai','choice');
+rn('plan',992,878,292,'Planificador de IA<br>Ampliar la consulta','ragrule','OpenAIQueryPlanner · Agente de planificación','Propone expresiones adicionales y carriles pertinentes sin eliminar el plan base. Al integrar la propuesta se conservan hasta seis consultas léxicas, cuatro normativas y cuatro tabulares. Aquí todavía no se elige evidencia.','ai py');
+rn('canales',600,984,394,'Búsqueda por carril','ragrule','UnifiedRetriever.retrieve · Ruteo','El plan incluye el carril documental. Si detecta normas o artículos, añade el normativo. Si pide datos de tablas, pedidos, proyectos o contratos, puede añadir el tabular. Cada carril necesita su índice. Los que no se activan o no tienen resultados dejan paso a los demás.','lg py sql','phase','',70);
+
+// Los tres carriles devuelven candidatos independientes a la misma fusión.
+rn('documentos',232,1090,304,'Documental','ragdocs','_search_documental · Documentos y expedientes','Primero se localizan documentos y grupos relacionados. Después se buscan fragmentos dentro de esos documentos y en el resto del ámbito autorizado. Las dos búsquedas de bloques aportan puntuación.','sql py','lane','',66);
+rn('entidades',232,1190,304,'Localizar documentos<br>por código exacto','ragids','document_entities · Entidades y expedientes','Se cotejan los identificadores del plan. Cada entidad puede aportar hasta 80 coincidencias de documentos y hasta 120 de agrupaciones relacionadas. Los filtros de colección, expediente, versión y sensibilidad limitan el ámbito.','sql py');
+rn('titulos',232,1290,304,'Buscar por título, ruta<br>y encabezado','ragdocs','docs_fts · SQLite FTS5 y BM25','El índice documental también contiene referencias de agrupación, entidades y resúmenes. FIAGA puntúa hasta 30 resultados por expresión de búsqueda sobre los documentos permitidos.','sql');
+rn('dossiers',232,1390,304,'Añadir documentos<br>del mismo expediente','ragids','dossiers y document_dossiers · Relaciones','Un dossier agrupa piezas relacionadas, como un contrato, su acta y sus modificaciones. Para un contrato concreto se diversifican hasta ocho documentos vinculados. En la expansión general se parte de los 20 mejores documentos y se exploran hasta 12 agrupaciones con hasta cuatro miembros por grupo.','sql py');
+rn('ganadores',232,1490,304,'Priorizar hasta<br>40 documentos','ragdocs','Python · Selección documental','Se combinan coincidencias exactas, texto y documentos relacionados. El conjunto de hasta 40 documentos guía la búsqueda 2A. La búsqueda 2B se ejecuta también si este conjunto queda vacío.','py');
+rn('acotada',143,1600,166,'2A · En hasta<br>40 documentos','ragdocs','blocks_fts · Dentro de los documentos elegidos','Si hay documentos priorizados, busca hasta 45 bloques por expresión dentro de ellos. Se prueban hasta cuatro consultas léxicas, combinando AND y OR. Los bloques bien situados ganan puntuación.','sql','fork','',66);
+rn('global',321,1600,166,'2B · En todo<br>lo autorizado','ragdocs','blocks_fts · Búsqueda global acotada','Busca hasta 35 bloques por expresión en todo el ámbito permitido, incluso si 2A ya encontró resultados. Puede rescatar una cita que se encuentra en un PDF cuyo título no da pistas.','sql','fork','',66);
+rn('sumar',232,1720,304,'Sumar coincidencias<br>de 2A y 2B','ragdocs','Python · Puntuación por bloque','Los aciertos de ambas vías suman puntos. Si un documento clave de la agrupación no tiene bloques coincidentes, FIAGA puede añadir su primer bloque como pista, hasta en 25 documentos.','py');
+rn('docOrden',232,1820,304,'Revalidar permisos y ordenar<br>por bloque, documento y año','ragaccess','_authorize_doc_ids · Catálogo maestro','Antes de ordenar se revisan los permisos y la versión activa. Se combinan las posiciones de los bloques con la relevancia del documento y las pistas de año. Los mejores pasan a la lectura del original.','py sql');
+rn('docSalida',232,1920,304,'Recuperar hasta 45 bloques<br>con página y líneas','ragdocs','_materialize_blocks · Fragmentos literales','Se vuelven a leer las líneas originales y se descartan intervalos inválidos. El texto nativo limpio recibe más peso. La transcripción por OCR o pendiente de revisión recibe menos. Cada candidato conserva su ubicación.','pdf py');
+
+// El carril normativo trabaja con unidades y verifica las citas contra las páginas.
+rn('normas',600,1090,304,'Normativo','ragnorm','_search_normative · norm_v2','Este carril busca artículos y otras unidades de una norma en normativa_estructurada.sqlite. Se activa cuando el plan lo pide y existe el índice normativo.','sql py','lane','',66);
+rn('variantes',600,1190,294,'Expandir siglas y variantes<br>del nombre de la norma','ragnorm','Python · Títulos normativos','Se preparan hasta cuatro consultas normativas o léxicas y se pueden añadir dos expansiones de nombres abreviados. Así se puede encontrar un acuerdo por su sigla o por su nombre completo.','py');
+rn('unidades',600,1290,294,'Buscar artículos y unidades<br>en el índice normativo','ragnorm','norm_units_fts · SQLite FTS5 y BM25','FIAGA prueba AND y OR. Recupera hasta 40 unidades por expresión y acumula la puntuación. Una coincidencia en el texto de una unidad es solo un candidato.','sql');
+rn('normaDirecta',600,1390,294,'Contrastar tipo, título,<br>número y año','ragnorm','norm_documents · Identidad de la norma','Se identifica la disposición solicitada por su título y sus referencias. La norma directamente pedida tiene preferencia sobre otros textos que solo la mencionan.','sql py');
+rn('articulos',600,1490,274,'¿Se piden artículos<br>concretos?','ragnorm','Python · Detección de artículos','Si la pregunta especifica artículos, FIAGA añade una recuperación directa por número. En otro caso continúa con las unidades encontradas por texto.','py','choice');
+rn('exactos',600,1600,294,'Recuperar las unidades<br>por número de artículo','ragnorm','norm_v2 · Artículos explícitos','Se buscan los artículos pedidos en las doce normas mejor puntuadas y en todas las coincidencias directas. La fusión posterior puede reservar posiciones para conservar esa cobertura.','sql py');
+rn('normaAcceso',600,1720,294,'Comprobar hasta 120<br>unidades candidatas','ragnorm','_materialize_units · Identidad y versión','Se seleccionan hasta 120 unidades. Se comprueban la versión vigente del catálogo, el expediente y los permisos. También se valida que la identidad y el SHA-256 correspondan al documento original.','py sql');
+rn('vigencia',600,1820,294,'Ponderar vigencia,<br>derogaciones y calidad','ragnorm','Python · Puntuación normativa','La vigencia inferida multiplica la puntuación por 1,15. Una norma derogada o sustituida recibe un factor de 0,72 y un artículo derogado de 0,70. También influyen el artículo solicitado, el texto nativo y el OCR. Son criterios de ordenación.','py');
+rn('normaSalida',600,1920,294,'Cotejar la cita literal<br>con la página original','ragnorm','_verified_unit_quotes · document_pages','Se reconstruyen tramos contiguos de la primera página de la unidad. FIAGA compara el texto y las líneas con la página original y descarta las discrepancias antes de fusionar los resultados.','pdf py');
+
+// El cálculo sobre una hoja completa se explica aparte del orden de sus filas candidatas.
+rn('tablas',968,1090,304,'Tabular · Excel y CSV','ragrows','_search_tabular · Hojas y filas','El índice tabular_store.sqlite permite encontrar hojas y filas. La búsqueda de fragmentos y el cálculo exacto sobre una hoja completa son operaciones distintas. La flecha abre el recorrido del cálculo exacto.','xls sql py','lane','calculo',66);
+rn('hojas',968,1190,294,'Localizar libros y hojas<br>por nombre y columnas','ragrows','sheets_fts · Índice de hojas','Se prueban hasta tres consultas con AND y, si hace falta, OR. Se ordenan por BM25 hasta 25 coincidencias por consulta. La puntuación de la hoja se usará para elegir filas.','sql');
+rn('filas',968,1290,294,'Buscar filas por códigos<br>y valores de las celdas','ragrows','rows_fts · Índice de filas','Se buscan hasta seis entidades exactas y tres consultas tabulares, con hasta 30 filas por búsqueda. La búsqueda cubre todo el índice. Las hojas mejor puntuadas reciben una ventaja sin excluir resultados de otras hojas.','sql py');
+rn('escasas',968,1390,278,'¿Alguna hoja destacada<br>tiene menos de 3 aciertos?','ragrows','Python · Cobertura por hoja','Se comprueban las cuatro hojas con mejor puntuación. Una hoja puede ser relevante aunque sus filas no repitan el nombre del libro o el dato con el que se localizó.','py','choice');
+rn('muestra',968,1490,294,'Añadir hasta 5 filas iniciales<br>como muestra por hoja','ragrows','SQLite · Filas representativas','Para cada hoja destacada con pocos aciertos se recuperan hasta cinco filas iniciales. Sirven para mostrar su contenido. Una muestra no basta para calcular el total de una columna.','xls sql');
+rn('tablaAcceso',968,1600,294,'Validar acceso al archivo<br>y versión del catálogo','ragaccess','_authorize_doc_ids · Permisos de tablas','Se valida que el archivo pertenezca a una colección permitida y que el expediente pueda usarlo. Se excluyen los registros restringidos y las versiones sustituidas.','py sql');
+rn('tablaOrden',968,1720,294,'Ponderar fila, hoja<br>y tipo de matriz','ragrows','Python · Puntuación tabular','El resultado de la búsqueda en las filas se combina con la relevancia de la hoja y la bonificación por matriz. Los códigos exactos pueden pesar más que una coincidencia por palabras.','py');
+rn('mejores',968,1820,294,'Elegir hasta 35 filas<br>y comprobar el contrato','ragrows','_materialize_rows · Selección de filas','FIAGA ordena las filas por puntuación y recupera hasta 35. Si la pregunta identifica un contrato concreto se comprueba la relación de la fila con ese contrato.','xls py');
+rn('tablaSalida',968,1920,294,'Conservar libro, hoja,<br>número de fila y contenido','ragrows','Python · Procedencia de la fila','Cada fila candidata conserva el archivo, el nombre de la hoja, su posición y los datos recuperados. El lector puede citar la fila y el administrador puede volver a la fuente.','xls py');
+rn('fusion',600,2054,394,'Fusión y seguridad','ragrule','_fuse_and_cap_lanes · Fusión por turnos','En cada vuelta, el canal documental tiene tres turnos, el normativo dos y el tabular dos. Solo se recorren canales activos. El orden depende de la consulta y se saltan duplicados y fuentes que ya alcanzaron su límite. Los soportes privados del caso se añaden más adelante.','py','phase','',70);
+rn('cupos',600,2152,356,'Equilibrar fuentes<br>Hasta 30 candidatos del corpus','ragrule','Python · Diversidad y cobertura','La primera lista admite normalmente tres fragmentos por documento. Una misma norma puede aportar hasta ocho si hacen falta para cubrir los artículos o temas pedidos. Se reservan posiciones para artículos citados por número y se evitan repeticiones de la misma fuente.','py');
+rn('vector',600,2250,334,'¿Hay un índice vectorial<br>habilitado y vigente?','vector','CorpusVectorSearch · Comprobación local','El sistema comprueba que el índice y el modelo local correspondan al corpus. Si el índice falta, caducó o falla la búsqueda, se mantiene el resultado por palabras.','py sql','choice');
+rn('similares',990,2250,302,'Buscar pasajes de<br>significado parecido','vector','Potion multilingüe · Modelo vectorial local','Representa la consulta con 256 valores. Examina hasta 32 coincidencias permitidas y exige similitud coseno de al menos 0,20. Vuelve a leer el texto, artículo o fila original antes de incorporarlo.','py sql');
+rn('combinar',600,2348,350,'Combinar coincidencias<br>por texto y significado','vector','Python · Fusión de posiciones (RRF)','Un fragmento bien situado en las dos listas puede subir posiciones. La búsqueda textual pesa 1 y la semántica 0,90, con constante 12. Se protegen coincidencias exactas y se conserva una lista de hasta 30 candidatos. Si solo hay texto, se mantiene su orden.','py');
+rn('reordenar',600,2446,338,'¿Hay varios candidatos<br>y reordenador de IA activo?','ragplan','SourceService · Condición de reordenación','La llamada requiere al menos dos candidatos, la función habilitada y credenciales configuradas. Si no se puede ejecutar, se mantiene el orden local.','py ai','choice');
+rn('ranking',992,2446,296,'Reordenador de IA<br>Priorizar pasajes','ragrule','OpenAIReranker · Agente de priorización','Compara hasta 30 candidatos con la pregunta. Valora el contrato exacto, la cobertura, la vigencia y las discrepancias. Propone identificadores ordenados y una justificación. Solo se aceptan identificadores presentes en la lista.','ai py');
+rn('proteger',600,2544,350,'Proteger artículos y completar<br>hasta 24 candidatos del corpus','ragrule','Python · Restauración de reservas','Se mantienen las posiciones reservadas para la cobertura normativa y se completan los huecos con el orden local si es necesario. Los soportes privados tienen su propio turno de entrada después de esta selección.','py');
+rn('seguridad',600,2642,364,'Verificar colección, expediente<br>y fragmento original','ragaccess','_final_safety_check · Comprobación de salida','Se valida que collection_id esté autorizado y que case_id corresponda a este expediente o a un documento compartido. Una infracción detiene la recuperación. Se omiten el archivo de entrada por su SHA-256 y las citas vacías. Los documentos y ubicaciones marcados como restricted_pii ya se filtraron al autorizar las fuentes.','py sql');
+rn('padre',600,2740,336,'¿El punto depende de otro<br>y solo hay similitudes o nada?','ragmix','UnifiedSearchSession · Contexto heredado','Si la petición depende de una principal y solo aparecen coincidencias vectoriales o ninguna, se intenta recuperar la referencia de la petición principal.','py','choice');
+rn('heredar',992,2740,296,'Consultar también<br>la petición principal','ragmix','Python · Búsqueda contextual','Se repite la consulta con el texto del punto principal, sin planificador ni reordenador de IA. Sus coincidencias léxicas tienen preferencia sobre parecidos temáticos del punto dependiente.','py sql');
+rn('mezclar',600,2838,356,'Unir expediente, corpus<br>y biblioteca','ragmix','UnifiedSearchSession · Distribución de las 24 plazas','Los soportes privados entran primero. Se reserva al corpus hasta la mitad de las 24 plazas según cuántos candidatos tenga. Después se añaden los del corpus, el resto de soportes privados y, al final, la biblioteca común.','py sql');
+rn('quitar',600,2936,350,'Eliminar duplicados y<br>volver a verificar los permisos','ragmix','Python · Identidad y ámbito','Dos pasajes se consideran repetidos si tienen el mismo identificador o proceden del mismo archivo, página e intervalo de líneas. FIAGA comprueba el ámbito, resuelve empates por periodo cuando procede y conserva hasta 24 fragmentos.','py');
+rn('ocr',600,3034,320,'¿Hay texto de OCR<br>que deba cotejarse?','verify','Python · Selección de transcripciones','Si la verificación visual está habilitada y un candidato necesita cotejo, FIAGA puede contrastar la transcripción con la página original.','py ocr','choice');
+rn('vision',992,3034,296,'Verificador visual<br>Contrastar la página','verify','OcrVisionVerifier · IA de visión opcional','Compara el pasaje transcrito con la imagen de su página. Es un control sobre la calidad de la transcripción antes de que el lector valore el contenido.','ai py');
+rn('descubrir',600,3132,332,'¿Apareció una referencia<br>contractual consultable?','secop','AutomaticSecop · Detección de referencias','Un documento local puede aportar un identificador o una referencia que faltaba al principio. Se filtran las constancias que no corresponden a la consulta y se comprueba si hay una nueva búsqueda pública justificada.','py gov','choice');
+rn('portal',992,3132,298,'Consultar la referencia<br>en SECOP II','ragsec','AutomaticSecop · Consulta adicional al portal','El conector tramita la referencia pública hallada en los pasajes. Una identidad ambigua queda pendiente. Esta consulta puede sumarse a la iniciada al recibir la petición.','gov py','sub','secop');
+rn('reunir',600,3230,350,'Dar prioridad a las<br>constancias oficiales vinculadas','secop','AutomaticSecop · Integración de resultados','Recoge los resultados públicos disponibles, incluidas las consultas iniciadas en paralelo. Coloca las constancias vinculadas antes de los pasajes locales y vuelve a aplicar el límite de 24. Una constancia solo acredita los campos que contiene.','gov py');
+rn('candidatos',600,3328,362,'Hasta 24 candidatos para el lector','ragcit','Python · Preparación de pasajes','Cada fragmento recibe un alias temporal, de C1 a C24, con líneas numeradas. Se conservan el archivo y la ubicación originales. Entrar en esta lista solo significa que el lector puede examinarlo.','py lg','end');
+rn('reutilizar',600,3426,342,'¿Hay una lectura válida<br>de los mismos datos?','raggraph','LangGraph · Recuperación del estado','El grafo puede reutilizar una evaluación válida si coinciden la petición, los candidatos y los permisos. Los puntos de reanudación se guardan en SQLite.','lg sql','choice');
+rn('guardada',190,3426,294,'Recuperar la lectura<br>ya comprobada','raggraph','LangGraph · Lectura reutilizada','Se recupera el resultado previo cuando es válido. Aún se comprueba si aparecieron datos externos o hace falta ampliar la búsqueda.','lg sql');
+rn('lector',600,3524,358,'Lector de fuentes · IA<br>Elegir hasta 8 respaldos','ragcit','OpenAISourceAssessor · Agente lector','Lee los candidatos frente a cada requisito. Elige hasta ocho respaldos por lectura, indica los rangos de líneas y explica qué sustentan. Distingue regla, hecho, documento, antecedente y evidencia histórica. Puede declarar que falta información.','ai lg');
+rn('comprobar',600,3622,346,'Copiar las líneas originales<br>y validar el uso de cada cita','ragcit','Python · Validación literal de las citas','El lector indica el alias y el intervalo de líneas. Python recupera el texto literal y comprueba el rango, la identidad del pasaje, el rol permitido y su uso en la respuesta. Una referencia histórica, por ejemplo, no acredita por sí sola un hecho actual.','py');
+rn('valida',600,3720,334,'¿Son válidos los rangos<br>y las referencias?','ragcit','Python · Control de la evaluación','Una selección con una referencia inexistente, líneas fuera de rango o un uso incompatible se devuelve al lector para un único intento de corrección.','py','choice');
+rn('corregir',996,3720,308,'Lector de fuentes · IA<br>Corregir una vez','ragcit','OpenAISourceAssessor · Corrección de citas','El mismo lector recibe los errores concretos y los mismos pasajes. Debe conservar los rangos válidos. Esta corrección no consume la búsqueda complementaria.','ai py');
+rn('corregida',996,3818,300,'¿Pasa la segunda<br>validación?','ragcit','Python · Comprobación de la corrección','Se aplican de nuevo los controles de las citas. Si vuelven a fallar, queda un error de análisis que requiere reintento.','py','choice');
+rn('error',996,3918,306,'Registrar el error<br>y dejar el punto pendiente','raggraph','SourceService · Gestión de errores','Se conserva el diagnóstico para reintentar el análisis. El fallo técnico no demuestra que el documento solicitado no exista.','py sql','exit','',66);
+rn('nativa',600,3818,356,'Contrastar con texto nativo<br>si hay dudas de transcripción','lector','Lector independiente · Segunda lectura opcional','Cuando procede y hay texto nativo utilizable, FIAGA solicita una lectura independiente al mismo evaluador. Python compara los resultados. Si el contraste falla, se conserva la lectura principal y se registra el problema.','ai py');
+rn('suficiente',600,3918,354,'Comprobar cobertura y revisar<br>nuevos datos de SECOP II','gap','LangGraph · Control de suficiencia','FIAGA identifica los requisitos respaldados o pendientes, las incertidumbres y las contradicciones. También revisa si las citas revelaron una referencia contractual que aporta una nueva constancia.','lg py gov');
+rn('pista',600,4016,354,'¿Hay un vacío con pista fiable<br>o evidencia externa nueva?','gap','Python · Condición para ampliar','La búsqueda dirigida exige una referencia comprobable en un respaldo válido y una necesidad pendiente. Una duda sobre la vigencia o la transcripción por sí sola no basta. También puede llegar evidencia externa nueva. Solo se permite una ampliación.','py lg','choice');
+rn('ampliar',600,4114,352,'Ampliar una vez con la pista<br>o el nuevo soporte externo','follow','Python · Búsqueda dirigida','Se busca la referencia concreta sin volver a usar el planificador ni el reordenador de IA. Si solo llegó una constancia nueva, se incorpora directamente. Se filtran los fragmentos que ya estaban en la primera selección.','py sql');
+rn('ineditos',600,4212,326,'¿Quedaron fragmentos<br>que antes no estaban?','follow','Python · Comparación de identificadores','Se comparan los identificadores de fragmento con los de la primera lista. Si todos se repiten, se conserva la evaluación inicial sin otra llamada al lector.','py','choice');
+rn('releer',600,4310,356,'Lector de fuentes · IA<br>Releer hasta 24 fragmentos','follow','OpenAISourceAssessor · Lectura ampliada','Primero se conservan los pasajes citados, luego se añaden los nuevos y al final se completa con el resto de los anteriores. El lector vuelve a evaluar el conjunto y propone hasta ocho respaldos.','ai py lg');
+rn('conservar',600,4408,350,'¿La nueva lectura es válida<br>y mantiene lo ya respaldado?','follow','Python · Comparación de las dos lecturas','Se comprueba que la segunda lectura mantenga todos los fragmentos citados y los requisitos que ya estaban cubiertos. Si falla o pierde alguno, se conserva la primera evaluación completa.','py','choice');
+rn('primera',190,4408,302,'Mantener la primera lectura','follow','Python · Conservación del resultado inicial','Sin una pista útil, sin novedades o si la segunda lectura pierde respaldo, se conserva la primera con sus advertencias y pendientes. Se evita mezclar citas de evaluaciones distintas.','py');
+rn('segunda',600,4506,350,'Aceptar la lectura ampliada','follow','Python · Selección de la evaluación','Se sustituye la primera lectura por la segunda completa, con sus propias citas y relaciones de cobertura. Aquí termina la ampliación.','py');
+rn('auditar',600,4604,352,'Auditar fuentes y versiones<br>y adjuntar las tablas aplicables','ragend','SourceService · Auditoría del resultado','Antes de guardar, se revisan los permisos y el catálogo. Se aplican las reglas de evidencia y se adjuntan las tablas pertinentes. Un cambio de ámbito puede invalidar el resultado y obligar a actualizarlo.','py sql xls');
+rn('mapa',600,4718,376,'Mapa de evidencia por petición','ragend','FIAGA · Entrega a redacción','El resultado vincula cada requisito con sus respaldos, citas y ubicaciones. También conserva lo que falta, los desacuerdos y las advertencias. La preparación usa este mapa para decidir qué puede redactar y qué requiere revisión.','lg py sql','end','redaccion');
 e('punto','ambito');e('ambito','indicios');e('indicios','paralelo','Sí',809,242,'r','l');e('indicios','ramas','No',600,291);e('paralelo','ramas','',0,0,'b','r',[[1004,340]]);
 e('ramas','biblioteca','',0,0,'b-100','t',[[500,396],[174,396]]);e('ramas','corpus');
-e('corpus','mezclar','No',882,452,'r','r',[[1176,452],[1176,1670]]);e('corpus','reglas','Sí',600,501);
-e('reglas','usarplan');e('usarplan','plan','Sí',804,648,'r','l');e('usarplan','canales','No',600,697);
-e('plan','canales','',0,0,'b','r',[[992,746]]);
-e('canales','documentos','',0,0,'b-106','t',[[494,802],[329,802]]);e('canales','normas');e('canales','tablas','',0,0,'b106','t',[[706,802],[871,802]]);
-e('documentos','fusion','',0,0,'b','t-106',[[329,925],[494,925]]);e('normas','fusion');e('tablas','fusion','',0,0,'b','t106',[[871,925],[706,925]]);
-e('fusion','cupos');e('cupos','vector');e('vector','similares','Sí',804,1180,'r','l');e('vector','combinar','No',600,1229);
-e('similares','combinar','',0,0,'b','r',[[990,1278]]);
-e('combinar','reordenar');e('reordenar','ranking','Sí',806,1376,'r','l');e('reordenar','proteger','No',600,1425);
-e('ranking','proteger','',0,0,'b','r',[[992,1474]]);e('proteger','padre');e('padre','heredar','Sí',806,1572,'r','l');
-e('padre','mezclar','No',600,1621);e('heredar','mezclar','',0,0,'b','t108',[[992,1621],[708,1621]]);e('biblioteca','mezclar','',0,0,'b','l',[[174,1670]]);
-e('mezclar','quitar');e('quitar','ocr');e('ocr','vision','Sí',802,1866,'r','l');e('ocr','descubrir','No',600,1915);
-e('vision','descubrir','',0,0,'b','t104',[[992,1916],[704,1916]]);
-e('descubrir','portal','Sí',805,1964,'r','l');e('descubrir','reunir','No',600,2013);e('portal','reunir','',0,0,'b','r',[[992,2062]]);
-e('reunir','candidatos');e('candidatos','reutilizar');e('reutilizar','guardada','Sí',381,2258,'l','r');
-e('reutilizar','lector','No',600,2307);e('lector','comprobar');e('comprobar','valida');e('valida','corregir','No',804,2552,'r','l');
-e('valida','nativa','Sí',600,2601);e('corregir','corregida');e('corregida','nativa','Sí',812,2650,'l','r');
-e('corregida','error','No',996,2700);e('nativa','suficiente');e('guardada','suficiente','',0,0,'b','l',[[190,2750]]);
-e('suficiente','pista');e('pista','primera','No',372,2848,'l','t',[[190,2848]]);e('pista','ampliar','Sí',600,2897);
-e('ampliar','ineditos');e('ineditos','primera','No',381,3044,'l','t96',[[286,3044]]);e('ineditos','releer','Sí',600,3093);
-e('releer','conservar');e('conservar','primera','No',383,3240,'l','r');e('conservar','segunda','Sí',600,3289);
-e('segunda','auditar');e('primera','auditar','',0,0,'b','l',[[190,3436]]);e('auditar','mapa');
+e('corpus','mezclar','No',882,452,'r','r',[[1176,452],[1176,2838]]);e('corpus','inicioPlan','Sí',600,499);
+e('inicioPlan','codigos','',0,0,'b-122','t',[[478,608],[232,608]]);e('inicioPlan','referencias');e('inicioPlan','terminos','',0,0,'b122','t',[[722,608],[968,608]]);
+e('codigos','reglas','',0,0,'b','t-110',[[232,724],[490,724]]);e('referencias','reglas');e('terminos','reglas','',0,0,'b','t110',[[968,724],[710,724]]);
+e('reglas','usarplan');e('usarplan','plan','Sí',804,878,'r','l');e('usarplan','canales','No',600,929);
+e('plan','canales','',0,0,'b','r',[[992,984]]);
+e('canales','documentos','',0,0,'b-122','t',[[478,1038],[232,1038]]);e('canales','normas');e('canales','tablas','',0,0,'b122','t',[[722,1038],[968,1038]]);
+e('documentos','entidades');e('entidades','titulos');e('titulos','dossiers');e('dossiers','ganadores');
+e('ganadores','acotada','',0,0,'b-60','t',[[172,1546],[143,1546]]);e('ganadores','global','',0,0,'b60','t',[[292,1546],[321,1546]]);
+e('acotada','sumar','',0,0,'b','t-60',[[143,1662],[172,1662]]);e('global','sumar','',0,0,'b','t60',[[321,1662],[292,1662]]);
+e('sumar','docOrden');e('docOrden','docSalida');
+e('normas','variantes');e('variantes','unidades');e('unidades','normaDirecta');e('normaDirecta','articulos');
+e('articulos','exactos','Sí',600,1545);e('articulos','normaAcceso','No',782,1600,'r','r',[[782,1490],[782,1720]]);
+e('exactos','normaAcceso');e('normaAcceso','vigencia');e('vigencia','normaSalida');
+e('tablas','hojas');e('hojas','filas');e('filas','escasas');e('escasas','muestra','Sí',968,1440);
+e('escasas','tablaAcceso','No',1145,1490,'r','r',[[1145,1390],[1145,1600]]);e('muestra','tablaAcceso');
+e('tablaAcceso','tablaOrden');e('tablaOrden','mejores');e('mejores','tablaSalida');
+e('docSalida','fusion','',0,0,'b','t-122',[[232,1984],[478,1984]]);e('normaSalida','fusion');e('tablaSalida','fusion','',0,0,'b','t122',[[968,1984],[722,1984]]);
+e('fusion','cupos');e('cupos','vector');e('vector','similares','Sí',804,2250,'r','l');e('vector','combinar','No',600,2299);
+e('similares','combinar','',0,0,'b','r',[[990,2348]]);
+e('combinar','reordenar');e('reordenar','ranking','Sí',806,2446,'r','l');e('reordenar','proteger','No',600,2495);
+e('ranking','proteger','',0,0,'b','r',[[992,2544]]);e('proteger','seguridad');e('seguridad','padre');e('padre','heredar','Sí',806,2740,'r','l');
+e('padre','mezclar','No',600,2789);e('heredar','mezclar','',0,0,'b','t108',[[992,2789],[708,2789]]);
+e('biblioteca','mezclar','',0,0,'b','l',[[174,504],[24,504],[24,2838]]);
+e('mezclar','quitar');e('quitar','ocr');e('ocr','vision','Sí',802,3034,'r','l');e('ocr','descubrir','No',600,3083);
+e('vision','descubrir','',0,0,'b','t104',[[992,3084],[704,3084]]);
+e('descubrir','portal','Sí',805,3132,'r','l');e('descubrir','reunir','No',600,3181);e('portal','reunir','',0,0,'b','r',[[992,3230]]);
+e('reunir','candidatos');e('candidatos','reutilizar');e('reutilizar','guardada','Sí',381,3426,'l','r');
+e('reutilizar','lector','No',600,3475);e('lector','comprobar');e('comprobar','valida');e('valida','corregir','No',804,3720,'r','l');
+e('valida','nativa','Sí',600,3769);e('corregir','corregida');e('corregida','nativa','Sí',812,3818,'l','r');
+e('corregida','error','No',996,3868);e('nativa','suficiente');e('guardada','suficiente','',0,0,'b','l',[[190,3918]]);
+e('suficiente','pista');e('pista','primera','No',372,4016,'l','t',[[190,4016]]);e('pista','ampliar','Sí',600,4065);
+e('ampliar','ineditos');e('ineditos','primera','No',381,4212,'l','t96',[[286,4212]]);e('ineditos','releer','Sí',600,4261);
+e('releer','conservar');e('conservar','primera','No',383,4408,'l','r');e('conservar','segunda','Sí',600,4457);
+e('segunda','auditar');e('primera','auditar','',0,0,'b','l',[[190,4604]]);e('auditar','mapa');
 // Caso de ejemplo, sin consultas a servicios ni datos de expedientes reales.
 const ragExample={
- punto:'«¿En qué fecha comenzó el contrato de referencia CT-104?»',
+ punto:'«¿En qué fecha comenzó el contrato 104-2024?»',
  ambito:'La búsqueda se limita al expediente y a sus colecciones autorizadas.',
  indicios:'La petición menciona un contrato con una referencia concreta.',
  paralelo:'El conector inicia una consulta pública mientras continúa el trabajo local.',
  ramas:'El ejemplo sigue la rama del corpus. La biblioteca también aporta soportes a la mezcla final.',
  corpus:'Hay documentos autorizados en el corpus.',
- reglas:'La referencia CT-104 identifica el contrato. «Inicio» indica qué dato se busca.',
+ inicioPlan:'La pregunta pide una fecha ligada a un contrato. El plan combina su identificador con términos de inicio de ejecución.',
+ codigos:'Se extrae la referencia del contrato y se comprueba si el expediente contiene otros códigos que lo identifiquen.',
+ reglas:'La referencia 104-2024 identifica el contrato. «Inicio» indica qué dato se busca.',
  usarplan:'El ejemplo supone que el planificador está habilitado.',
  plan:'Se añaden expresiones como «inicio de ejecución» y «acta de inicio».',
  canales:'El recorrido sigue los documentos. También se pueden consultar filas con el código del contrato.',
- documentos:'El buscador encuentra el contrato y un informe que menciona el acta.',
+ documentos:'Se buscan tanto el contrato como los documentos asociados.',
+ entidades:'La referencia permite localizar el expediente contractual.',
+ titulos:'El título del contrato coincide. Un PDF llamado «Anexo» aporta pocas pistas por su nombre.',
+ dossiers:'La relación con el expediente permite añadir un informe de ejecución.',
+ ganadores:'El contrato y el informe quedan entre los documentos priorizados.',
+ acotada:'La vía 2A encuentra el párrafo del informe que cita el acta. A la vez, 2B busca en todo el ámbito autorizado.',
+ sumar:'El párrafo encontrado por las dos vías acumula puntuación y se conserva una sola vez.',
+ docOrden:'Se comprueba que el informe es de este expediente y que su versión es válida.',
+ docSalida:'FIAGA recupera el fragmento literal del informe que menciona el acta.',
  fusion:'Las filas y los fragmentos de documentos se alternan.',
  cupos:'Un contrato extenso no ocupa toda la lista con pasajes parecidos.',
  vector:'En este ejemplo el índice local está vigente.',
  similares:'Un informe habla de «comienzo de los trabajos» sin usar las palabras exactas de la petición.',
  combinar:'Se conserva la coincidencia contractual exacta y se incorpora el informe pertinente.',
  reordenar:'El reordenador está activo y hay más de un pasaje.',
- ranking:'El pasaje que identifica expresamente CT-104 queda antes que un informe sobre otro contrato.',
- proteger:'Se comprueba que los pasajes proceden de fuentes admitidas.',
+ ranking:'El pasaje que identifica expresamente 104-2024 queda antes que un informe sobre otro contrato.',
+ proteger:'Se preservan las referencias exactas y se acota la lista del corpus.',
+ seguridad:'Se comprueba que los pasajes proceden de fuentes admitidas.',
  padre:'Es una petición independiente. No necesita consultar otra pregunta.',
  mezclar:'Con 16 soportes privados y 10 pasajes del corpus se consideran primero 14 privados y después los 10 del corpus.',
  quitar:'Si se repite un intervalo de líneas, se elimina y puede entrar otro soporte.',
@@ -412,8 +790,8 @@ const ragExample={
  valida:'Los rangos existen y el uso de cada cita está permitido.',
  nativa:'La lectura no necesita contraste por OCR.',
  suficiente:'Se conoce la identidad del contrato. La fecha de inicio sigue pendiente.',
- pista:'C2 menciona el acta de inicio de CT-104. La cita permite afinar la consulta.',
- ampliar:'FIAGA busca «CT-104 acta de inicio» una sola vez.',
+ pista:'C2 menciona el acta de inicio de 104-2024. La cita permite afinar la consulta.',
+ ampliar:'FIAGA busca «104-2024 acta de inicio» una sola vez.',
  ineditos:'Aparece un fragmento del acta que faltaba en la primera lista.',
  releer:'Los dos pasajes ya citados permanecen en la lista y se añade el fragmento nuevo del acta.',
  conservar:'Se mantienen los dos respaldos y se cubre el requisito pendiente.',
@@ -422,9 +800,25 @@ const ragExample={
  mapa:'La fecha del ejemplo, 14 de marzo, queda vinculada a las líneas del acta. La ficha pasa a redacción.'
 };
 
+// La consulta exacta de una hoja utiliza el motor tabular por una vía independiente.
+page('calculo','Cálculo tabular exacto',1150,860,'solicitud validar campos recorrer calcular controlar resultado');
+rn('solicitud',575,52,424,'Consultar una hoja por su ID','ragapi','POST /api/corpus/tabular-query','Esta operación calcula sobre una hoja completa ya identificada. Es independiente de la búsqueda de filas para el lector. Los informes automáticos posteriores a la evaluación pueden usar el mismo motor directamente.','api xls','end');
+rn('validar',575,161,358,'¿Hay acceso a la hoja<br>y al expediente indicado?','ragapi','query_tabular_sheet · Autorización','La API comprueba la disponibilidad del corpus. Si se indica un caso, limita el acceso a las colecciones vinculadas y excluye el original. El motor comprueba la autorización de la hoja y registra las versiones de los índices.','py sql','choice');
+rn('denegar',966,161,262,'Rechazar la consulta','ragapi','Python · Acceso','Si falta el corpus o el archivo está fuera del ámbito autorizado, la consulta se detiene antes de leer filas.','py','exit');
+rn('campos',575,270,348,'¿Son válidos los filtros,<br>las columnas y las fechas?','ragapi','query_sheet · Validación','Se comprueban las columnas solicitadas, sus nombres, los filtros de igualdad y contenido y los límites de fecha. Un campo inexistente o duplicado impide el cálculo.','py','choice');
+rn('errorCampos',180,270,282,'Devolver el error de consulta','ragapi','Python · Validación de datos','La solicitud debe corregirse antes de obtener resultados. No se sustituye una columna desconocida por otra parecida.','py','exit');
+rn('recorrer',575,379,362,'Recorrer toda la hoja indexada<br>y aplicar los filtros','ragapi','sheet_rows · SQLite','Se examinan todas las filas de la hoja en orden. Solo se acumulan las que cumplen los filtros. Los límites de 35 filas candidatas y de 24 pasajes para el lector no intervienen aquí.','sql py');
+rn('calcular',575,488,362,'Sumar, agrupar y contar<br>valores distintos','ragapi','tabular_engine · Agregación','Según lo solicitado, se suman importes, se agrupan registros por una o varias columnas o se cuentan claves distintas. El motor conserva las referencias de las filas y las incidencias detectadas.','py xls');
+rn('controlar',575,597,344,'¿Se mantienen las versiones<br>de los índices?','ragapi','query_sheet · Verificación final','El motor compara las versiones del catálogo y la base tabular al inicio y al final del cálculo.','py sql','choice');
+rn('cambio',966,597,286,'Invalidar el resultado','ragapi','Python · Cambio de versión','Una modificación del índice durante la operación obliga a repetir la consulta sobre una versión estable.','py','exit');
+rn('resultado',575,706,370,'Devolver totales, filas de detalle<br>y advertencias','ragapi','API · Resultado tabular','La API presenta por defecto hasta 50 filas de detalle, con un máximo de 500. Este límite afecta a la vista de filas, no al total calculado. Las advertencias permiten detectar datos incompletos.','xls api','end');
+e('solicitud','validar');e('validar','denegar','No',794,161,'r','l');e('validar','campos','Sí',575,215);
+e('campos','errorCampos','No',361,270,'l','r');e('campos','recorrer','Sí',575,324);e('recorrer','calcular');e('calcular','controlar');
+e('controlar','cambio','No',790,597,'r','l');e('controlar','resultado','Sí',575,651);
+
 page('rag-resumen','RAG y fuentes',1120,888,'punto plan contrato secop unir leer pista ampliar mejor nueva mapa');
 n('punto',505,42,250,'Petición y contexto','scope','Se trabaja con una pregunta concreta, los datos del caso, los permisos y las versiones de fuentes autorizadas. El escrito orienta la búsqueda y no acredita por sí mismo la respuesta.','py sql','end');
-n('plan',505,128,322,'Planificador de búsqueda','plan','El recuperador unified_v2.2 identifica términos y referencias. El planificador de IA puede ampliar la consulta. Se buscan fuentes locales del caso y las colecciones autorizadas del corpus.','ai py');
+n('plan',505,128,322,'Planificador de búsqueda','plan','El recuperador unified_v2.3 identifica términos y referencias. El planificador de IA puede ampliar la consulta. Se buscan fuentes locales del caso y las colecciones autorizadas del corpus.','ai py');
 n('doc',106,332,184,'Documentos','library','Se consultan el texto del corpus autorizado, la biblioteca y los soportes locales del caso. Se conservan la ubicación y la referencia de cada pasaje.','sql py');
 n('norma',313,286,176,'Normativa','corpus','Se localizan normas, artículos y referencias explícitas. El reordenamiento protege las coincidencias normativas relevantes.','py sql');
 n('excel',514,240,162,'Excel','corpus','Se buscan filas pertinentes en las tablas habilitadas. Las referencias conservan la procedencia para que se puedan comprobar.','xls py');
@@ -513,21 +907,33 @@ let current,selected,step=-1,playing=false,timer,scale=1,magnify=1,drag,ignoreCl
 const tiny=matchMedia('(max-width:775px)');
 const stepsByView={
  principal:[['pdf','Ingreso'],['identificar','Análisis'],['alcance','Evidencia'],['apto','Redacción'],['lectura','Revisión'],['docx','Entrega']],
- rag:[['punto','Consulta'],['reglas','Búsqueda'],['fusion','Orden'],['mezclar','Selección'],['candidatos','Lectura'],['pista','Ampliación']]
+ rag:[['punto','Inicio'],['documentos','Documental'],['normas','Normativo'],['tablas','Tabular'],['candidatos','Lectura'],['pista','Ampliación']]
 };
+const phaseNames={inicioPlan:'ETAPA 1',canales:'ETAPA 2',fusion:'ETAPA 3'};
+const laneNames={documentos:'_search_documental',normas:'_search_normative',tablas:'_search_tabular'};
+const laneOf=node=>node.y<1090||node.y>1920?'':node.x<420?'documentos':node.x>780?'tablas':'normas';
+let laneFocus='';
 const longView=id=>Object.hasOwn(stepsByView,id);
 const isMain=id=>id==='principal'||id==='resumen';
 const isRag=id=>id==='rag'||id==='rag-resumen';
 const positions={};
 let lastMain='principal',lastRag='rag',returnPage='principal',stops=[];
 function currentStop(){
- if(!longView(current.id))return;
+ if(!current||!longView(current.id))return;
  const focusY=selected?current.nodes[selected].y:null;
  const inView=focusY!==null&&focusY*scale>=viewport.scrollTop&&focusY*scale<=viewport.scrollTop+viewport.clientHeight;
  const pos=inView?focusY:(viewport.scrollTop+viewport.clientHeight*.24)/scale;
  const atEnd=!inView&&viewport.scrollTop>0&&viewport.scrollTop+viewport.clientHeight>=viewport.scrollHeight-2;
  let index=0;
  stops.forEach(([key],i)=>{if(pos>=current.nodes[key].y||atEnd)index=i});
+ if(current.id==='rag'){
+   const atLane=pos>=current.nodes.documentos.y-36&&pos<current.nodes.fusion.y-50;
+   const lane=inView&&atLane?laneOf(current.nodes[selected]):laneFocus;
+   if(atLane)index=stops.findIndex(([key])=>key===lane);
+   else if(index>=1&&index<=3)index=-1;
+   const active=pos>=current.nodes.mezclar.y-45?'mezclar':pos>=current.nodes.fusion.y-50?'fusion':pos>=current.nodes.canales.y-45?'canales':'inicioPlan';
+   for(const b of $('ragIndex').children)if(b.dataset.stop)b.toggleAttribute('aria-current',b.dataset.stop===active);
+ }
  [...$('sections').children].forEach((button,i)=>button.toggleAttribute('aria-current',i===index));
 }
 viewport.addEventListener('scroll',currentStop);
@@ -550,61 +956,70 @@ const title=node=>node.name.replaceAll('<br>',' ');
 const mark=id=>'<span class="mark '+id+'"><img alt="" draggable="false" src="'+marks[id]+'"></span>';
 const arrow=(id,color)=>'<marker id="'+id+'" orient="auto" markerWidth="10" markerHeight="10" refX="8" refY="5" markerUnits="userSpaceOnUse"><path d="M1 1 L8 5 L1 9" fill="none" stroke="'+color+'" stroke-width="1.6"/></marker>';
 function openPage(id,nodeId){
+ if(id==='datos'||id.startsWith('datos/')){openData(id);return}
+ if(!current&&dataOrigin?.page===id&&!nodeId)nodeId=dataOrigin.point;
+ if(!dataPane.hidden){mapObs.disconnect();dataPane.hidden=true;dbView='';$('app').classList.remove('dataView')}
  const previous=current?.id;
- if(longView(previous))positions[previous]={y:viewport.scrollTop/scale,zoom:magnify};
+ if(longView(previous))positions[previous]={x:(viewport.scrollLeft+viewport.clientWidth/2-board.offsetLeft)/scale,y:viewport.scrollTop/scale,zoom:magnify};
  if(isMain(id))lastMain=id;
  if(isRag(id))lastRag=id;
- returnPage=(id==='secop'||id==='redaccion')&&isRag(previous)?lastRag:lastMain;
+ returnPage=id==='calculo'?'rag':(id==='secop'||id==='redaccion')&&isRag(previous)?lastRag:lastMain;
  pause();step=-1;selected=null;info.hidden=true;current=pages[id]||pages.principal;magnify=1;
  const {edges,nodes,w,h,name}=current;
  const wires=edges.map((edge,i)=>'<g id="edge-'+i+'" class="wire"><path d="'+pathOf(edge)+'" marker-end="url(#arrow)"/></g>').join('');
  const badges=edges.map(({tag,x,y,from,to},i)=>tag?'<span id="tag-'+i+'" class="badge" style="left:'+x+'px;top:'+(y-(from==='b'&&to==='t'?3:0))+'px">'+tag+'</span>':'').join('');
  const blocks=Object.values(nodes).map(node=>{
   const {id,x,y,w,h,name,kind,link,tools}=node;
-  const sym=kind==='choice'||kind==='exit'||tools.startsWith('js ')?'':tools.split(' ')[0];
-  const label=title(node),jump=link?'<button class="jump" data-open="'+link+'" title="Abrir '+pages[link].name+'" aria-label="Abrir '+pages[link].name+'">↗</button>':'';
-  return '<div id="node-'+id+'" class="node '+kind+'" style="left:'+(x-w/2)+'px;top:'+(y-h/2)+'px;width:'+w+'px;height:'+h+'px"><button class="select" data-id="'+id+'" aria-pressed="false" aria-label="'+label+'">'+(sym?mark(sym):'')+'<span>'+name+'</span></button>'+jump+'</div>';
+  const sym=['choice','exit','fork','phase'].includes(kind)||tools.startsWith('js ')?'':tools.split(' ')[0];
+  const label=title(node),jump=link?'<button class="jump" data-open="'+link+'" title="Abrir '+pages[link].name+'" aria-label="Abrir '+pages[link].name+'">'+(link==='calculo'?'Cálculo<br>exacto ↗':'↗')+'</button>':'';
+  const phase=kind==='phase'?'<span class="phaseNum">'+phaseNames[id]+'</span>':'';
+  const sub=kind==='lane'?'<small>'+laneNames[id]+'</small>':'';
+  return '<div id="node-'+id+'" class="node '+kind+'" style="left:'+(x-w/2)+'px;top:'+(y-h/2)+'px;width:'+w+'px;height:'+h+'px"><button class="select" data-id="'+id+'" aria-pressed="false" aria-label="'+label+'">'+phase+(sym?mark(sym):'')+'<span>'+name+sub+'</span></button>'+jump+'</div>';
  }).join('');
  board.style.width=w+'px';board.style.height=h+'px';
  board.innerHTML='<svg id="paths" aria-hidden="true" viewBox="0 0 '+w+' '+h+'" width="'+w+'" height="'+h+'"><defs>'+arrow('arrow','#d6c4ef')+arrow('litArrow','#fff')+'</defs>'+wires+'</svg>'+badges+blocks;
  viewport.setAttribute('aria-label',name);
  document.title='FIAGA · '+name;
+ $('ragIndex').hidden=id!=='rag';
  $('levels').hidden=!isMain(id)&&!isRag(id);
  $('levels').children[0].dataset.open=isRag(id)?'rag':'principal';
  $('levels').children[1].dataset.open=isRag(id)?'rag-resumen':'resumen';
  for(const b of $('levels').children)b.setAttribute('aria-pressed',String(b.dataset.open===id));
  stops=stepsByView[id]||[];
- $('sections').innerHTML=stops.map(([key,name],i)=>'<button data-stop="'+key+'"><small>0'+(i+1)+'</small>'+name+'</button>').join('');
+ $('sections').innerHTML=stops.map(([key,name],i)=>'<button class="'+(laneNames[key]?'lanePick':'')+'" data-stop="'+key+'">'+(id==='rag'?'':'<small>0'+(i+1)+'</small>')+name+'</button>').join('');
  $('hint').hidden=longView(id);$('sections').hidden=!longView(id);
  $('sections').setAttribute('aria-label','Ir a una etapa de '+name);
  $('back').hidden=isMain(id);$('back').title=isRag(returnPage)?'Volver al RAG':'Volver al flujo principal';
  $('back').setAttribute('aria-label',$('back').title);
  for(const b of tabs.children){
-   if(b.dataset.open===(isMain(id)?'principal':isRag(id)?'rag':id)){b.setAttribute('aria-current','page');b.scrollIntoView({block:'nearest',inline:'nearest'})}
+   if(b.dataset.open===(isMain(id)?'principal':isRag(id)||id==='calculo'?'rag':id)){b.setAttribute('aria-current','page');b.scrollIntoView({block:'nearest',inline:'nearest'})}
    else b.removeAttribute('aria-current');
  }
  const saved=previous!==id&&positions[id];
  if(saved)magnify=saved.zoom;
  fit(true);updateControls();
- if(saved)viewport.scrollTop=saved.y*scale;
+ if(saved){
+  viewport.scrollTop=saved.y*scale;
+  viewport.scrollLeft=saved.x*scale+board.offsetLeft-viewport.clientWidth/2;
+ }
  currentStop();
  if(nodes[nodeId])pick(nodeId);
 }
 function fit(reset=false){
  const {w,h}=current,ww=viewport.clientWidth,hh=viewport.clientHeight;
  const base=longView(current.id)?Math.min(1.14,Math.max(tiny.matches?.685:.74,ww/w*.91)):Math.min(ww/w,hh/h,1.5);
- scale=Math.max(.28,Math.min(2.5,base*magnify));
+ scale=Math.max(current.id==='rag'?.06:.28,Math.min(2.5,base*magnify));
  paper.style.width=Math.max(ww,Math.ceil(w*scale))+'px';paper.style.height=Math.max(hh,Math.ceil(h*scale))+'px';
  board.style.transform='scale('+scale+')';board.style.left=Math.max(0,(ww-w*scale)/2)+'px';board.style.top=Math.max(0,(hh-h*scale)/2)+'px';
  viewport.classList.toggle('movable',w*scale>ww||h*scale>hh);
  $('zoom').textContent=Math.round(scale*100)+'%';
- $('in').disabled=scale>=2.5;$('out').disabled=scale<=.28;
+ $('in').disabled=scale>=2.5;$('out').disabled=scale<=(current.id==='rag'?.06:.28);
  if(reset){viewport.scrollLeft=(w*scale-ww)/2;viewport.scrollTop=0}
  currentStop();
 }
 function changeZoom(by,x=viewport.clientWidth/2,y=viewport.clientHeight/2){
  const px=(viewport.scrollLeft+x-board.offsetLeft)/scale,py=(viewport.scrollTop+y-board.offsetTop)/scale;
- magnify*=Math.max(.28,Math.min(2.5,scale*by))/scale;
+ magnify*=Math.max(current.id==='rag'?.06:.28,Math.min(2.5,scale*by))/scale;
  fit();viewport.scrollLeft=px*scale+board.offsetLeft-x;viewport.scrollTop=py*scale+board.offsetTop-y;
 }
 function showAll(){
@@ -645,8 +1060,10 @@ function pick(id,route=false){
   const files=refs[item.key][1].split(' ').map(f=>'<a href="../../src/pqrs_claro/'+f+'.py" target="_blank" rel="noopener">'+f+'.py ↗</a>').join('');
   $('pageName').textContent=current.name+(route?' · Ejemplo':'');
   const actor=item.actor?'<div class="actor">'+item.actor+'</div>':'';
-  const sample=route&&current.id==='rag'&&ragExample[id]?'<div class="caseNote"><b>Ejemplo simulado · CT-104</b><p>'+ragExample[id]+'</p></div>':'';
+  const sample=route&&current.id==='rag'&&ragExample[id]?'<div class="caseNote"><b>Ejemplo simulado · Contrato 104-2024</b><p>'+ragExample[id]+'</p></div>':'';
   infoBody.innerHTML='<h2>'+title(item)+'</h2>'+actor+sample+'<p>'+item.body+'</p>'+jump+(links?'<h3>Siguiente paso</h3>'+links:'')+'<h3>Tecnologías</h3><div class="pair">'+tools+'</div><details><summary>Archivos del proyecto</summary><div class="files">'+files+'</div></details>';
+  const storageLinks=storageForNode(item);
+  if(storageLinks)infoBody.querySelector('details').insertAdjacentHTML('beforebegin',storageLinks);
   info.scrollTop=0;
  }
  highlight(id,route);fit();
@@ -656,6 +1073,7 @@ function pick(id,route=false){
   else viewport.scrollLeft=oldX;
  }
  if(id)focusNode(id);currentStop();updateControls();
+ if(current.id==='rag'&&id)for(const el of board.querySelectorAll('.lanePath'))el.classList.remove('lanePath');
 }
 function updateControls(){
  $('play').innerHTML=playing?'Ⅱ &nbsp; Pausar':'▶ &nbsp; Ver ejemplo';
@@ -673,15 +1091,23 @@ function go(id){
  if(location.hash==='#'+id)openPage(id);
  else location.hash=id;
 }
-tabs.innerHTML=Object.values(pages).filter(p=>!p.id.endsWith('resumen')).map(p=>'<button data-open="'+p.id+'">'+p.name+'</button>').join('');
+tabs.innerHTML=Object.values(pages).filter(p=>!p.id.endsWith('resumen')&&p.id!=='calculo').map(p=>'<button data-open="'+p.id+'">'+p.name+'</button>').join('')+'<button data-open="datos">Datos y SQL</button>';
+function jumpToStop(key){
+ const target=current.nodes[key];
+ if(!target)return;
+ pick(null);magnify=1;fit(true);
+ laneFocus=laneNames[key]?key:'';
+ if(current.id==='rag')for(const node of Object.values(current.nodes)){
+  $('node-'+node.id).classList.toggle('lanePath',!!laneFocus&&laneOf(node)===laneFocus);
+ }
+ viewport.scrollTop=(target.y-54)*scale;
+ viewport.scrollLeft=target.x*scale+board.offsetLeft-viewport.clientWidth/2;
+ currentStop();
+}
 $('app').addEventListener('click',ev=>{
  if(ignoreClick){ignoreClick=false;return}
  const b=ev.target.closest('button');
- if(b?.dataset.stop){
-   pick(null);magnify=1;fit(true);
-   viewport.scrollTop=(current.nodes[b.dataset.stop].y-52)*scale;
-   currentStop();
- }
+ if(b?.dataset.stop)jumpToStop(b.dataset.stop);
  else if(b?.dataset.open)go(b.dataset.open);
  else if(b?.dataset.id)pick(b.dataset.id===selected?null:b.dataset.id);
  else if(!b&&viewport.contains(ev.target)&&selected)pick(null);
@@ -708,6 +1134,7 @@ viewport.addEventListener('pointermove',ev=>{
 });
 viewport.addEventListener('lostpointercapture',()=>{drag=null;viewport.classList.remove('grabbing');setTimeout(()=>ignoreClick=false,0)});
 document.addEventListener('keydown',ev=>{
+ if(!dataPane.hidden){if(ev.key==='Escape')dismissData();return}
  if(ev.altKey||ev.ctrlKey||ev.metaKey)return;
  if(ev.key==='Escape')pick(null);
  if(ev.key==='ArrowRight')$('next').click();
@@ -716,9 +1143,687 @@ document.addEventListener('keydown',ev=>{
  if(ev.key==='-')$('out').click();
  if(ev.key==='0')showAll();
 });
-function loadPage(){const key=location.hash.slice(1);openPage(Object.hasOwn(pages,key)?key:'principal')}
+// Inventario local del 22 de diciembre de 2026. Solo nombres, tipos, claves y conteos agregados.
+// Las tablas internas de SQLite y las tablas auxiliares de los índices FTS quedan fuera del inventario.
+const schema={
+ performance:{"location":"case","copies":2,"tables":{"events":{"type":"table","columns":[["id","INTEGER",1],["body","TEXT",0]],"fk":[]}}},
+ biblioteca:{"location":"data","tables":{"case_source_collections":{"type":"table","columns":[["case_id","TEXT",1],["collection_id","TEXT",2]],"fk":[]},"case_source_intake":{"type":"table","columns":[["case_id","TEXT",1],["legacy_groups","INTEGER",0]],"fk":[]},"evidence_receipts":{"type":"table","columns":[["id","TEXT",1],["case_id","TEXT",0],["body","TEXT",0]],"fk":[]},"redaction_publications":{"type":"table","columns":[["case_id","TEXT",1],["revision","INTEGER",0]],"fk":[]},"redaction_scope_revisions":{"type":"table","columns":[["case_id","TEXT",1],["collection_id","TEXT",2],["revision","INTEGER",0]],"fk":[]},"retrieval_material_revision":{"type":"table","columns":[["id","INTEGER",1],["namespace","TEXT",0],["terms","INTEGER",0]],"fk":[]},"retrieval_scope_revision":{"type":"table","columns":[["owner","TEXT",1],["collection","TEXT",2],["token","TEXT",0]],"fk":[]},"source_archive_origins":{"type":"table","columns":[["source_id","TEXT",1],["original_collection_id","TEXT",0],["archive_collection_id","TEXT",0]],"fk":[]},"source_catalog_revision":{"type":"table","columns":[["id","INTEGER",1],["revision","INTEGER",0]],"fk":[]},"source_collections":{"type":"table","columns":[["id","TEXT",1],["body","TEXT",0]],"fk":[]},"source_generations":{"type":"table","columns":[["generation","INTEGER",1],["source_id","TEXT",0]],"fk":[]},"source_index_jobs":{"type":"table","columns":[["source_id","TEXT",1],["revision","INTEGER",0],["status","TEXT",0],["priority","INTEGER",0],["queued_at","TEXT",0],["started_at","TEXT",0],["completed_at","TEXT",0],["token","TEXT",0],["algorithm","TEXT",0],["payload","TEXT",0],["payload_hash","TEXT",0],["chunk_count","INTEGER",0],["error","TEXT",0]],"fk":[]},"source_intake_policy":{"type":"table","columns":[["id","INTEGER",1],["explicit_defaults","INTEGER",0]],"fk":[]},"source_relationships":{"type":"table","columns":[["source_id","TEXT",1],["target_id","TEXT",2],["kind","TEXT",3],["body","TEXT",0]],"fk":[]},"source_reviews":{"type":"table","columns":[["id","TEXT",0],["created_at","TEXT",0],["body","TEXT",0]],"fk":[]},"source_run_progress":{"type":"table","columns":[["run_id","TEXT",1],["body","TEXT",0]],"fk":[]},"source_runs":{"type":"table","columns":[["id","TEXT",1],["case_id","TEXT",0],["body","TEXT",0]],"fk":[]},"source_scope_legacy_groups":{"type":"table","columns":[["child_id","TEXT",1],["parent_id","TEXT",0]],"fk":[]},"source_sector_labels":{"type":"table","columns":[["source_id","TEXT",1],["topics","TEXT",0],["issuer","TEXT",0],["period","TEXT",0],["revision","INTEGER",0],["basis","TEXT",0]],"fk":[]},"source_sector_labels_revision":{"type":"table","columns":[["id","INTEGER",1],["revision","INTEGER",0]],"fk":[]},"source_snapshot_links":{"type":"table","columns":[["run_id","TEXT",1],["sha256","TEXT",0]],"fk":[]},"source_snapshots":{"type":"table","columns":[["sha256","TEXT",1],["payload","BLOB",0]],"fk":[]},"sources":{"type":"table","columns":[["id","TEXT",1],["document_id","TEXT",0],["version","INTEGER",0],["body","TEXT",0],["pages","TEXT",0]],"fk":[]}}},
+ borradores:{"location":"data","tables":{"draft_runs":{"type":"table","columns":[["id","TEXT",1],["case_id","TEXT",0],["body","TEXT",0]],"fk":[]}}},
+ checkpoints:{"location":"data","tables":{"checkpoints":{"type":"table","columns":[["thread_id","TEXT",1],["checkpoint_ns","TEXT",2],["checkpoint_id","TEXT",3],["parent_checkpoint_id","TEXT",0],["type","TEXT",0],["checkpoint","BLOB",0],["metadata","BLOB",0]],"fk":[]},"writes":{"type":"table","columns":[["thread_id","TEXT",1],["checkpoint_ns","TEXT",2],["checkpoint_id","TEXT",3],["task_id","TEXT",4],["idx","INTEGER",5],["channel","TEXT",0],["type","TEXT",0],["value","BLOB",0]],"fk":[]}}},
+ comprobaciones:{"location":"data","tables":{"verification_applications":{"type":"table","columns":[["id","TEXT",1],["case_id","TEXT",0],["verification_id","TEXT",0],["body","TEXT",0]],"fk":[]},"verification_events":{"type":"table","columns":[["id","TEXT",1],["target_type","TEXT",0],["target_id","TEXT",0],["body","TEXT",0]],"fk":[]},"verifications":{"type":"table","columns":[["id","TEXT",1],["case_id","TEXT",0],["source_id","TEXT",0],["kind","TEXT",0],["dedup_key","TEXT",0],["body","TEXT",0]],"fk":[]}}},
+ draft_checkpoints:{"location":"data","tables":{"checkpoints":{"type":"table","columns":[["thread_id","TEXT",1],["checkpoint_ns","TEXT",2],["checkpoint_id","TEXT",3],["parent_checkpoint_id","TEXT",0],["type","TEXT",0],["checkpoint","BLOB",0],["metadata","BLOB",0]],"fk":[]},"writes":{"type":"table","columns":[["thread_id","TEXT",1],["checkpoint_ns","TEXT",2],["checkpoint_id","TEXT",3],["task_id","TEXT",4],["idx","INTEGER",5],["channel","TEXT",0],["type","TEXT",0],["value","BLOB",0]],"fk":[]}}},
+ expedientes:{"location":"data","tables":{"case_lifecycle":{"type":"table","columns":[["case_id","TEXT",1],["revision","INTEGER",0],["deleted_at","TEXT",0]],"fk":[]},"case_lifecycle_events":{"type":"table","columns":[["case_id","TEXT",1],["revision","INTEGER",2],["action","TEXT",0],["created_at","TEXT",0]],"fk":[]},"case_management":{"type":"table","columns":[["case_id","TEXT",1],["body","TEXT",0]],"fk":[]},"case_pool":{"type":"table","columns":[["case_id","TEXT",1],["stage","TEXT",0],["revision","INTEGER",0],["body","TEXT",0]],"fk":[]},"case_pool_files":{"type":"table","columns":[["id","TEXT",1],["case_id","TEXT",0],["filename","TEXT",0],["original","BLOB",0],["extracted","TEXT",0]],"fk":[]},"case_pool_previous_review":{"type":"table","columns":[["case_id","TEXT",1],["body","TEXT",0]],"fk":[]},"case_pool_progress":{"type":"table","columns":[["case_id","TEXT",1],["worker","TEXT",0],["body","TEXT",0]],"fk":[]},"case_pool_work_results":{"type":"table","columns":[["case_id","TEXT",1],["step","TEXT",2],["request_id","TEXT",3],["body","TEXT",0]],"fk":[]},"case_preanalysis":{"type":"table","columns":[["case_id","TEXT",1],["body","TEXT",0]],"fk":[]},"case_purges":{"type":"table","columns":[["case_id","TEXT",1],["started_at","TEXT",0]],"fk":[]},"cases":{"type":"table","columns":[["id","TEXT",1],["version","INTEGER",0],["body","TEXT",0]],"fk":[]},"gmail_messages":{"type":"table","columns":[["id","TEXT",1],["account","TEXT",0],["message_id","TEXT",0],["case_id","TEXT",0],["body","TEXT",0]],"fk":[]},"intake_history":{"type":"table","columns":[["case_id","TEXT",0],["body","TEXT",0]],"fk":[]},"intake_reviews":{"type":"table","columns":[["case_id","TEXT",1],["body","TEXT",0]],"fk":[]},"management_events":{"type":"table","columns":[["case_id","TEXT",1],["revision","INTEGER",2],["body","TEXT",0]],"fk":[]},"managers":{"type":"table","columns":[["id","TEXT",1],["name","TEXT",0]],"fk":[]},"preparations":{"type":"table","columns":[["case_id","TEXT",1],["body","TEXT",0]],"fk":[]},"redaction_publications":{"type":"table","columns":[["case_id","TEXT",1],["revision","INTEGER",0]],"fk":[]},"revisions":{"type":"table","columns":[["case_id","TEXT",1],["version","INTEGER",2],["body","TEXT",0]],"fk":[]},"work_external":{"type":"table","columns":[["id","TEXT",1],["case_id","TEXT",0],["actor_id","TEXT",0],["minutes","INTEGER",0],["reason","TEXT",0],["declared_at","TEXT",0]],"fk":[]},"work_sessions":{"type":"table","columns":[["id","TEXT",1],["case_id","TEXT",0],["actor_id","TEXT",0],["started_ms","INTEGER",0],["last_ms","INTEGER",0],["interaction_ms","INTEGER",0],["sequence","INTEGER",0],["ended","INTEGER",0],["active_ms","INTEGER",0],["unconfirmed_ms","INTEGER",0]],"fk":[]},"work_tracking_config":{"type":"table","columns":[["key","TEXT",1],["value","TEXT",0]],"fk":[]}}},
+ ocr_vision_cache:{"location":"data","tables":{"ocr_vision_cache":{"type":"table","columns":[["cache_key","TEXT",1],["source_sha256","TEXT",0],["page_number","INTEGER",0],["model","TEXT",0],["verdict_json","TEXT",0],["created_at","TEXT",0]],"fk":[]}}},
+ oficios:{"location":"data","tables":{"office_runs":{"type":"table","columns":[["id","TEXT",1],["case_id","TEXT",0],["body","TEXT",0]],"fk":[]}}},
+ revisiones:{"location":"data","tables":{"response_proposals":{"type":"table","columns":[["id","TEXT",1],["case_id","TEXT",0],["request_id","TEXT",0],["created_at","TEXT",0],["body","TEXT",0]],"fk":[]},"response_readings":{"type":"table","columns":[["id","INTEGER",1],["case_id","TEXT",0],["body","TEXT",0]],"fk":[]},"review_approvals":{"type":"table","columns":[["id","TEXT",1],["case_id","TEXT",0],["request_id","TEXT",0],["body","TEXT",0]],"fk":[]},"review_history":{"type":"table","columns":[["case_id","TEXT",1],["request_id","TEXT",2],["revision","INTEGER",3],["body","TEXT",0]],"fk":[]},"review_requests":{"type":"table","columns":[["case_id","TEXT",1],["request_id","TEXT",2],["revision","INTEGER",0],["body","TEXT",0]],"fk":[]}}},
+ source_checkpoints:{"location":"data","tables":{"checkpoints":{"type":"table","columns":[["thread_id","TEXT",1],["checkpoint_ns","TEXT",2],["checkpoint_id","TEXT",3],["parent_checkpoint_id","TEXT",0],["type","TEXT",0],["checkpoint","BLOB",0],["metadata","BLOB",0]],"fk":[]},"writes":{"type":"table","columns":[["thread_id","TEXT",1],["checkpoint_ns","TEXT",2],["checkpoint_id","TEXT",3],["task_id","TEXT",4],["idx","INTEGER",5],["channel","TEXT",0],["type","TEXT",0],["value","BLOB",0]],"fk":[]}}},
+ embeddings:{"location":"semantic","tables":{"embeddings":{"type":"table","columns":[["model_key","TEXT",1],["text_key","TEXT",2],["dimensions","INTEGER",0],["vector","BLOB",0]],"fk":[]}}},
+ preparation:{"location":"semantic","tables":{"jobs":{"type":"table","columns":[["source_id","TEXT",1],["model_key","TEXT",2],["revision","INTEGER",0],["status","TEXT",0],["prepared","INTEGER",0],["total","INTEGER",0],["error","TEXT",0],["updated_at","TEXT",0],["priority","INTEGER",0],["generation","INTEGER",0]],"fk":[]}}},
+ corpus_master:{"location":"corpus","tables":{"collections":{"type":"table","columns":[["collection_id","TEXT",1],["title","TEXT",0],["domain_lane","TEXT",0],["default_sensitivity","TEXT",0],["enabled_by_default","INTEGER",0],["description","TEXT",0]],"fk":[]},"corpus_meta":{"type":"table","columns":[["key","TEXT",1],["value","TEXT",0]],"fk":[]},"document_dossiers":{"type":"table","columns":[["dossier_id","TEXT",1],["doc_id","TEXT",2],["role_in_dossier","TEXT",3]],"fk":[["doc_id","documents","doc_id"],["dossier_id","dossiers","dossier_id"]]},"document_entities":{"type":"table","columns":[["doc_id","TEXT",1],["entity_type","TEXT",2],["entity_value_norm","TEXT",3],["raw_value","TEXT",0],["evidence_source","TEXT",0]],"fk":[["doc_id","documents","doc_id"]]},"document_locations":{"type":"table","columns":[["loc_id","TEXT",1],["doc_id","TEXT",0],["root_id","TEXT",0],["collection_id","TEXT",0],["logical_path","TEXT",0],["storage_path","TEXT",0],["original_filename","TEXT",0],["external_id","TEXT",0],["source_tags_json","TEXT",0],["sensitivity_override","TEXT",0],["source_updated_at","TEXT",0],["first_seen_run_id","TEXT",0],["last_seen_run_id","TEXT",0],["is_active","INTEGER",0]],"fk":[["last_seen_run_id","ingest_runs","run_id"],["first_seen_run_id","ingest_runs","run_id"],["collection_id","collections","collection_id"],["root_id","storage_roots","root_id"],["doc_id","documents","doc_id"]]},"documents":{"type":"table","columns":[["doc_id","TEXT",1],["sha256","TEXT",0],["bytes","INTEGER",0],["ext","TEXT",0],["page_count","INTEGER",0],["doc_family","TEXT",0],["lane","TEXT",0],["title","TEXT",0],["unit_or_issuer","TEXT",0],["doc_date","TEXT",0],["year","INTEGER",0],["sensitivity","TEXT",0],["catalog_validity","TEXT",0],["is_latest","INTEGER",0],["case_id","TEXT",0],["extract_status","TEXT",0],["text_origin","TEXT",0],["ocr_quality_tier","TEXT",0],["needs_review","INTEGER",0],["extractor_version","TEXT",0],["extracted_at","TEXT",0],["error_code","TEXT",0],["inline_text","TEXT",0],["created_at","TEXT",0],["updated_at","TEXT",0]],"fk":[]},"dossiers":{"type":"table","columns":[["dossier_id","TEXT",1],["dossier_type","TEXT",0],["dossier_key","TEXT",0],["title","TEXT",0],["year","INTEGER",0],["unit","TEXT",0],["metadata_json","TEXT",0]],"fk":[]},"external_records":{"type":"table","columns":[["record_id","TEXT",1],["source_system","TEXT",0],["external_key","TEXT",0],["sha256","TEXT",0],["linked_doc_id","TEXT",0],["payload_json","TEXT",0],["updated_at","TEXT",0]],"fk":[["linked_doc_id","documents","doc_id"]]},"ingest_runs":{"type":"table","columns":[["run_id","TEXT",1],["root_id","TEXT",0],["started_at","TEXT",0],["finished_at","TEXT",0],["status","TEXT",0],["files_seen","INTEGER",0],["docs_new","INTEGER",0],["docs_dedup","INTEGER",0],["locations_upserted","INTEGER",0],["locations_deactivated","INTEGER",0],["pii_excluded","INTEGER",0],["pii_promoted","INTEGER",0],["errors_count","INTEGER",0],["sync_cursor_before","TEXT",0],["sync_cursor_after","TEXT",0],["summary_json","TEXT",0]],"fk":[["root_id","storage_roots","root_id"]]},"storage_roots":{"type":"table","columns":[["root_id","TEXT",1],["label","TEXT",0],["connector_type","TEXT",0],["base_path","TEXT",0],["is_readonly","INTEGER",0],["last_scan_at","TEXT",0],["sync_cursor","TEXT",0],["config_json","TEXT",0]],"fk":[]},"validity_audit":{"type":"table","columns":[["audit_id","INTEGER",1],["doc_id","TEXT",0],["prev_validity","TEXT",0],["new_validity","TEXT",0],["reason","TEXT",0],["related_doc_ids_json","TEXT",0],["curated_at","TEXT",0]],"fk":[]}}},
+ corpus_text:{"location":"corpus","tables":{"blocks_fts":{"type":"virtual","columns":[["block_id","",0],["doc_id","",0],["page_no","",0],["heading","",0],["clean_text","",0]],"fk":[]},"docs_fts":{"type":"virtual","columns":[["doc_id","",0],["title","",0],["logical_paths","",0],["dossier_text","",0],["entities_text","",0],["header_excerpt","",0],["ai_summary","",0]],"fk":[]},"document_blocks":{"type":"table","columns":[["block_id","TEXT",1],["doc_id","TEXT",0],["seq","INTEGER",0],["page_no","INTEGER",0],["line_start","INTEGER",0],["line_end","INTEGER",0],["heading","TEXT",0],["clean_text","TEXT",0],["literal_sha256","TEXT",0]],"fk":[["doc_id","document_text_meta","doc_id"]]},"document_pages":{"type":"table","columns":[["doc_id","TEXT",1],["page_no","INTEGER",2],["method","TEXT",0],["needs_review","INTEGER",0],["char_count","INTEGER",0],["line_count","INTEGER",0],["literal_text","TEXT",0]],"fk":[["doc_id","document_text_meta","doc_id"]]},"document_text_meta":{"type":"table","columns":[["doc_id","TEXT",1],["sha256","TEXT",0],["page_count","INTEGER",0],["char_count","INTEGER",0],["text_origin","TEXT",0],["ocr_quality_tier","TEXT",0],["any_page_needs_review","INTEGER",0],["header_excerpt","TEXT",0],["ai_summary","TEXT",0],["ai_metadata_json","TEXT",0],["extractor_version","TEXT",0],["extracted_at","TEXT",0]],"fk":[]},"text_meta":{"type":"table","columns":[["key","TEXT",1],["value","TEXT",0]],"fk":[]}}},
+ normativa_estructurada:{"location":"corpus","tables":{"norm_build_meta":{"type":"table","columns":[["id","INTEGER",1],["schema_version","TEXT",0],["builder_version","TEXT",0],["segmentation_version","TEXT",0],["manifest_sha256","TEXT",0],["generation_digest","TEXT",0],["built_at_utc","TEXT",0],["source_db_fingerprint","TEXT",0],["total_docs","INTEGER",0],["total_docs_with_units","INTEGER",0],["total_editions","INTEGER",0],["total_units","INTEGER",0],["total_segments","INTEGER",0],["contradictions_count","INTEGER",0],["literal_verified_count","INTEGER",0],["audit_lines_stripped","INTEGER",0],["signature_lines_stripped","INTEGER",0]],"fk":[]},"norm_document_editions":{"type":"table","columns":[["edition_id","INTEGER",1],["canonical_doc_id","TEXT",0],["canonical_key","TEXT",0],["source_id_origen","TEXT",0],["document_id","TEXT",0],["version","INTEGER",0],["sha256","TEXT",0],["catalog_validity","TEXT",0],["edition_role","TEXT",0],["collection_id","TEXT",0],["differs_collection_from_canonical","INTEGER",0],["text_origin","TEXT",0],["ocr_quality_tier","TEXT",0],["title_original","TEXT",0],["page_count","INTEGER",0],["char_count","INTEGER",0],["ocr_score","REAL",0],["mods_count","INTEGER",0],["concordancias_count","INTEGER",0],["max_year","INTEGER",0],["selection_reason","TEXT",0]],"fk":[["canonical_doc_id","norm_documents","doc_id"]]},"norm_documents":{"type":"table","columns":[["doc_id","TEXT",1],["source_id_origen","TEXT",0],["document_id","TEXT",0],["version","INTEGER",0],["sha256","TEXT",0],["extraction_status","TEXT",0],["extraction_revision","TEXT",0],["catalog_validity","TEXT",0],["catalog_validity_from","TEXT",0],["catalog_validity_until","TEXT",0],["is_latest","INTEGER",0],["canonical_key","TEXT",0],["categoria","TEXT",0],["coleccion_origen","TEXT",0],["tipo_norma","TEXT",0],["numero_norma","TEXT",0],["anio","INTEGER",0],["fecha_expedicion","TEXT",0],["organo_emisor","TEXT",0],["titulo_original_bd","TEXT",0],["titulo_completo","TEXT",0],["nombre_corto","TEXT",0],["norm_role","TEXT",0],["inferred_doc_status","TEXT",0],["inferred_status_evidence","TEXT",0],["effective_period_start","TEXT",0],["effective_period_end","TEXT",0],["text_origin","TEXT",0],["ocr_quality_tier","TEXT",0],["ocr_score","REAL",0],["any_page_needs_review","INTEGER",0],["pending_reason","TEXT",0],["page_count","INTEGER",0],["article_count","INTEGER",0],["section_count","INTEGER",0],["unit_count","INTEGER",0],["segment_count","INTEGER",0],["concordancias_count","INTEGER",0],["raw_char_count","INTEGER",0],["clean_char_count","INTEGER",0],["resumen_estructural","TEXT",0]],"fk":[]},"norm_references":{"type":"table","columns":[["ref_id","INTEGER",1],["source_doc_id","TEXT",0],["relation_type","TEXT",0],["target_tipo","TEXT",0],["target_numero","TEXT",0],["target_anio","INTEGER",0],["target_doc_id","TEXT",0],["target_detalle","TEXT",0],["evidence_text","TEXT",0],["source_page","INTEGER",0],["source_scope","TEXT",0]],"fk":[["target_doc_id","norm_documents","doc_id"],["source_doc_id","norm_documents","doc_id"]]},"norm_structure_nodes":{"type":"table","columns":[["node_id","TEXT",1],["doc_id","TEXT",0],["parent_node_id","TEXT",0],["node_type","TEXT",0],["label","TEXT",0],["heading_title","TEXT",0],["depth","INTEGER",0],["ordinal_index","INTEGER",0],["page_start","INTEGER",0],["page_end","INTEGER",0]],"fk":[["parent_node_id","norm_structure_nodes","node_id"],["doc_id","norm_documents","doc_id"]]},"norm_unit_segments":{"type":"table","columns":[["segment_id","INTEGER",1],["unit_id","TEXT",0],["seq","INTEGER",0],["source_id","TEXT",0],["page","INTEGER",0],["line_start","INTEGER",0],["line_end","INTEGER",0],["method","TEXT",0],["needs_review","INTEGER",0],["literal_text","TEXT",0]],"fk":[["unit_id","norm_units","unit_id"]]},"norm_units":{"type":"table","columns":[["unit_id","TEXT",1],["doc_id","TEXT",0],["node_id","TEXT",0],["parent_unit_id","TEXT",0],["unit_type","TEXT",0],["article_number","TEXT",0],["article_status","TEXT",0],["article_status_evidence","TEXT",0],["citation_label","TEXT",0],["breadcrumb","TEXT",0],["page_start","INTEGER",0],["page_end","INTEGER",0],["char_count","INTEGER",0],["word_count","INTEGER",0],["clean_text","TEXT",0],["concordancias_text","TEXT",0],["search_text","TEXT",0],["is_subchunk","INTEGER",0],["any_segment_needs_review","INTEGER",0]],"fk":[["parent_unit_id","norm_units","unit_id"],["node_id","norm_structure_nodes","node_id"],["doc_id","norm_documents","doc_id"]]},"norm_units_fts":{"type":"virtual","columns":[["unit_id","",0],["doc_id","",0],["citation_label","",0],["breadcrumb","",0],["clean_text","",0],["concordancias_text","",0]],"fk":[]}}},
+ tabular_store:{"location":"corpus","tables":{"rows_fts":{"type":"virtual","columns":[["sheet_id","",0],["doc_id","",0],["excel_row_num","",0],["row_text","",0]],"fk":[]},"sheet_rows":{"type":"table","columns":[["sheet_id","TEXT",1],["excel_row_num","INTEGER",2],["row_json","TEXT",0],["row_text","TEXT",0]],"fk":[["sheet_id","workbook_sheets","sheet_id"]]},"sheets_fts":{"type":"virtual","columns":[["sheet_id","",0],["doc_id","",0],["filename","",0],["sheet_name","",0],["columns_text","",0],["sample_text","",0]],"fk":[]},"tabular_meta":{"type":"table","columns":[["key","TEXT",1],["value","TEXT",0]],"fk":[]},"workbook_sheets":{"type":"table","columns":[["sheet_id","TEXT",1],["doc_id","TEXT",0],["sheet_index","INTEGER",0],["sheet_name","TEXT",0],["header_row_num","INTEGER",0],["col_count","INTEGER",0],["row_count","INTEGER",0],["truncated","INTEGER",0],["columns_json","TEXT",0],["sample_rows_json","TEXT",0],["schema_fingerprint","TEXT",0]],"fk":[["doc_id","workbooks","doc_id"]]},"workbooks":{"type":"table","columns":[["doc_id","TEXT",1],["sha256","TEXT",0],["filename","TEXT",0],["ext","TEXT",0],["sheet_count","INTEGER",0],["total_rows","INTEGER",0],["extractor_version","TEXT",0],["extracted_at","TEXT",0]],"fk":[]}}}
+};
+const inventory={"agg":{"normativa-z-p1":333,"oficios-pqrs-z-p2":3,"actas-z-p3":297,"archivo-z-general":2981,"onbase-ingenieria":717,"secop-ingenieria":57,"dependencias-ascon":2169,"dependencias-ceset-asesoria":4088,"dependencias-ceset-ec":1468,"dependencias-gestion-ealv":3713,"dependencias-buppe":45,"dependencias-viaticos":38,"dependencias-apoyo-varios":418,"z-faltantes-contractual":38,"matrices-y-controles":47,"restringido-pii":11737,"otrs-pqrs":0},"total":28085,"other":0,"sources":[{"connector_type":"espejo_z_pg","n":1},{"connector_type":"piloto_sqlite","n":1}],"linked":[{"source_system":"onbase","total":473,"linked":473},{"source_system":"secop","total":6456,"linked":0}]};
+const originCounts={"normativa-z-p1":[{"origin":"espejo_z_pg","count":333}],"oficios-pqrs-z-p2":[{"origin":"espejo_z_pg","count":3}],"actas-z-p3":[{"origin":"espejo_z_pg","count":297}],"archivo-z-general":[{"origin":"espejo_z_pg","count":2981}],"onbase-ingenieria":[{"origin":"piloto_sqlite","count":717}],"secop-ingenieria":[{"origin":"piloto_sqlite","count":57}],"dependencias-ascon":[{"origin":"piloto_sqlite","count":2169}],"dependencias-ceset-asesoria":[{"origin":"piloto_sqlite","count":4088}],"dependencias-ceset-ec":[{"origin":"piloto_sqlite","count":1468}],"dependencias-gestion-ealv":[{"origin":"piloto_sqlite","count":3713}],"dependencias-buppe":[{"origin":"piloto_sqlite","count":45}],"dependencias-viaticos":[{"origin":"piloto_sqlite","count":38}],"dependencias-apoyo-varios":[{"origin":"piloto_sqlite","count":418}],"z-faltantes-contractual":[{"origin":"piloto_sqlite","count":38}],"matrices-y-controles":[{"origin":"piloto_sqlite","count":47}],"restringido-pii":[{"origin":"espejo_z_pg","count":4220},{"origin":"piloto_sqlite","count":7517}],"otrs-pqrs":[]};
+const dbLabels={
+ expedientes:['Expedientes y gestión','storage intake_service pool_service work_sessions gmail_service'],
+ biblioteca:['Biblioteca y búsquedas','source_library source_service corpus_bridge'],
+ comprobaciones:['Verificación de soportes','source_verifications'],
+ borradores:['Borradores','draft_store draft_service'],
+ revisiones:['Revisión y lectura','review_store response_reading'],
+ oficios:['Versiones del oficio','office_store office_service'],
+ corpus_master:['Catálogo maestro','corpus_master corpus_entities corpus_connectors'],
+ corpus_text:['Páginas y fragmentos','corpus_text unified_retriever'],
+ normativa_estructurada:['Normas y artículos','norm_index_builder corpus_norm_bridge'],
+ tabular_store:['Libros y filas','corpus_tabular tabular_engine'],
+ checkpoints:['Estado del flujo principal','workflow'],
+ source_checkpoints:['Estado del lector','source_graph source_service'],
+ draft_checkpoints:['Estado del redactor','draft_graph draft_service'],
+ embeddings:['Vectores de la biblioteca','source_semantic'],
+ preparation:['Preparación semántica','semantic_preparation'],
+ ocr_vision_cache:['Cotejo visual del OCR','ocr_vision_verifier'],
+ performance:['Métricas por expediente','performance_metrics']
+};
+const dbSections=[['Trámite y biblioteca',Object.keys(dbLabels).slice(0,6)],['Corpus unificado',Object.keys(dbLabels).slice(6,10)],['Estado y cachés',Object.keys(dbLabels).slice(10)]];
+const descriptions={
+ events:'Eventos locales de rendimiento y uso de proveedores. Cada expediente con métricas tiene su propia copia de performance.sqlite en data/files/{case_id}/. Las dos copias encontradas comparten el esquema y se muestran una sola vez.',
+ cases:'Expediente central. El campo body contiene la recepción, el escrito procesado y la identificación de las peticiones en JSON. El PDF original se conserva en disco.',
+ revisions:'Historial del expediente por versión. Permite reconstruir qué información estaba disponible antes de una modificación.',
+ gmail_messages:'Asocia el mensaje importado y su cuenta al expediente que se abrió. La importación usa permisos de lectura.',
+ case_preanalysis:'Datos propuestos en el preanálisis del escrito, antes de la confirmación humana.',
+ intake_reviews:'Revisión del ingreso y ruta elegida para el documento y sus peticiones.',
+ intake_history:'Historial de decisiones sobre la admisión de la petición.',
+ preparations:'Estado del trabajo que prepara la evidencia y las respuestas de un expediente.',
+ case_management:'Datos de asignación y gestión interna del expediente.',
+ management_events:'Eventos de gestión ordenados por revisión del expediente.',
+ managers:'Identificadores de las personas que gestionan trámites.',
+ case_pool:'Etapa, revisión y estado compartido del trámite. Contiene la ronda de aportes, las respuestas y la decisión del administrador.',
+ case_pool_files:'Archivos aportados durante la tramitación. Conserva el original y la información extraída.',
+ case_pool_previous_review:'Revisión anterior conservada para el expediente.',
+ case_pool_progress:'Progreso del trabajo en curso para la ronda de revisión.',
+ case_pool_work_results:'Resultados de la preparación por etapa y por petición.',
+ case_lifecycle:'Estado del ciclo de vida y fecha de eliminación del expediente, si existe.',
+ case_lifecycle_events:'Secuencia de acciones que afectan el ciclo de vida del caso.',
+ case_purges:'Control de las eliminaciones definitivas iniciadas.',
+ work_external:'Tiempo de trabajo externo declarado para el caso.',
+ work_sessions:'Sesiones y tiempo de interacción de los gestores por expediente.',
+ work_tracking_config:'Parámetros del registro de actividad de los gestores.',
+ redaction_publications:'Revisión de la publicación de cambios de redacción asociada al expediente.',
+ sources:'Versiones de los documentos de la biblioteca. body contiene los metadatos y el ámbito de uso. pages guarda la información de páginas. El corpus unificado se consulta por separado.',
+ source_collections:'Colecciones de la biblioteca y sus reglas de organización.',
+ case_source_collections:'Conjunto de colecciones vinculadas a cada expediente. FIAGA también utiliza estos identificadores al delimitar el corpus.',
+ case_source_intake:'Opciones del expediente para incorporar grupos de fuentes anteriores.',
+ evidence_receipts:'Constancias de recepción de evidencia asociadas al expediente.',
+ source_runs:'Una ejecución de búsqueda por expediente. El JSON conserva resultados por petición, referencias, versiones, citas y pendientes.',
+ source_run_progress:'Estado de avance de una ejecución de búsqueda.',
+ source_index_jobs:'Cola de indexación de cada fuente y estado del procesamiento de fragmentos.',
+ source_relationships:'Relaciones registradas entre dos fuentes y su tipo de vínculo.',
+ source_reviews:'Revisiones guardadas de la biblioteca, con fecha y contenido.',
+ source_sector_labels:'Temas, emisor, periodo y fundamento de las etiquetas de una fuente.',
+ source_sector_labels_revision:'Versión global de las etiquetas utilizadas durante la recuperación.',
+ source_archive_origins:'Colección original y colección de archivo de una fuente trasladada.',
+ source_catalog_revision:'Revisión del catálogo que permite detectar que una búsqueda puede haber quedado desactualizada.',
+ source_generations:'Registro de cambios por generación de una fuente.',
+ source_intake_policy:'Política de incorporación de colecciones predeterminadas.',
+ source_scope_legacy_groups:'Correspondencia de grupos anteriores de la biblioteca con sus grupos padre.',
+ source_snapshot_links:'Enlaza una ejecución con la huella de la instantánea que utilizó.',
+ source_snapshots:'Instantáneas del material utilizado por el buscador, identificadas por su huella.',
+ retrieval_scope_revision:'Marca de actualización de permisos y ámbito por propietario y colección.',
+ retrieval_material_revision:'Versión de los términos y materiales empleados por el recuperador.',
+ redaction_scope_revisions:'Revisión de redacción por expediente y colección.',
+ verifications:'Comprobaciones sobre una fuente para un expediente. El tipo y la clave de deduplicación evitan repetir controles equivalentes.',
+ verification_applications:'Uso de una comprobación en un expediente.',
+ verification_events:'Historial de cambios sobre el objeto comprobado.',
+ draft_runs:'Versiones de trabajo del redactor. El contenido se organiza por petición dentro del campo body.',
+ office_runs:'Versiones de oficio conservadas por OfficeStore. El gestor de aportes también puede generar la descarga desde su estado aprobado.',
+ review_requests:'Ficha de revisión de cada petición. Su identidad combina expediente y punto, con una revisión que cambia al editar.',
+ review_history:'Historial de las fichas por expediente, petición y número de revisión.',
+ response_proposals:'Propuestas de modificación de las respuestas antes de que el administrador las acepte.',
+ review_approvals:'Aprobaciones de revisión por punto y expediente.',
+ response_readings:'Confirmación de que se leyeron las fichas guardadas. La aprobación final del oficio es una decisión posterior.',
+ checkpoints:'Puntos de reanudación guardados por LangGraph. Identifican el hilo, el espacio de nombres y el estado de la ejecución.',
+ writes:'Escrituras intermedias de una tarea del grafo asociadas a su punto de reanudación.',
+ jobs:'Cola de preparación de vectores de la biblioteca por fuente, modelo y revisión.',
+ embeddings:'Vectores de texto de la biblioteca por modelo y clave de texto. El índice del corpus se guarda en archivos independientes.',
+ ocr_vision_cache:'Resultado del cotejo visual entre una transcripción y una página del documento, según el modelo usado.',
+ storage_roots:'Orígenes registrados para la ingesta del corpus. Indica el tipo de conector y dónde localizar los documentos.',
+ ingest_runs:'Cada ejecución de importación, con sus fechas y conteos de archivos, altas, duplicados e incidencias.',
+ collections:'Colecciones del corpus. Definen el área de búsqueda, la sensibilidad predeterminada y si se habilitan por defecto.',
+ documents:'Registro común del documento. La huella SHA-256 permite reconocer el mismo contenido aunque figure en distintas ubicaciones.',
+ document_locations:'Vincula un documento con su ruta, origen, colección y ejecuciones de importación. Un documento puede tener varias ubicaciones.',
+ document_entities:'Identificadores detectados en el archivo, como códigos de proyectos, pedidos SAP, referencias normativas o contratos.',
+ dossiers:'Agrupaciones de documentos relacionados con un mismo asunto, contrato o proyecto.',
+ document_dossiers:'Tabla puente entre documentos y agrupaciones. Indica el papel del documento en cada conjunto.',
+ external_records:'Metadatos importados de otros sistemas. linked_doc_id enlaza el registro con un documento cuando existe correspondencia.',
+ validity_audit:'Historial de cambios en la vigencia del catálogo y motivos de cada cambio.',
+ corpus_meta:'Claves de configuración y versión del catálogo maestro.',
+ document_text_meta:'Metadatos del texto extraído de cada documento, incluida su procedencia, calidad OCR y versión del extractor.',
+ document_pages:'Texto literal por documento y página, método de lectura y señales de revisión.',
+ document_blocks:'Fragmentos localizados por documento, página e intervalo de líneas. Permiten volver al texto de la cita.',
+ docs_fts:'Índice de texto completo para buscar documentos por título, ruta, agrupación, entidades y resumen.',
+ blocks_fts:'Índice de texto completo para encontrar bloques dentro de documentos priorizados y en todo el ámbito permitido.',
+ text_meta:'Metadatos de construcción y versión del índice textual.',
+ norm_documents:'Normas canónicas con tipo, número, año, título y señales de vigencia. Se construyen a partir del catálogo y del texto original.',
+ norm_document_editions:'Ediciones alternativas vinculadas al documento normativo canónico.',
+ norm_structure_nodes:'Estructura jerárquica de títulos, capítulos y secciones dentro de una norma.',
+ norm_units:'Unidades citables, por ejemplo artículos. Se conserva el número, la posición dentro de la norma y su estado inferido.',
+ norm_unit_segments:'Texto literal de una unidad en una página y un intervalo de líneas.',
+ norm_references:'Referencias de una norma a otra, con el texto y la página que justifican el vínculo.',
+ norm_units_fts:'Índice de texto completo sobre artículos y unidades normativas.',
+ norm_build_meta:'Versiones de construcción y recuentos de control del índice normativo.',
+ workbooks:'Libros Excel y archivos tabulares del corpus, con su identidad de documento y la versión del extractor.',
+ workbook_sheets:'Hojas de un libro, encabezados, columnas, recuentos e indicador de truncamiento.',
+ sheet_rows:'Cada fila indexada conserva el identificador de la hoja, su número original, los valores en JSON y texto para la búsqueda.',
+ sheets_fts:'Índice de texto completo de nombres de archivos, hojas, columnas y muestras.',
+ rows_fts:'Índice de texto completo para encontrar valores y códigos en las filas.',
+ tabular_meta:'Metadatos y versión del índice de tablas.'
+};
+const collectionNames={
+ 'normativa-z-p1':['Espejo Z · P1','Normativa institucional y legal'],
+ 'oficios-pqrs-z-p2':['Espejo Z · P2','Oficios, comunicaciones y respuestas a PQRS'],
+ 'actas-z-p3':['Espejo Z · P3','Actas y archivo institucional'],
+ 'archivo-z-general':['Espejo Z · Archivo general','Documentación administrativa de otras prioridades'],
+ 'z-faltantes-contractual':['Unidad Z · Complementos','Documentos contractuales que faltaban en el primer espejo'],
+ 'onbase-ingenieria':['OnBase · Ingeniería','Exportación de soportes de pedidos y gestión contractual'],
+ 'secop-ingenieria':['SECOP · Archivo','Documentos y anexos de contratación pública importados'],
+ 'dependencias-ascon':['ASCON','Proyectos y contratos de asesoría y consultoría'],
+ 'dependencias-buppe':['BUPPE','Convocatorias y proyectos'],
+ 'dependencias-ceset-asesoria':['SharePoint · CESET','Asesoría y consultoría'],
+ 'dependencias-ceset-ec':['SharePoint · CESET','Educación continua'],
+ 'dependencias-gestion-ealv':['SharePoint · Gestión EALV','Archivo de gestión de la dependencia'],
+ 'dependencias-viaticos':['SharePoint · Viáticos','Viáticos, legalizaciones y controles'],
+ 'dependencias-apoyo-varios':['OneDrive y otros archivos','Apoyo, CEDER y otros soportes de PQRS'],
+ 'matrices-y-controles':['Matrices y controles','Matrices consolidadas, guías y controles internos'],
+ 'restringido-pii':['Material restringido','Clasificado como sensible y excluido de la búsqueda abierta'],
+ 'otrs-pqrs':['OTRS','La ingesta admite tickets, artículos y adjuntos ya obtenidos. Sin ubicaciones activas en esta captura.']
+};
+// Cada ficha indica procedencia, mecanismo de entrada, uso y tablas asociadas.
+const feeds={
+ metricas:['Archivos','Rendimiento por expediente','SQLite por caso','Las métricas locales se registran en performance.sqlite dentro de la carpeta de cada caso. Se encontraron dos copias del mismo esquema. Los identificadores y los eventos individuales no se incluyen en el mapa.','events cases','performance_metrics','sql'],
+ pdf:['Entrada','PDF de la petición','Carga manual','El administrador registra el escrito. El PDF se guarda en data/files/{case_id}/original.pdf. Su contenido define la pregunta y se excluye como prueba de su propia respuesta.','cases case_preanalysis intake_reviews','storage extraction intake_service','pdf'],
+ correo:['Entrada','Gmail','API opcional · lectura','Se importa el mensaje autorizado y sus adjuntos. FIAGA asocia el identificador del mensaje al caso y conserva su original en data/gmail/messages/. No es un canal de envío del oficio.','gmail_messages cases','gmail_service gmail_auth','gmail'],
+ humano:['Entrada','Administrador y gestores','Intervención humana','Correcciones, revisión de la lectura, decisiones de ingreso, aportes de dependencias, anexos y aprobación. Los archivos aportados se guardan con el trámite.','intake_reviews response_readings case_pool case_pool_files','pool_service pool_admin_review response_reading','js'],
+ carga:['Entrada','Biblioteca y soportes privados','Carga local','El usuario incorpora documentos y normas compartidas o soportes de un caso. FIAGA guarda sus versiones y páginas en la biblioteca y los originales en data/library/.','sources case_source_collections source_collections','source_library source_scope','pdf'],
+ drive:['Entrada','Google Drive · PQRS_Fuentes','Copia importada','Se importaron oficios anteriores, normativa nacional y de la UdeA. La carpeta de membretes aporta la plantilla del oficio. Es una copia documental, sin sincronización continua acreditada.','sources source_collections office_runs','@scripts/import_drive_snapshot.py @docs/DRIVE.md','pdf'],
+ historico:['Entrada','Históricos de ONMAN','Importación de archivo','Peticiones, oficios anteriores y anexos se organizan como antecedentes. Hay que comprobar su aplicabilidad al expediente actual.','sources source_relationships verifications','@scripts/import_history.py @docs/HISTORICOS.md','pdf'],
+ piloto:['Ingesta','Catálogo piloto','SQLite · importación','El conector lee catalogo.sqlite. La tabla documentos aporta archivos y procedencias. onbase_metadatos y secop_enlaces aportan referencias externas. Incluye exportaciones y copias de carpetas institucionales.','storage_roots ingest_runs document_locations external_records','corpus_connectors corpus_master','sql'],
+ espejo:['Ingesta','Espejo de la Unidad Z','PostgreSQL · lectura','Se lee archivo_universitario.procedencias en el espejo PostgreSQL local. El catálogo de FIAGA registra documentos y rutas por prioridad. La base PostgreSQL de origen se mantiene separada de los archivos SQLite.','storage_roots ingest_runs document_locations','corpus_connectors corpus_master','sql'],
+ archivos:['Ingesta','Carpetas y bibliotecas previas','Conector disponible','El código permite incorporar una carpeta local o una biblioteca SQLite anterior. En esta captura solo constan raíces de tipo espejo_z_pg y piloto_sqlite.','storage_roots documents document_locations','corpus_connectors','py'],
+ sap:['Ingesta','SAP y códigos de proyectos','Referencias extraídas','Los números de pedido SAP que comienzan por 45 u 80, los códigos OnBase y los identificadores ASCON, BUPPE o ALF se extraen del material disponible. Reconocer un código no implica consultar SAP en línea.','document_entities dossiers document_dossiers','corpus_entities unified_retriever','py'],
+ enlaces:['Ingesta','OnBase y SECOP · Metadatos','Enlace por huella','Los registros externos del piloto se asocian por SHA-256 cuando existe una coincidencia. Un enlace de catálogo puede quedar sin documento local. Los recuentos de metadatos son distintos de los de documentos por colección.','external_records documents','corpus_connectors corpus_master','sql'],
+ secop:['Servicios','SECOP II · Datos Abiertos','Consulta condicional','Cuando hay criterios contractuales, FIAGA consulta datos.gov.co mediante Socrata. Los resultados pueden aportar constancias e inventarios al lector. Esta ruta funciona aparte de las exportaciones históricas del catálogo.','source_runs sources','secop_preparation external_connectors secop_listing','gov'],
+ openai:['Servicios','OpenAI','Procesamiento externo','Procesa los fragmentos y el contexto necesarios para las tareas configuradas, entre ellas planificación, reordenamiento, lectura y redacción. Las citas se comprueban contra los textos originales.','source_runs draft_runs review_requests','source_assessment unified_retriever draft_engine','ai'],
+ jev:['Servicios','JEV','Clasificación opcional','Proveedor alternativo para la clasificación inicial cuando se configura. Su resultado se incorpora a la revisión de ingreso.','cases intake_reviews','jev_classification jev_intake','py'],
+ ocr:['Servicios','OCR local y cotejo visual','Procesamiento','PaddleOCR transcribe páginas escaneadas. Cuando está habilitado, el cotejo visual externo puede comparar un pasaje con su página. FIAGA conserva el dictamen en la caché local.','sources document_pages ocr_vision_cache','local_ocr_engine ocr_vision_verifier','ocr'],
+ indice:['Archivos','Índice vectorial del corpus','Derivado local','Bloques, artículos y filas producen representaciones para recuperar textos similares. vector_index/ contiene vectores, claves y grupos en vectors.f32, keys.bin y groups.json. Los vectores de la biblioteca usan otra caché SQLite.','document_blocks norm_units sheet_rows embeddings','corpus_vectors source_semantic','py'],
+ grafos:['Archivos','Estado de LangGraph','Persistencia local','Los grafos de identificación, lectura de fuentes y redacción guardan puntos de reanudación en sus propias bases. SQLite conserva el estado de las tareas y sus escrituras intermedias.','checkpoints.checkpoints source_checkpoints.checkpoints draft_checkpoints.checkpoints','workflow source_graph draft_graph','lg'],
+ salida:['Archivos','Oficio y anexos','Salida del trámite','El gestor usa el estado aprobado para generar el DOCX. Word de escritorio permite convertirlo a PDF. Según la selección, el ZIP incorpora los anexos y puede incluir inventarios XLSX. OfficeStore también conserva versiones del oficio.','case_pool case_pool_files office_runs','pool_document office_renderer office_word office_store','word']
+};
+for(const [key,[name,what]] of Object.entries(collectionNames)){
+ const roots=originCounts[key].map(x=>x.origin==='espejo_z_pg'?'Espejo Z':'Catálogo piloto').join(' + ');
+ feeds[key]=['Colecciones',name,roots||'Ingesta disponible',what+'.','collections document_locations documents','corpus_connectors corpus_master',key==='secop-ingenieria'?'gov':'sql'];
+}
+const startSources={
+ ingreso:['Recepción','PDF o Gmail','pdf gmail','pdf correo humano'],
+ soportes:['Documentos locales','Biblioteca y soportes','pdf sql','carga drive historico secop'],
+ entrega:['Descarga','Oficio y anexos','word pdf zip','salida humano'],
+ ingesta:['Importación','Espejo Z y piloto','sql py','espejo piloto archivos'],
+ externas:['Metadatos','OnBase y SECOP','sql gov','enlaces secop'],
+ textos:['Texto e imagen','Documento original','pdf ocr','carga ocr indice'],
+ normas:['Normativa','Espejo Z y biblioteca','pdf sql','normativa-z-p1 drive'],
+ libros:['Hojas de cálculo','Excel y CSV','xls','matrices-y-controles piloto']
+};
+const dataPane=$('dataView'),dbSurface=$('dbSurface'),drawer=$('dbDetail');
+let dataOrigin=null;
+const dataByStep={
+ entrada:'cases gmail_messages',registro:'cases revisions',lectura:'cases',pre:'case_preanalysis',peticiones:'cases revisions',
+ confirmar:'intake_reviews case_source_collections',scope:'case_source_collections collections',rag:'source_runs sources',
+ ragplan:'case_source_collections collections',ragids:'document_entities document_dossiers',ragdocs:'document_text_meta document_blocks',ragnorm:'norm_documents norm_units',ragrows:'workbook_sheets sheet_rows',ragaccess:'documents document_locations',ragapi:'sheet_rows workbook_sheets',library:'sources source_collections',raggraph:'source_checkpoints.checkpoints source_runs',ragcit:'source_runs source_snapshot_links',ragend:'source_runs verifications',verify:'ocr_vision_cache document_pages',gap:'source_runs',follow:'source_runs',audit:'source_runs',lector:'source_runs',citas:'source_runs verifications',
+ borrador:'draft_runs review_requests',draftgate:'preparations draft_runs',repair:'draft_runs',revision:'review_requests response_readings',aprobar:'case_pool review_approvals',human:'response_readings',pool:'case_pool case_pool_files',aportes:'case_pool case_pool_files',anexos:'case_pool_files',oficio:'case_pool office_runs',zip:'case_pool case_pool_files'
+};
+const ragStorage={
+ codigos:'document_entities',titulos:'docs_fts document_text_meta',dossiers:'dossiers document_dossiers',
+ acotada:'blocks_fts document_blocks',global:'blocks_fts document_blocks',docSalida:'document_blocks document_pages',
+ unidades:'norm_units_fts norm_units',articulos:'norm_units',normaSalida:'norm_unit_segments document_pages',
+ hojas:'sheets_fts workbook_sheets',filas:'rows_fts sheet_rows',tablaSalida:'sheet_rows',mezclar:'sources source_runs',nativa:'document_pages source_runs'
+};
+function storageForNode(item){
+ const targets=(current.id==='rag'&&ragStorage[item.id])||dataByStep[item.key];
+ if(!targets)return '';
+ return '<h3>Tablas relacionadas</h3>'+targets.split(' ').map(name=>{
+  const t=tableFor(name);
+  return '<button class="nextLink" data-open="datos/tablas/'+t.key+'"><span class="dbCode">'+t.table+'</span> ↗</button>';
+ }).join('');
+}
+const sqlIndex={},shortNames={},dbRelations=[];
+for(const [db,definition] of Object.entries(schema))for(const [table,meta] of Object.entries(definition.tables)){
+ const key=db+'.'+table;
+ sqlIndex[key]={...meta,db,table,key,description:descriptions[table]};
+ shortNames[table]??=key;
+}
+const qid=name=>Object.hasOwn(sqlIndex,name)?name:shortNames[name];
+const tableFor=name=>sqlIndex[qid(name)];
+const relation=(from,source,to,target,kind='Lógico')=>{
+ dbRelations.push({from:qid(from),source,to:qid(to),target,kind});
+};
+for(const item of Object.values(sqlIndex)){
+ for(const [a,b,c] of item.fk)relation(item.key,a,item.db+'.'+b,c,'FK');
+ const has=name=>item.columns.some(c=>c[0]===name);
+ if(has('case_id'))relation(item.key,'case_id','cases','id');
+ if(has('source_id')&&['biblioteca','comprobaciones','preparation'].includes(item.db))relation(item.key,'source_id','sources','id');
+ if(has('doc_id')&&['norm_documents','document_text_meta','workbooks'].includes(item.table))relation(item.key,'doc_id','documents','doc_id');
+ if(item.table==='writes')relation(item.key,'thread_id + checkpoint_ns + checkpoint_id',item.db+'.checkpoints','thread_id + checkpoint_ns + checkpoint_id');
+ if(item.db==='revisiones'&&item.table!=='review_requests'&&has('request_id'))relation(item.key,'case_id + request_id','review_requests','case_id + request_id');
+}
+for(const row of [
+ ['case_source_collections','collection_id','source_collections','id'],
+ ['case_source_collections','collection_id','collections','collection_id','Ámbito'],
+ ['sources','body.case_id','cases','id','JSON'],
+ ['sources','body.collection_id','source_collections','id','JSON'],
+ ['source_run_progress','run_id','source_runs','id'],
+ ['source_snapshot_links','run_id','source_runs','id'],
+ ['source_snapshot_links','sha256','source_snapshots','sha256'],
+ ['source_relationships','target_id','sources','id'],
+ ['verification_applications','verification_id','verifications','id'],
+ ['validity_audit','doc_id','documents','doc_id'],
+ ['document_blocks','doc_id + page_no','document_pages','doc_id + page_no'],
+ ['docs_fts','doc_id','document_text_meta','doc_id','FTS5'],
+ ['blocks_fts','block_id','document_blocks','block_id','FTS5'],
+ ['norm_units_fts','unit_id','norm_units','unit_id','FTS5'],
+ ['sheets_fts','sheet_id','workbook_sheets','sheet_id','FTS5'],
+ ['rows_fts','sheet_id + excel_row_num','sheet_rows','sheet_id + excel_row_num','FTS5'],
+ ['norm_unit_segments','source_id + page','document_pages','doc_id + page_no','Cotejo']
+])relation(...row);
+const mapSets={
+ tramite:{
+ title:'Del expediente al oficio',
+ note:'Selecciona una tabla para ver sus campos y sus relaciones. Los bloques de los extremos muestran de dónde llegan los datos y qué se entrega.',
+ cards:[
+  '@ingreso','cases id version body','case_source_collections case_id collection_id','source_collections id body',
+  '@soportes','sources id document_id version','source_runs id case_id body','draft_runs id case_id body',
+  '@entrega','case_pool case_id stage revision','response_readings id case_id body','review_requests case_id request_id revision'
+ ],
+ edges:[[0,1,'La recepción abre el expediente.'],[1,2,'El identificador del caso define qué colecciones están vinculadas.'],[2,3,'collection_id identifica una colección permitida.'],[4,5,'La biblioteca registra los documentos y sus versiones.'],[1,5,'Los soportes de un caso guardan su identificador en body.case_id.'],[2,6,'Las colecciones vinculadas delimitan las búsquedas.'],[5,6,'Los resultados pueden citar pasajes de estas fuentes y del corpus.'],[6,7,'El mapa de evidencia vigente alimenta la redacción de cada punto.'],[7,11,'El borrador se convierte en fichas revisables por petición.'],[11,10,'Se confirma la lectura de las fichas vigentes.'],[10,9,'La persona responsable pasa a la gestión del oficio y los aportes.'],[9,8,'La versión aprobada permite preparar la descarga.']]
+ },
+ catalogo:{
+ title:'Cómo se identifica un documento',
+ note:'Una misma pieza puede aparecer en varias carpetas. FIAGA conserva un documento por contenido y enlaza sus ubicaciones y antecedentes.',
+ cards:[
+  '@ingesta','storage_roots root_id connector_type label','ingest_runs run_id root_id started_at','document_locations loc_id doc_id last_seen_run_id',
+  '@externas','external_records record_id source_system linked_doc_id','documents doc_id sha256 case_id','collections collection_id title domain_lane',
+  'dossiers dossier_id dossier_type title','document_dossiers dossier_id doc_id role_in_dossier','document_entities doc_id entity_type entity_value_norm','validity_audit audit_id doc_id new_validity'
+ ],
+ edges:[[0,1,'El conector registra el origen de lectura.'],[1,2,'ingest_runs.root_id identifica el origen de la ejecución.'],[2,3,'Las ubicaciones guardan su primera y última importación.'],[3,6,'Cada ubicación pertenece a un documento del catálogo.'],[7,3,'La colección determina el ámbito de la ubicación.'],[4,5,'El piloto aporta metadatos de otros sistemas.'],[5,6,'linked_doc_id es opcional. El enlace puede resolverse por la huella del contenido.'],[6,10,'Los identificadores extraídos conservan la referencia al documento.'],[8,9,'Una agrupación puede contener varios documentos.'],[6,9,'Un documento puede pertenecer a varias agrupaciones.'],[6,11,'La actualización de vigencia se registra por doc_id.']]
+ },
+ indices:{
+ title:'Del archivo a la evidencia del RAG',
+ note:'Cada fila sigue uno de los tres carriles. El índice FTS5 acelera las búsquedas de texto. La evidencia conserva la ubicación original.',
+ cards:[
+  '@textos','document_text_meta doc_id sha256 page_count','document_blocks block_id doc_id page_no','blocks_fts block_id doc_id clean_text',
+  '@normas','norm_documents doc_id numero_norma anio','norm_units unit_id doc_id article_number','norm_unit_segments segment_id unit_id page',
+  '@libros','workbooks doc_id filename sheet_count','workbook_sheets sheet_id doc_id sheet_name','sheet_rows sheet_id excel_row_num row_json'
+ ],
+ edges:[[0,1,'Las páginas se extraen de los originales del corpus.'],[1,2,'Los bloques pertenecen al documento extraído.'],[2,3,'FTS5 indexa el contenido recuperable de los bloques.'],[4,5,'La estructura normativa se construye desde documentos y páginas del corpus.'],[5,6,'La unidad pertenece a una norma.'],[6,7,'Cada cita se puede reconstruir mediante sus segmentos.'],[8,9,'La importación detecta archivos tabulares.'],[9,10,'Cada hoja se vincula al libro.'],[10,11,'El número de fila se interpreta dentro de su hoja.']]
+ }
+};
+const dbSafe=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+const dbFold=s=>String(s).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
+const dbCount=n=>n.toLocaleString('es-CO');
+const dbFile=id=>(schema[id].location==='case'?'files/{case_id}/':schema[id].location==='semantic'?'semantic/':'')+id+'.sqlite';
+const dbIcons=keys=>keys.split(' ').map(mark).join('');
+const dbType=c=>c[1]||'FTS5';
+const dbTag=(t,c)=>[c[2]?'PK':'',t.fk.some(k=>k[0]===c[0])?'FK':''].filter(Boolean).join('·');
+const dbFiles=keys=>'<details><summary>Ver implementación</summary><div class="files">'+keys.split(' ').map(f=>'<a href="../../'+(f.startsWith('@')?f.slice(1):'src/pqrs_claro/'+f+'.py')+'" target="_blank" rel="noopener">'+(f.startsWith('@')?f.slice(1):f+'.py')+' ↗</a>').join('')+'</div></details>';
+let dbView='',mapArea='tramite',dbSelected='',dbTrail=[],dbFilter='',feedFilter='',queryDb='',drawFrame;
+const dbMapId=c=>c.startsWith('@')?c:qid(c.split(' ')[0]);
+const lookupRelations=key=>dbRelations.filter(r=>r.from===key||r.to===key);
+function mapCard(s,i){
+ const id=dbMapId(s),outer='id="dbc-'+i+'" data-record="'+id+'"';
+ if(s.startsWith('@')){
+  const [cat,label,icons]=startSources[s.slice(1)];
+  return '<button '+outer+' class="dbSource"><small>'+cat+'</small><span class="pair">'+dbIcons(icons)+'</span><b>'+label+'</b></button>';
+ }
+ const t=sqlIndex[id];
+ return '<button '+outer+' class="dbCard" aria-label="'+t.db+' · '+t.table+'"><div class="dbName">'+mark('sql')+'<div><small>'+t.db+'.sqlite</small><b>'+t.table+'</b></div></div>'+
+ s.split(' ').slice(1).map(name=>{const c=t.columns.find(col=>col[0]===name);return '<div class="dbField"><em>'+dbTag(t,c)+'</em><span>'+name+'</span><small>'+dbType(c)+'</small></div>'}).join('')+'</button>';
+}
+function drawDataMap(){
+ if(dbView!=='relaciones'||!$('dbBoard'))return;
+ const group=mapSets[mapArea],boardRect=$('dbBoard').getBoundingClientRect(),links=new Set();
+ const positions=group.cards.map((_,i)=>{const r=$('dbc-'+i).getBoundingClientRect();return {x:r.left-boardRect.left+r.width/2,y:r.top-boardRect.top+r.height/2,w:r.width,h:r.height}});
+ const focus=group.cards.map(dbMapId).indexOf(dbSelected);
+ const svg=group.edges.map(([a,b,reason])=>{
+  const p=positions[a],q=positions[b],touch=a===focus||b===focus;
+  if(touch){links.add(a);links.add(b)}
+  const keyA=dbMapId(group.cards[a]),keyB=dbMapId(group.cards[b]);
+  const foreign=dbRelations.some(r=>r.kind==='FK'&&((r.from===keyA&&r.to===keyB)||(r.to===keyA&&r.from===keyB)));
+  let d;
+  if(Math.abs(p.y-q.y)<1){const k=Math.sign(q.x-p.x);d='M'+(p.x+k*p.w/2)+' '+p.y+' H'+(q.x-k*(q.w/2+2))}
+  else if(Math.abs(p.x-q.x)<1){const k=Math.sign(q.y-p.y);d='M'+p.x+' '+(p.y+k*p.h/2)+' V'+(q.y-k*(q.h/2+2))}
+  else{const x=p.x+Math.sign(q.x-p.x)*p.w*.32,mid=(p.y+p.h/2+q.y-q.h/2)/2;d='M'+x+' '+(p.y+p.h/2)+' V'+mid+' H'+q.x+' V'+(q.y-q.h/2-2)}
+  return '<path class="dbEdge '+(foreign?'fk ':'')+(touch?'lit':focus>=0?'dim':'')+'" d="'+d+'" marker-end="url(#dbTip)"><title>'+reason+'</title></path>';
+ }).join('');
+ $('dbLines').innerHTML='<defs>'+arrow('dbTip','#dfcef8')+'</defs>'+svg;
+ group.cards.forEach((_,i)=>{const b=$('dbc-'+i);b.classList.toggle('active',focus===i);b.classList.toggle('related',links.has(i));b.classList.toggle('dim',focus>=0&&!links.has(i)&&focus!==i)});
+}
+function queueDb(){cancelAnimationFrame(drawFrame);drawFrame=requestAnimationFrame(drawDataMap)}
+const mapObs=new ResizeObserver(queueDb);
+function sqlMap(area){
+ mapArea=area;const group=mapSets[area];
+ dbSurface.innerHTML='<div class="dbScroll"><div class="dbLayer"><div class="dbTop"><div><h2>'+group.title+'</h2><p>'+group.note+'</p></div></div><div class="dbBoard" id="dbBoard"><svg id="dbLines" aria-hidden="true"></svg>'+group.cards.map(mapCard).join('')+'</div><div class="dbTop" style="margin:18px 0 0"><div class="dbLegend"><span><i class="fk"></i>Clave externa SQL</span><span><i></i>Flujo o vínculo de FIAGA</span><span>PK · Clave primaria</span><span>FK · Clave externa</span></div><div class="dbSpacer"></div><button class="dbAction" style="margin:0" data-open="datos/tablas">Ver las '+Object.keys(sqlIndex).length+' tablas →</button></div></div></div>';
+ $('dbFoot').innerHTML=[['tramite','01 · Expediente'],['catalogo','02 · Catálogo'],['indices','03 · Índices del RAG']].map(([id,name])=>'<button data-map="'+id+'" aria-pressed="'+(area===id)+'">'+name+'</button>').join('');
+ mapObs.disconnect();mapObs.observe($('dbBoard'));queueDb();
+}
+function dbLink(id,label,note=''){
+ return '<button class="dbPath" data-record="'+id+'"><span><b>'+label+'</b>'+(note?'<small>'+note+'</small>':'')+'</span>→</button>';
+}
+function tableLink(key,note=''){
+ const t=tableFor(key);
+ return dbLink(t.key,t.table,t.db+'.sqlite'+(note?' · '+note:''));
+}
+function feedLink(id){const row=feeds[id];return dbLink(':'+id,row[1],row[2])}
+const dbSearchBox=title=>'<label class="dbSearch"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><input id="dbSearch" type="search" aria-label="'+title+'" placeholder="'+title+'" autocomplete="off"></label>';
+function activeData(){
+ if(dbView==='relaciones')queueDb();
+ else for(const el of dbSurface.querySelectorAll('[data-record]'))el.classList.toggle('active',el.dataset.record===dbSelected);
+}
+// Ubicación física verificada en este equipo. Los nombres de los expedientes no se publican.
+const storageFolders={
+ data:'FIAGA/data/', corpus:'D:/fiaga_corpus/', semantic:'FIAGA/data/semantic/', case:'FIAGA/data/files/{case_id}/'
+};
+const physicalPath=id=>storageFolders[schema[id].location]+id+'.sqlite';
+const copyCount=id=>schema[id].copies||1;
+const printCount=(n,word)=>n+' '+word+(n===1?'':'s');
+const fileCount=keys=>keys.reduce((sum,id)=>sum+copyCount(id),0);
+const storedFiles=Object.keys(schema);
+const corpusFiles=storedFiles.filter(id=>schema[id].location==='corpus');
+const projectFiles=storedFiles.filter(id=>schema[id].location!=='corpus');
+const databaseNotes={
+ expedientes:['Peticiones y gestión','Es la base central de los trámites. Cada escrito tiene un expediente con su versión, sus peticiones, las decisiones de ingreso y los aportes de los gestores.','El identificador cases.id se reutiliza como case_id en las demás bases del trámite. El original del escrito se conserva en la carpeta files del expediente.','correo gmail pdf solicitudes aportes gestores trámites'],
+ biblioteca:['Biblioteca y evidencias','Contiene las fuentes locales, sus versiones y las búsquedas realizadas para cada expediente. También registra qué colecciones puede consultar cada caso.','La biblioteca guarda el resultado del RAG en source_runs. El corpus del disco D aporta documentos a esa búsqueda mediante los permisos del caso.','documentos locales rag búsqueda fuentes citas normas evidencias históricos biblioteca soportes'],
+ comprobaciones:['Verificación de fuentes','Guarda las comprobaciones realizadas sobre una fuente y cuándo se aplicaron a una petición.','El campo case_id identifica el expediente y source_id identifica el soporte que se comprobó.','validación hechos evidencias comprobaciones'],
+ borradores:['Borradores de respuesta','Guarda los resultados de la redacción por expediente. Dentro de cada ejecución se conserva la propuesta para cada punto.','Las respuestas se preparan con los respaldos de la búsqueda y se revisan por petición en revisiones.sqlite.','redactor párrafos redacción respuestas propuestas'],
+ revisiones:['Revisión y lectura','Conserva el texto revisado de cada petición, sus cambios, las propuestas y las confirmaciones de lectura.','La pareja case_id y request_id distingue una petición dentro del expediente. La aprobación final del trámite se gestiona en case_pool.','corrección cambios texto revisión aprobaciones'],
+ oficios:['Versiones del oficio','Guarda las versiones del oficio que prepara el servicio de documentos. Cada ejecución pertenece a un expediente.','El gestor también puede generar el DOCX o el PDF a partir del estado aprobado del trámite. El archivo descargado se guarda aparte.','oficio plantilla word docx pdf versión descarga'],
+ checkpoints:['Reanudación del trámite','Conserva el estado del flujo que identifica las peticiones para poder retomarlo tras una pausa.','LangGraph identifica cada ejecución mediante un hilo. El expediente de trabajo permanece en expedientes.sqlite.','identificación estado guardar progreso langgraph'],
+ source_checkpoints:['Reanudación del RAG','Almacena los pasos intermedios de recuperación y lectura de fuentes. Permite retomar una evaluación válida.','Los resultados del análisis de evidencia que utiliza el expediente se registran en biblioteca.sqlite.','fuentes búsqueda lector estado langgraph'],
+ draft_checkpoints:['Reanudación de la redacción','Guarda los pasos intermedios del redactor para reanudar el trabajo.','La versión de trabajo del borrador se conserva en borradores.sqlite.','redactor borradores estado langgraph'],
+ ocr_vision_cache:['Cotejo de escaneos','Guarda el dictamen de la comprobación visual de una página para evitar repetir el mismo cotejo.','La clave combina la fuente, la página, el pasaje y el modelo utilizado.','ocr escaneos imágenes transcripción'],
+ embeddings:['Vectores de la biblioteca','Almacena representaciones numéricas del texto de la biblioteca para buscar fragmentos por significado.','Se encuentra en la subcarpeta semantic. El corpus del disco D tiene su propio índice de vectores fuera de SQLite.','similitud semántica embeddings búsqueda'],
+ preparation:['Preparación de vectores','Lleva la cola de trabajo para calcular los vectores de la biblioteca. Permite distinguir lo que está listo de lo pendiente.','Cada tarea identifica la fuente, el modelo y la revisión de los datos. Los vectores se guardan en embeddings.sqlite.','trabajos cola estado embeddings semántica'],
+ performance:['Métricas por expediente','Registra tiempos de procesamiento y uso de proveedores en la carpeta del caso correspondiente.','Hay dos archivos performance.sqlite en dos carpetas de expediente. Ambos contienen la tabla events y se muestran juntos porque tienen el mismo esquema.','rendimiento consumo tokens tiempo latencia'],
+ corpus_master:['Catálogo de documentos','Identifica cada documento, sus ubicaciones, colecciones, versiones y vínculos con otros archivos. Aquí se registra de dónde procede el material importado.','Los índices de texto, normativa y tablas utilizan la identidad del documento para localizar el original. Una huella SHA-256 permite reconocer archivos con el mismo contenido.','maestro fuentes expediente códigos sap ascon buppe onbase secop espejo z catálogo piloto contratos'],
+ corpus_text:['Páginas y fragmentos','Contiene el texto extraído de los documentos del corpus, separado por páginas y fragmentos. También permite buscar por título y contenido.','Cada fragmento se puede rastrear hasta el documento, la página y el rango de líneas de donde salió la cita.','rag pdf documental bloques párrafos ocr citas líneas'],
+ normativa_estructurada:['Normas y artículos','Organiza las normas del corpus por disposición, edición, capítulo, artículo y segmento literal. También conserva referencias entre normas.','Los segmentos permiten contrastar el artículo recuperado con el texto de su página original.','rag leyes acuerdos resoluciones decretos vigencia normativo'],
+ tabular_store:['Libros, hojas y filas','Contiene los archivos Excel y CSV del corpus. Dentro de cada libro se identifican las hojas y dentro de cada hoja se conservan las filas.','La referencia a la hoja y el número de fila permiten volver al dato exacto. El motor de cálculo puede recorrer una hoja completa.','rag tablas de excel csv matrices tabular hojas de cálculo']
+};
+// Agrupaciones de lectura. Cada nombre corresponde a una tabla real del inventario.
+const tableFamilies={
+ expedientes:[
+  ['Escrito y versiones','cases revisions gmail_messages case_preanalysis'],
+  ['Ingreso y preparación','intake_reviews intake_history preparations redaction_publications'],
+  ['Aportes y aprobación','case_pool case_pool_files case_pool_progress case_pool_previous_review case_pool_work_results'],
+  ['Gestores y asignaciones','managers case_management management_events'],
+  ['Tiempo de trabajo','work_sessions work_external work_tracking_config'],
+  ['Archivo y eliminación','case_lifecycle case_lifecycle_events case_purges']
+ ],
+ biblioteca:[
+  ['Fuentes, versiones y relaciones','sources source_relationships source_reviews evidence_receipts source_archive_origins'],
+  ['Colecciones y permisos','source_collections case_source_collections case_source_intake source_intake_policy source_scope_legacy_groups'],
+  ['Resultados de búsqueda','source_runs source_run_progress source_snapshot_links source_snapshots'],
+  ['Índices y etiquetas','source_index_jobs source_generations source_sector_labels source_sector_labels_revision'],
+  ['Control de cambios','source_catalog_revision retrieval_material_revision retrieval_scope_revision redaction_publications redaction_scope_revisions']
+ ],
+ revisiones:[['Texto y cambios','review_requests review_history response_proposals'],['Lectura y conformidad','response_readings review_approvals']],
+ corpus_master:[
+  ['Documentos y ubicaciones','documents document_locations collections'],
+  ['Orígenes e importaciones','storage_roots ingest_runs external_records'],
+  ['Códigos y agrupaciones','document_entities dossiers document_dossiers'],
+  ['Vigencia y versión','validity_audit corpus_meta']
+ ],
+ corpus_text:[['Texto de los documentos','document_text_meta document_pages document_blocks'],['Búsqueda y configuración','docs_fts blocks_fts text_meta']],
+ normativa_estructurada:[['Normas y ediciones','norm_documents norm_document_editions norm_references'],['Capítulos y artículos','norm_structure_nodes norm_units norm_unit_segments'],['Búsqueda y construcción','norm_units_fts norm_build_meta']],
+ tabular_store:[['Archivos y contenido','workbooks workbook_sheets sheet_rows'],['Búsqueda y configuración','sheets_fts rows_fts tabular_meta']]
+};
+function familiesOf(id){
+ return tableFamilies[id]||[['Contenido',Object.keys(schema[id].tables).join(' ')]];
+}
+const orgIcons={
+ folder:'<path d="M3 6a2 2 0 0 1 2-2h5l2.2 2.5H19A2 2 0 0 1 21 8.5V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M3 10h18"/>',
+ db:'<ellipse cx="12" cy="5.5" rx="8" ry="3.2"/><path d="M4 5.5v13c0 4.2 16 4.2 16 0v-13M4 12c0 4.2 16 4.2 16 0"/>'
+};
+const orgIcon=type=>'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">'+orgIcons[type]+'</svg>';
+const dbPlural=id=>printCount(Object.keys(schema[id].tables).length,'tabla');
+function folderTop(title,location,files){
+ return '<div class="orgRoot">'+orgIcon('folder')+'<div><h3>'+title+'</h3><code>'+location+'</code></div><span>'+printCount(fileCount(files),'archivo')+'</span></div>';
+}
+function filesBranch(title,files,path=false){
+ return '<div class="orgBranchLabel'+(path?' nested':'')+'">'+(path?orgIcon('folder')+'<code>'+title+'</code>':title)+'</div><div class="orgBranch">'+files.map(id=>
+  '<button class="orgFile" data-record="!'+id+'" title="'+physicalPath(id)+'">'+orgIcon('db')+'<span class="orgLabel"><b>'+databaseNotes[id][0]+'</b><code>'+id+'.sqlite</code></span><span class="nTables">'+(copyCount(id)>1?copyCount(id)+' archivos':dbPlural(id))+'</span><span class="orgChevron" aria-hidden="true">›</span></button>'
+ ).join('')+'</div>';
+}
+function organization(initial){
+ const daily=['expedientes','biblioteca','comprobaciones','borradores','revisiones','oficios'];
+ const background=['checkpoints','source_checkpoints','draft_checkpoints','ocr_vision_cache'];
+ const corpus=['corpus_master','corpus_text','normativa_estructurada','tabular_store'];
+ const scope=corpusFiles.includes(initial)?'corpus':'project';
+ const folders='<div class="orgFolders" role="group" aria-label="Carpeta de datos">'+
+  '<button data-folder="project" aria-pressed="'+(scope==='project')+'">Proyecto · '+fileCount(projectFiles)+'</button>'+
+  '<button data-folder="corpus" aria-pressed="'+(scope==='corpus')+'">Corpus RAG · '+fileCount(corpusFiles)+'</button></div>';
+ const files='<div class="orgColumns">'+
+  '<section class="orgFolder orgProject">'+folderTop('Datos del proyecto',storageFolders.data,projectFiles)+
+   '<div class="orgTrees"><div class="orgTree">'+filesBranch('Expedientes y respuestas',daily)+filesBranch('files/{case_id}/',['performance'],true)+'</div>'+
+    '<div class="orgTree">'+filesBranch('Estado de los procesos',background)+filesBranch('semantic/',['embeddings','preparation'],true)+'</div></div></section>'+
+  '<section class="orgFolder orgCorpus">'+folderTop('Corpus para el RAG',storageFolders.corpus,corpusFiles)+
+   '<div class="orgTree">'+filesBranch('Fuentes de consulta',corpus)+
+   '<div class="orgOther"><h4>¿De dónde viene el corpus?</h4><p>El espejo de la Unidad Z y el catálogo piloto aportan los documentos que FIAGA consulta.</p><button data-open="datos/origenes">Ver las colecciones y sus orígenes →</button></div>'+
+  '</div></section></div>';
+ dbSurface.innerHTML='<div class="dbScroll"><div class="orgWrap">'+
+  '<div class="orgIntro"><div><h2>Dónde guarda FIAGA los datos</h2><p>Abre un archivo para ver qué guarda y cómo se organizan sus tablas.</p></div>'+dbSearchBox('Buscar un dato, archivo o tabla')+'</div>'+
+  '<div id="orgOverview" data-view="'+scope+'">'+folders+files+'<div class="orgBottom"><span>Los originales se guardan en <code>files/</code> y <code>library/</code>. Los vectores del corpus están en <code>vector_index/</code>.</span><button data-record=":indice">Ver el índice vectorial →</button></div></div>'+
+  '<div id="orgSearchResults" hidden></div></div></div>';
+}
+function searchOrganization(){
+ const terms=dbFold(queryDb).split(/\s+/).filter(Boolean);
+ const results=$('orgSearchResults');
+ $('orgOverview').hidden=!!terms.length;
+ results.hidden=!terms.length;
+ dbSurface.querySelector('.dbScroll').scrollTop=0;
+ if(!terms.length)return;
+ const matches=text=>terms.every(term=>dbFold(text).includes(term));
+ const list=Object.keys(dbLabels).flatMap(id=>{
+  const [label,note,,aliases]=databaseNotes[id];
+  const tables=Object.keys(schema[id].tables).filter(t=>{
+   const item=sqlIndex[id+'.'+t];
+   return matches([item.key,item.description,...item.columns.map(c=>c[0])].join(' '));
+  });
+  if(!tables.length&&!matches([physicalPath(id),label,note,aliases].join(' ')))return [];
+  const text=tables.length?'Coincide en '+tables.slice(0,3).join(', ')+(tables.length>3?' y '+(tables.length-3)+' más':''):note;
+  return ['<button class="orgFound" data-record="!'+id+'"><span><b>'+label+'</b><code>'+physicalPath(id)+'</code><small>'+text+'</small></span><span class="orgChevron">›</span></button>'];
+ });
+ results.innerHTML='<div class="orgResultInfo" role="status">'+(list.length?printCount(list.length,'resultado'):'Sin resultados. Prueba con «oficios», «Gmail» o «Excel».')+'<button class="orgReset" data-reset-search>Ver todo</button></div><div class="orgResults">'+list.join('')+'</div>';
+}
+function databaseDetail(id){
+ const [label,note,usage]=databaseNotes[id],groups=familiesOf(id);
+ const terms=dbFold(queryDb).split(/\s+/).filter(Boolean);
+ const matches=t=>{
+  const item=sqlIndex[id+'.'+t];
+  return terms.length&&terms.every(term=>dbFold([item.table,item.description,...item.columns.map(c=>c[0])].join(' ')).includes(term));
+ };
+ const groupsWithHits=groups.some(([,names])=>names.split(' ').some(matches));
+ const sections=groups.map(([name,names],i)=>{
+  const keys=names.split(' ');
+  const rows=keys.map(t=>dbLink(id+'.'+t,t,descriptions[t])).join('');
+  if(groups.length===1)return rows;
+  const expand=groupsWithHits?keys.some(matches):groups.length===2&&i===0;
+  return '<details class="orgGroup"'+(expand?' open':'')+'><summary>'+name+'<small>'+keys.length+'</small></summary>'+rows+'</details>';
+ }).join('');
+ return '<h2>'+label+'</h2><code class="orgPath">'+physicalPath(id)+'</code><p>'+note+'</p>'+
+  '<div class="orgStorageInfo">'+usage+'</div><div class="orgHeading"><h3>'+dbPlural(id)+(copyCount(id)>1?' por archivo':'')+'</h3>'+
+  (groups.length>1?'<button data-toggle-groups>Expandir todo</button>':'')+'</div>'+sections+
+  '<button class="dbAction" data-open="datos/tablas/'+id+'.'+groups[0][1].split(' ')[0]+'">Explorar columnas y claves →</button>'+dbFiles(dbLabels[id][1]);
+}
+function relationDetail(key){
+ const t=sqlIndex[key],loc=schema[t.db].location;
+ const related=lookupRelations(key);
+ const inputs=Object.keys(feeds).filter(id=>feeds[id][0]!=='Colecciones'&&feeds[id][4].split(' ').map(qid).includes(key));
+ const dataFlows=new Map();
+ for(const group of Object.values(mapSets))for(const [i,j,label] of group.edges){
+  const a=dbMapId(group.cards[i]),b=dbMapId(group.cards[j]);
+  if(a!==key&&b!==key)continue;
+  const other=a===key?b:a;
+  if(!related.some(r=>r.from===other||r.to===other))dataFlows.set(other,label);
+ }
+ const fields=t.columns.map(c=>{
+   const tag=dbTag(t,c);
+   return '<tr><td class="dbCode">'+c[0]+'</td><td class="dbType">'+dbType(c)+'</td><td>'+(tag?'<span class="dbBadge">'+tag+'</span>':'')+'</td></tr>';
+ }).join('');
+ const links=related.map(r=>{
+  const out=r.from===key,peer=sqlIndex[out?r.to:r.from];
+  return dbLink(peer.key,peer.table,'<span class="dbBadge">'+r.kind+'</span> '+peer.db+'.sqlite<br>'+(out?r.source:r.target)+' ↔ '+(out?r.target:r.source));
+ }).join('');
+ const flowLinks=[...dataFlows].map(([target,label])=>dbLink(target,target.startsWith('@')?startSources[target.slice(1)][1]:sqlIndex[target].table,label)).join('');
+ return '<div class="dbMeta">'+physicalPath(t.db)+'</div><h2 class="dbDetailName">'+t.table+'</h2><p>'+t.description+'</p>'+
+  (dbView==='tablas'?'<button class="dbAction" data-open="datos/bases/'+t.db+'">Ver la base completa →</button>':'<button class="dbAction" data-open="datos/tablas/'+key+'">Abrir en el catálogo SQL →</button>')+
+  '<h3>'+t.columns.length+' campos'+(t.type==='virtual'?' · Índice FTS5':'')+'</h3><table class="dbGrid"><thead><tr><th>Columna</th><th>Tipo</th><th>Clave</th></tr></thead><tbody>'+fields+'</tbody></table>'+
+  '<p class="dbNote">PK · Clave primaria &nbsp; FK · Clave externa'+(t.columns.filter(c=>c[2]).length>1?'<br>La clave primaria combina los campos marcados.':'')+'</p>'+
+  (links?'<h3>Relaciones</h3>'+links:'')+(flowLinks?'<h3>Uso en FIAGA</h3>'+flowLinks:'')+
+  (inputs.length?'<h3>Orígenes y servicios</h3>'+inputs.map(feedLink).join(''):'')+
+  (t.db==='corpus_master'?'<button class="dbAction" data-open="datos/origenes">Ver procedencias →</button>':'')+
+  (['corpus','semantic'].includes(loc)||t.table==='source_runs'?'<button class="dbAction" data-open="rag/canales">Seguir la búsqueda RAG →</button>':'')+
+  dbFiles(dbLabels[t.db][1]);
+}
+function sourceDetail(id){
+ const [cat,name,how,what,dests,files]=feeds[id],inCorpus=Object.hasOwn(inventory.agg,id);
+ let stats='';
+ if(inCorpus){
+  stats='<h3>Documentos con ubicación activa</h3><div class="dbStats">'+dbCount(inventory.agg[id])+'</div><p class="dbMeta">'+id+'</p>'+
+   originCounts[id].map(row=>dbLink(':'+(row.origin==='espejo_z_pg'?'espejo':'piloto'),row.origin==='espejo_z_pg'?'Espejo de la Unidad Z':'Catálogo piloto',dbCount(row.count)+' documentos distintos')).join('');
+  if(id==='restringido-pii')stats+='<p>No se utiliza en el índice abierto. Los recuentos del catálogo incluyen esta colección.</p>';
+ }
+ if(['enlaces','onbase-ingenieria','secop-ingenieria'].includes(id)){
+  stats+='<h3>Metadatos importados</h3>'+inventory.linked.filter(x=>id==='enlaces'||id.startsWith(x.source_system)).map(row=>'<p>'+(row.source_system==='onbase'?'OnBase':'SECOP')+' · '+dbCount(row.total)+' registros externos. '+dbCount(row.linked)+' con documento vinculado en external_records.</p>').join('')+'<p class="dbNote">El recuento de enlaces externos es independiente del número de archivos en cada colección.</p>';
+ }
+ if(id==='piloto'||id==='espejo')stats+='<h3>Colecciones con documentos</h3>'+Object.keys(originCounts).filter(k=>originCounts[k].some(r=>r.origin===(id==='piloto'?'piloto_sqlite':'espejo_z_pg'))).map(feedLink).join('');
+ return '<div class="dbMeta">'+cat+' · '+how+'</div><h2>'+name+'</h2><p>'+what+'</p>'+stats+
+  '<h3>Tablas relacionadas</h3>'+dests.split(' ').map(k=>tableLink(k)).join('')+
+  (id==='secop'?'<button class="dbAction" data-open="secop">Ver consulta de SECOP II →</button>':'')+
+  (inCorpus?'<button class="dbAction" data-open="rag/canales">Ver cómo se busca →</button>':'')+dbFiles(files);
+}
+function groupLabel(){
+ const button=drawer.querySelector('[data-toggle-groups]');
+ if(button)button.textContent=drawer.querySelector('.orgGroup:not([open])')?'Expandir todo':'Contraer todo';
+}
+drawer.addEventListener('toggle',groupLabel,true);
+function openRecord(key,remember=true){
+ if(!key)return;
+ if(remember&&dbSelected&&key!==dbSelected){
+  dbTrail.push({key:dbSelected,scroll:drawer.scrollTop,groups:Array.from(drawer.querySelectorAll('.orgGroup'),g=>g.open)});
+ }
+ dbSelected=key;
+ const isTable=Object.hasOwn(sqlIndex,key),group=key[0]==='@',isDatabase=key[0]==='!';
+ $('dbKind').textContent=isDatabase?'Base de datos · SQLite':isTable?'Esquema SQL':group?'Procedencia y uso':'Origen de datos';
+ $('dbPrevious').hidden=!dbTrail.length;
+ const src=group?startSources[key.slice(1)]:null;
+ if(isDatabase)$('dbDescription').innerHTML=databaseDetail(key.slice(1));
+ else if(isTable)$('dbDescription').innerHTML=relationDetail(key);
+ else if(group)$('dbDescription').innerHTML='<h2>'+src[1]+'</h2><p>Selecciona un origen para ver qué aporta y en qué tablas queda registrado.</p>'+src[3].split(' ').map(feedLink).join('')+'<button class="dbAction" data-open="datos/origenes">Explorar los orígenes →</button>';
+ else $('dbDescription').innerHTML=sourceDetail(key.slice(1));
+ drawer.hidden=false;drawer.scrollTop=0;groupLabel();
+ activeData();
+}
+function dismissData(){
+ dbSelected='';dbTrail=[];drawer.hidden=true;activeData();
+}
+function sqlTables(initial){
+ dbFilter=initial?sqlIndex[initial].db:'';
+ const dbMenu='<button data-database="">Todas las bases <small>'+Object.keys(sqlIndex).length+'</small></button>'+dbSections.map(([name,keys])=>'<h3>'+name+'</h3>'+keys.map(k=>'<button data-database="'+k+'"><span>'+k+'</span><small>'+Object.keys(schema[k].tables).length+'</small></button>').join('')).join('');
+ const selector='<select class="dbSelect" id="dbPick" aria-label="Archivo SQLite"><option value="">Todas las bases</option>'+Object.keys(dbLabels).map(k=>'<option value="'+k+'">'+k+'.sqlite</option>').join('')+'</select>';
+ dbSurface.innerHTML='<div class="dbBar"><h2>Tablas y columnas</h2>'+selector+'<small id="dbMatches"></small><div class="dbSpacer"></div>'+dbSearchBox('Buscar tabla, campo o función')+'</div><div class="dbBrowser"><div class="dbMenu">'+dbMenu+'</div><div class="dbList" id="sqlList"></div></div>';
+ renderTables();
+ if(initial||window.innerWidth>1100){openRecord(initial||'expedientes.cases');$('sqlList').querySelector('.active')?.scrollIntoView({block:'nearest'})}
+}
+function renderTables(){
+ const terms=dbFold(queryDb).split(/\s+/).filter(Boolean);
+ const keys=Object.keys(dbLabels).filter(db=>!dbFilter||db===dbFilter).flatMap(db=>Object.keys(schema[db].tables).sort((a,b)=>Number(b==='cases')-Number(a==='cases')).map(t=>sqlIndex[db+'.'+t])).filter(t=>{
+  const available=dbFold([t.key,t.db+'.sqlite',t.description,dbLabels[t.db][0],...t.columns.map(c=>c[0])].join(' '));return terms.every(term=>available.includes(term));
+ });
+ for(const b of dbSurface.querySelectorAll('[data-database]'))b.setAttribute('aria-pressed',b.dataset.database===dbFilter);
+ $('dbPick').value=dbFilter;
+ $('dbMatches').textContent=keys.length+(keys.length===1?' tabla':' tablas');
+ $('sqlList').innerHTML=keys.map(t=>'<button class="dbEntry" data-record="'+t.key+'">'+mark('sql')+'<span><code>'+t.table+'</code><small>'+dbFile(t.db)+' · '+t.columns.length+' campos'+(t.type==='virtual'?' · FTS5':'')+'</small><small class="dbDesc">'+t.description+'</small></span>›</button>').join('')||'<p class="dbEmpty">No se encontraron tablas. Prueba con otro término o elige todas las bases.</p>';
+ $('sqlList').scrollTop=0;activeData();
+}
+function sourcesView(){
+ feedFilter='';
+ dbSurface.innerHTML='<div class="dbBar"><h2>Procedencia de los datos</h2><select class="dbSelect" id="feedPick" aria-label="Filtrar por grupo"><option value="">Todos los grupos</option>'+['Colecciones','Ingesta','Entrada','Servicios','Archivos'].map(name=>'<option>'+name+'</option>').join('')+'</select><div class="dbSpacer"></div>'+dbSearchBox('Buscar origen, sistema o colección')+'</div><div class="dbScroll"><div class="dbLayer"><div class="dbSummary"><span><strong>'+dbCount(inventory.total)+'</strong> documentos distintos con ubicación activa</span><span><strong>'+Object.values(inventory.agg).filter(n=>n>0).length+'</strong> colecciones con documentos</span></div><p class="dbNote">Catálogo del 22 dic 2026. Incluye material restringido. Un documento puede figurar en varias colecciones. El guion indica que el recuento no aplica.</p><div id="feedRows"></div></div></div>';
+ renderSources();
+}
+function renderSources(){
+ const terms=dbFold(queryDb).split(/\s+/).filter(Boolean);
+ const keys=Object.keys(feeds).filter(id=>(!feedFilter||feedFilter===feeds[id][0])&&terms.every(t=>dbFold(id+' '+feeds[id].join(' ')).includes(t)));
+ const contents=['Colecciones','Ingesta','Entrada','Servicios','Archivos'].map(group=>{
+  const list=keys.filter(id=>feeds[id][0]===group);
+  if(!list.length)return '';
+  const names={Colecciones:'Colecciones del corpus',Ingesta:'Sistemas de origen e importación',Entrada:'Recepción y biblioteca',Servicios:'Consultas y procesamiento',Archivos:'Índices, estado y entrega'};
+  return '<h3>'+names[group]+'</h3><table class="dbGrid origins"><thead><tr><th>Origen</th><th>Vía de entrada</th><th>Contenido y uso</th><th>Docs.</th></tr></thead><tbody>'+list.map(id=>{
+   const [cat,label,how,what,targets,files,logo]=feeds[id];
+   return '<tr data-record=":'+id+'"><td><button class="dbRecord" data-record=":'+id+'">'+mark(logo)+'<span>'+label+'</span></button></td><td>'+how+'</td><td>'+what+'</td><td>'+(Object.hasOwn(inventory.agg,id)?dbCount(inventory.agg[id]):'—')+' ›</td></tr>';
+  }).join('')+'</tbody></table>';
+ }).join('');
+ $('feedRows').innerHTML=contents||'<p class="dbEmpty">No hay coincidencias en este grupo.</p>';
+ dbSurface.querySelector('.dbScroll').scrollTop=0;activeData();
+}
+function openData(path){
+ const [,section,key]=path.split('/');
+ const mode=['relaciones','tablas','origenes'].includes(section)?section:'organizacion';
+ if(current)dataOrigin={page:current.id,point:selected};
+ $('dbReturn').hidden=!dataOrigin;
+ if(dataOrigin)$('dbReturn').dataset.open=dataOrigin.page;
+ if(current&&longView(current.id))positions[current.id]={x:(viewport.scrollLeft+viewport.clientWidth/2-board.offsetLeft)/scale,y:viewport.scrollTop/scale,zoom:magnify};
+ pause();current=null;selected=null;mapObs.disconnect();dbTrail=[];dbSelected='';queryDb='';dbView=mode;
+ $('app').classList.add('dataView');dataPane.hidden=false;drawer.hidden=true;
+ drawer.classList.toggle('panelMap',mode==='relaciones');
+ drawer.classList.toggle('panelOrg',mode==='organizacion');
+ $('levels').hidden=true;$('ragIndex').hidden=true;$('dbFoot').hidden=mode!=='relaciones';
+ for(const b of tabs.children){if(b.dataset.open==='datos'){b.setAttribute('aria-current','page');b.scrollIntoView({block:'nearest',inline:'nearest'})}else b.removeAttribute('aria-current')}
+ for(const b of $('dbNav').querySelectorAll('button'))b.toggleAttribute('aria-current',b.dataset.open===(mode==='organizacion'?'datos':'datos/'+mode));
+ $('snapshotLabel').textContent=fileCount(storedFiles)+' archivos SQLite · 22 dic 2026';
+ document.title='FIAGA · Datos y SQL';
+ if(mode==='organizacion'){
+  organization(key);
+  if(section==='bases'&&Object.hasOwn(schema,key))openRecord('!'+key);
+ }
+ if(mode==='relaciones')sqlMap(mapArea);
+ if(mode==='tablas')sqlTables(Object.hasOwn(sqlIndex,key)?key:null);
+ if(mode==='origenes')sourcesView();
+}
+function switchDb(db){dismissData();dbFilter=db;queryDb='';$('dbSearch').value='';renderTables()}
+dataPane.addEventListener('click',ev=>{
+ const folder=ev.target.closest('[data-folder]');
+ if(folder){
+  dismissData();
+  $('orgOverview').dataset.view=folder.dataset.folder;
+  for(const choice of dbSurface.querySelectorAll('[data-folder]'))choice.setAttribute('aria-pressed',choice===folder);
+  return;
+ }
+ if(ev.target.closest('[data-toggle-groups]')){
+  const expand=!!drawer.querySelector('.orgGroup:not([open])');
+  for(const group of drawer.querySelectorAll('.orgGroup'))group.open=expand;
+  groupLabel();return;
+ }
+ const b=ev.target.closest('[data-map],[data-record],[data-database],[data-reset-search]');
+ if(b?.hasAttribute('data-reset-search')){
+  queryDb='';$('dbSearch').value='';dismissData();searchOrganization();$('dbSearch').focus();return;
+ }
+ if(dbView==='organizacion'&&dbSurface.contains(ev.target)&&!drawer.hidden&&!b)dismissData();
+ if(!b)return;
+ if(b.dataset.map){dismissData();sqlMap(b.dataset.map)}
+ else if(b.dataset.record){
+  if(b.dataset.record===dbSelected&&!drawer.contains(b))dismissData();
+  else{
+   if(dbView==='organizacion'&&!drawer.contains(b))dbTrail=[];
+   openRecord(b.dataset.record,drawer.contains(b)||dbView!=='organizacion');
+  }
+ }
+ else if(b.dataset.database!==undefined)switchDb(b.dataset.database);
+});
+dataPane.addEventListener('input',ev=>{
+ if(ev.target.id!=='dbSearch')return;
+ queryDb=ev.target.value;dismissData();
+ if(dbView==='organizacion')searchOrganization();
+ else if(dbView==='tablas')renderTables();
+ else renderSources();
+});
+dataPane.addEventListener('change',ev=>{
+ if(ev.target.id==='dbPick')switchDb(ev.target.value);
+ if(ev.target.id==='feedPick'){feedFilter=ev.target.value;dismissData();renderSources()}
+});
+$('dbClose').onclick=dismissData;
+$('dbPrevious').onclick=()=>{
+ const prior=dbTrail.pop();
+ if(!prior)return;
+ openRecord(prior.key,false);
+ drawer.querySelectorAll('.orgGroup').forEach((g,i)=>g.open=prior.groups[i]);
+ drawer.scrollTop=prior.scroll;groupLabel();
+};
+function loadPage(){
+ const [key,stop]=location.hash.slice(1).split('/');
+ if(key==='datos'){openData(location.hash.slice(1));return}
+ openPage(Object.hasOwn(pages,key)?key:'principal');
+ if(longView(current.id)&&stop&&Object.hasOwn(current.nodes,stop))jumpToStop(stop);
+}
 window.addEventListener('hashchange',loadPage);
-window.addEventListener('resize',()=>{fit(true);if(selected)focusNode(selected)});
+window.addEventListener('resize',()=>{
+ if(!current){queueDb();return}
+ const y=viewport.scrollTop/scale;
+ fit(true);
+ viewport.scrollTop=y*scale;
+ if(current.id==='rag'&&laneFocus)viewport.scrollLeft=current.nodes[laneFocus].x*scale+board.offsetLeft-viewport.clientWidth/2;
+ if(selected)focusNode(selected);
+ currentStop();
+});
 loadPage();
 </script>
 </body>

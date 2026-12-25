@@ -105,11 +105,13 @@ def _secop_result(finding):
 def _source_result(finding):
     fields = ("source_id", "chunk_id", "title", "filename", "quote", "page", "line_start",
               "line_end", "role", "version", "sha256", "document_id", "needs_review",
-              "sheet_name", "location_kind", "excel_row_num", "tabular_query")
+              "sheet_name", "location_kind", "excel_row_num", "tabular_query", "sap_citation",
+              "dossier_citation")
     return {
         "sources": [{k: src[k] for k in fields if k in src} for src in finding["supports"]],
         "source_status": finding["status"], "source_summary": finding.get("summary") or "",
         **_secop_result(finding),
+        **{k: finding[k] for k in ("field_review", "second_search") if finding.get(k)},
         **({"secondary_source_checks": finding["secondary_source_checks"]}
            if finding.get("secondary_source_checks") else {}),
     }
@@ -303,11 +305,15 @@ class PoolDrafts:
             read_saver, draft_saver = [stack.enter_context(SqliteSaver.from_conn_string(str(
                 self.settings.data_dir / filename)))
                 for filename in ("source_checkpoints.sqlite", "draft_checkpoints.sqlite")]
+            from .tabular_answers import FieldPreparation
+
+            fields = FieldPreparation(self.library, secop, received_date, case.get("sha256"))
             source_graph = build_source_graph(
                 lambda req, rows: enriched(req, batch.get(req, rows)),
                 assessor, read_saver, check_scope=check_scope,
                 followup=lambda req, query: enriched(req, batch.followup(req, query)),
-                review_external=secop.review,
+                review_external=secop.review, field_preview=fields.preview,
+                field_filter=fields.filter_followup,
                 independent_ocr_read=self.settings.independent_ocr_read)
             draft_graph = build_draft_graph(writer, draft_saver) if writer is not None else None
             retrieval = self.sources.retrieval_signature()
@@ -362,12 +368,7 @@ class PoolDrafts:
                     audited = catalog_audit(request, finding, audit_catalog, chunks=audit_chunks,
                                             retrieval_error=semantic.warning, view=audit_view)
                     finding = apply_evidence_contract(audited, finding, applications=applications)
-                    from .tabular_answers import attach_tables
-
-                    finding = attach_tables(
-                        self.library, {**request, "secop_received_date": received_date},
-                        finding, input_sha=case.get("sha256"), staged=secop.staged,
-                    )
+                    finding = fields.finish(request, finding)
                     check_scope()
                     projection = _source_result(finding)
                     deferred = bool(finding.get("secop_lookups"))

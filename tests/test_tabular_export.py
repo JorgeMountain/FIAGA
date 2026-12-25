@@ -138,6 +138,8 @@ def test_review_separates_unconfirmed_period_and_keeps_numeric_coverage():
         "1200.50",
         "1",
         "0",
+        "2",
+        "0",
     ]
     details = sheets["En período"]
     assert details[2][1:-2] == report["fields"]
@@ -165,6 +167,14 @@ def test_review_separates_unconfirmed_period_and_keeps_numeric_coverage():
         "Revisar la fecha de corte.",
     ):
         assert term in notes
+
+
+@pytest.mark.parametrize("other,expected", [("001", ["1", "0"]), ("", ["1", "1"])])
+def test_party_subtotal_distinguishes_repeated_and_missing_numbers(other, expected):
+    report = _report()
+    report["rows"][1]["data"][report["columns"]["id"]] = other
+    row = _read(export_report(report))["Por contraparte"][3]
+    assert row[2] == "2" and row[-2:] == expected
 
 
 def test_roles_and_contacts_withheld_and_no_formulas_or_internal_columns():

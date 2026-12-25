@@ -14,6 +14,7 @@ from .evidence_contract import apply_evidence_contract, catalog_audit, group_che
 from .performance_metrics import operation, submit_context, track_case
 from .ra_parallel import MAX_PARALLEL_SEARCHES, ParallelSearch
 from .ra_titles import search_titles
+from .reading_budget import choose
 from .request_intent import classify_request_intent
 from .secop_listing import confirmed_receipt
 from .secop_preparation import (
@@ -60,9 +61,12 @@ from .source_semantic import (
 from .source_validity import effective_case_reference_date
 from .storage import Conflict, now
 
-SOURCE_ANALYSIS_VERSION = 37
+SOURCE_ANALYSIS_VERSION = 39
 # Version the prompt, schema and validation policy used by a reader checkpoint.
-SOURCE_READER_POLICY_VERSION = 16
+SOURCE_READER_POLICY_VERSION = 19
+# Compatibilidad solo para visualizar resultados terminados. Una política
+# futura debe confirmar expresamente que conserva el contrato de lectura.
+_SAVED_READER_POLICIES = (17, 18, 19)
 # Only searches whose catalog includes a bounded edition depend on this policy.
 VALIDITY_PERIOD_POLICY_VERSION = 2
 INTERACTIVE_SEMANTIC_BUDGET_SECONDS = 15
@@ -109,12 +113,14 @@ def _matches_reader(run, policy, *, viewing_saved=False):
             return True
         # Older terminal runs keep their original evidence and open checks.
         # Only an exact policy match can supply a checkpoint for a new search.
-        if (viewing_saved and policy["reader_version"] == 16
+        if (viewing_saved and policy["reader_version"] in _SAVED_READER_POLICIES
                 and run.get("status") in {"ready", "error"}):
             if saved == {**{k: v for k, v in policy.items() if k != "independent_ocr_read"},
                          "reader_version": 10}:
                 return True
-            return any(saved == {**policy, "reader_version": v} for v in (12, 14, 15))
+            return any(saved == {**policy, "reader_version": v}
+                       for v in (12, 14, 15, 16, *_SAVED_READER_POLICIES)
+                       if v < policy["reader_version"])
         return False
     # A previously completed result remains available under the original reader
     # policy. It cannot supply a raw reading for a new catalog snapshot.
@@ -1303,6 +1309,7 @@ class SourceService:
                 owned_assessor = assessor = OpenAISourceAssessor(
                     self.settings.api_key, self.settings.model,
                     service_tier=self.settings.source_service_tier,
+                    provenance_checker=getattr(self.library, "provenance_receipt", None),
                 )
             ocr_verifier = self.ocr_verifier
             if (
@@ -1392,14 +1399,18 @@ class SourceService:
                         **({"followup": followup} if followup else {}),
                     )
                 check_scope()
+                ids = set(contract_ids(request_text(request)))
+                selected = [row for row in selected if not is_constancia(row)
+                            or ids.intersection(contract_ids(row.get("title", "")))]
+                # La detección se apoya en todos los indicios cotejables y solapa la red
+                # con la lectura visual. Un hallazgo ambiguo no acredita el contrato.
+                secop.discover(request, selected, followup)
+                if owned_assessor is not None and self.uses_unified_retrieval:
+                    selected = choose(request, selected, followup=bool(followup))
                 if ocr_verifier is not None and any(c.get("needs_review") for c in selected):
                     with operation("sources.ocr_vision_verify", request_id=request["id"]):
                         selected = ocr_verifier.verify_candidates(case_id, selected)
                     check_scope()
-                ids = set(contract_ids(request_text(request)))
-                selected = [row for row in selected if not is_constancia(row)
-                            or ids.intersection(contract_ids(row.get("title", "")))]
-                secop.discover(request, selected, followup)
                 if not followup:
                     run.setdefault("first_local_ms", round((time.monotonic() - started) * 1000))
                 return selected
@@ -1434,11 +1445,16 @@ class SourceService:
                     )
                     prior_config = (_request_checkpoint(case["id"], request, *prior_read)
                                     if prior_read else None)
+                    from .tabular_answers import FieldPreparation
+
+                    fields = FieldPreparation(
+                        self.library, secop, received_date, case.get("sha256"))
                     graph = build_source_graph(
                         lambda req, chunks: enriched(req, batch.get(req, chunks)),
                         assessor, saver, prior_config=prior_config,
                         followup=lambda req, query: enriched(req, batch.followup(req, query)),
-                        review_external=secop.review,
+                        review_external=secop.review, field_preview=fields.preview,
+                        field_filter=fields.filter_followup,
                         check_scope=check_scope,
                         independent_ocr_read=run["reader_policy"]["independent_ocr_read"])
                     try:
@@ -1459,12 +1475,7 @@ class SourceService:
                         )
                         finding = apply_evidence_contract(scoped_request, finding,
                                                           applications=applications)
-                        from .tabular_answers import attach_tables
-
-                        finding = attach_tables(
-                            self.library, {**request, "secop_received_date": received_date},
-                            finding, input_sha=case.get("sha256"), staged=secop.staged,
-                        )
+                        finding = fields.finish(request, finding)
                         check_scope()
                         if self.verifications:
                             records = []

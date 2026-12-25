@@ -34,6 +34,8 @@ from .corpus_master import (
 )
 
 _HASH_CHUNK_BYTES = 1024 * 1024
+# Conserva el espejo institucional instalado cuando no se configura otro.
+DEFAULT_MIRROR_ROOT = Path(os.environ.get("PQRS_CLARO_ARCHIVE_DIR") or "D:/fiaga_archivo")
 
 
 def _win_long(path: Path) -> str:
@@ -110,7 +112,7 @@ def ingest_piloto_catalog(
     catalog: CorpusCatalog,
     piloto_root: Path,
     *,
-    mirror_root: Path = Path(r"D:\fiaga_archivo"),
+    mirror_root: Path = DEFAULT_MIRROR_ROOT,
     root_id: str = "piloto_d",
     mirror_root_id: str = "espejo_z_d",
     include_espejo_refs: bool = True,
@@ -132,7 +134,7 @@ def ingest_piloto_catalog(
     if include_espejo_refs:
         catalog.register_root(
             root_id=mirror_root_id,
-            label="Espejo Unidad Z (D:\\fiaga_archivo)",
+            label=f"Espejo Unidad Z ({mirror_root})",
             connector_type="espejo_z_pg",
             base_path=str(mirror_root),
             is_readonly=True,
@@ -355,7 +357,7 @@ def ingest_espejo_z(
     catalog: CorpusCatalog,
     *,
     priorities: tuple[int, ...] = (1,),
-    mirror_root: Path = Path(r"D:\fiaga_archivo"),
+    mirror_root: Path = DEFAULT_MIRROR_ROOT,
     fase2_dir: Path = Path(r"C:\Users\Soportedrai\Inventario_Z_20261214\fase2"),
     root_id: str = "espejo_z_d",
     limit: int | None = None,
@@ -368,7 +370,7 @@ def ingest_espejo_z(
     mirror_root = Path(mirror_root)
     catalog.register_root(
         root_id=root_id,
-        label="Espejo Unidad Z (D:\\fiaga_archivo)",
+        label=f"Espejo Unidad Z ({mirror_root})",
         connector_type="espejo_z_pg",
         base_path=str(mirror_root),
         is_readonly=True,
@@ -900,12 +902,12 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--piloto-root", type=Path, default=Path(r"D:\fiaga_piloto_fuentes")
     )
     p_piloto.add_argument(
-        "--mirror-root", type=Path, default=Path(r"D:\fiaga_archivo")
+        "--mirror-root", type=Path, default=DEFAULT_MIRROR_ROOT
     )
 
     p_z = sub.add_parser("ingest-espejo-z", help="Ingiere prioridades desde espejo Z (PG RO).")
     p_z.add_argument("--priorities", default="1", help="Lista separada por comas (ej. 1 o 2,3).")
-    p_z.add_argument("--mirror-root", type=Path, default=Path(r"D:\fiaga_archivo"))
+    p_z.add_argument("--mirror-root", type=Path, default=DEFAULT_MIRROR_ROOT)
     p_z.add_argument(
         "--fase2-dir",
         type=Path,

@@ -218,6 +218,8 @@ def _validated_source(library, case_id, sid, wanted):
         or source["id"] != sid
     ):
         raise Conflict("El original pertenece a otro expediente.")
+    if source.get("doc_family") == "financial_extract":
+        raise Conflict("El extracto financiero de consulta no es un anexo autorizado.")
     path = library.original(sid, case_id)
     if sid.startswith("doc_") and library.corpus is not None:
         _, chunks = library.corpus.resolve_selected(
@@ -335,6 +337,10 @@ def _point(plan, row, lookup):
     rejected = set()
     for support in row.get("available_supports", row.get("sources", [])):
         cid, sid = support.get("chunk_id"), support.get("source_id")
+        # La fila contable solo localiza el soporte en Tesorería. No exportar el
+        # movimiento ni su libro como anexo del oficio.
+        if support.get("sap_citation") or support.get("dossier_citation"):
+            continue
         if not library or not sid or not cid or cid not in cited:
             continue
         try:

@@ -9,6 +9,7 @@ from contextlib import closing
 
 from .corpus_tabular import open_tabular_store
 from .corpus_text import open_corpus_text
+from .financial_access import COLLECTION as ARCHIVE
 from .retrieval_local import DossierQuery
 
 # Fijado con la muestra sintética antes de abrir la reserva real. Con el codificador
@@ -27,11 +28,27 @@ def _allowed_ids(master, scope, case_id, input_sha, lanes, *, allow_norms):
         return set()
     cols = ",".join("?" for _ in scope)
     kinds = ",".join("?" for _ in eligible)
+    # El archivo general incluye muchos más documentos que libros. En este ámbito
+    # recorrer las ubicaciones por colección obliga a abrir casi todo el catálogo.
+    # Acotar primero por carril, y luego buscar solo los alias del libro. No forzar
+    # el orden sin el índice por doc_id, ni en colecciones pequeñas sin archivo.
+    locations = "JOIN document_locations l"
+    collections = "JOIN collections c"
+    if (
+        eligible == {"tabular"}
+        and ARCHIVE in scope
+        and master.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='index' AND tbl_name='document_locations' "
+            "AND name='idx_locations_doc_id'"
+        ).fetchone()
+    ):
+        locations = "CROSS JOIN document_locations l INDEXED BY idx_locations_doc_id"
+        collections = "CROSS JOIN collections c"
     sql = f"""
         SELECT d.doc_id
         FROM documents d
-        JOIN document_locations l ON d.doc_id=l.doc_id AND l.is_active=1
-        JOIN collections c ON c.collection_id=l.collection_id
+        {locations} ON d.doc_id=l.doc_id AND l.is_active=1
+        {collections} ON c.collection_id=l.collection_id
         WHERE l.collection_id IN ({cols}) AND d.lane IN ({kinds})
           AND d.extract_status IN ('ready', 'partial')
           AND d.sensitivity!='restricted_pii' AND l.sensitivity_override!='restricted_pii'
@@ -107,17 +124,23 @@ def _units(engine, master, hits, scope, case_id, input_sha):
 def _rows(engine, hits, docs, dossier):
     with closing(open_tabular_store(engine.tabular_db, readonly=True)) as table:
         by_row = {}
+        sheets = {}
         for hit in hits:
             sheet, _, row = hit["key"].partition(":")
             if not (sheet.isdecimal() and row.isdecimal() and int(row) > 0):
                 continue
-            record = table.execute(
-                """
-                SELECT s.sheet_id FROM workbook_sheets s JOIN workbooks w ON w.doc_id=s.doc_id
-                WHERE s.doc_id=? AND s.sheet_index=? AND w.sha256=?
-                """,
-                (hit["doc_id"], int(sheet), hit["sha256"]),
-            ).fetchone()
+            # Varias pistas del mismo libro y hoja comparten una sola comprobación
+            # de versión dentro de esta búsqueda. No reutilizar entre expedientes.
+            key = (hit["doc_id"], int(sheet), hit["sha256"])
+            if key not in sheets:
+                sheets[key] = table.execute(
+                    """
+                    SELECT s.sheet_id FROM workbook_sheets s JOIN workbooks w ON w.doc_id=s.doc_id
+                    WHERE s.doc_id=? AND s.sheet_index=? AND w.sha256=?
+                    """,
+                    key,
+                ).fetchone()
+            record = sheets[key]
             if record:
                 by_row.setdefault((record["sheet_id"], int(row)), hit)
         if by_row:
@@ -295,6 +318,7 @@ def augment_candidates(
     reference_date,
     limit,
     max_per_doc,
+    defer_merge=False,
 ):
     """Mantener íntegra la vía léxica si el índice adicional está ausente o caducó."""
     if not engine.use_vectors:
@@ -316,7 +340,7 @@ def augment_candidates(
         allow_norms = not dossier or normative_intent
         if not allow_norms:
             lanes = tuple(lane for lane in lanes if lane != "normative")
-        allowed = _allowed_ids(
+        allowed = engine._vector_ids(
             master,
             allowed_collections,
             case_id,
@@ -346,22 +370,65 @@ def augment_candidates(
             dossier=dossier,
             reference_date=reference_date,
         )
+        diagnostics = dict(index.diagnostics)
+        if normative_intent and not dossier and engine.dynamic_caps and "normative" in lanes:
+            from .norm_topics import topics
+
+            concepts = topics(query)
+            if concepts:
+                # Los bloques de normas sin estructurar se vectorizan como texto.
+                # Acotar la segunda consulta al subconjunto normativo autorizado.
+                permitted = allowed & _allowed_ids(
+                    master, allowed_collections, case_id, input_sha, ("normative",),
+                    allow_norms=True,
+                )
+                norm_lanes = tuple(lane for lane in lanes if lane != "tabular")
+                if permitted:
+                    extra = index.search(
+                        query + " " + " ".join(t.label for t in concepts),
+                        allowed_ids=permitted, lanes=norm_lanes, limit=24,
+                    )
+                    verified = _materialize(
+                        engine, master,
+                        [h for h in extra if h["doc_id"] in permitted and h["lane"] in norm_lanes
+                         and math.isfinite(h["score"]) and h["score"] >= MIN_COSINE],
+                        scope=allowed_collections, lanes=norm_lanes, case_id=case_id,
+                        input_sha=input_sha, dossier=None, reference_date=reference_date,
+                    )
+                    known = {c["chunk_id"] for c in semantic}
+                    additional = [c for c in verified if c["chunk_id"] not in known][:8]
+                    for pos, item in enumerate(additional):
+                        semantic.insert(2 * pos + 1, item)
+                    diagnostics["topic_hits"] = len(additional)
+                    diagnostics["ms"] = round(
+                        diagnostics.get("ms", 0) + index.diagnostics.get("ms", 0), 2
+                    )
         if tabular_intent:
             semantic = _balance_tables(semantic)
+        summary = {
+            "status": "ready", **diagnostics, "min_cosine": MIN_COSINE,
+            "verified_hits": len(semantic),
+        }
+        if defer_merge:
+            return semantic, summary
+        return merge_deferred(engine, query, lexical, semantic, summary,
+                              limit=limit, max_per_doc=max_per_doc)
+    except Exception as error:
+        return lexical, {"status": "fallback", "error_type": type(error).__name__}
+
+
+def merge_deferred(engine, query, lexical, semantic, summary, *, limit, max_per_doc):
+    if summary.get("status") != "ready":
+        return lexical, summary
+    try:
         if semantic:
             engine.protect_literal_articles(query, lexical)
         merged = _merge(
-            lexical,
-            semantic,
-            limit=limit,
-            max_per_doc=max_per_doc,
+            lexical, semantic, limit=limit, max_per_doc=max_per_doc,
             deduplicate=engine.dynamic_caps,
         )
         return merged, {
-            "status": "ready",
-            **index.diagnostics,
-            "min_cosine": MIN_COSINE,
-            "verified_hits": len(semantic),
+            **summary,
             "added": sum(c["retrieval_metadata"].get("fusion") == "vector" for c in merged),
         }
     except Exception as error:

@@ -1,7 +1,7 @@
 import {esc} from './views.js';
 import {caseLink} from './fiaga-home.js';
 import {originalReferences} from './fiaga-document.js';
-import {secondaryChecksNote} from './source-analysis-feedback.js';
+import {fieldCoverageNote,secondaryChecksNote} from './source-analysis-feedback.js';
 import {secopPanel} from './secop-lookups.js';
 
 function requestList(detail, number, title, empty, content, notes = '') {
@@ -110,6 +110,7 @@ export function writingPanel(detail, isAdmin, number = 1) {
         pending:detail.progress?.status==='running'?step?.secop_pending:null,stale:detail.stale})}
       ${sourceStatus || request.source_summary ? `<p>${sourceStatus ? `<strong>${esc(sourceStatus)}</strong> ` : ''}${esc(request.source_summary)}</p>` : ''}
       ${sourceList(request, detail.case_id, request.source_status ? 'done' : step?.sources || (preparing ? 'pending' : 'done'))}
+      ${fieldCoverageNote(request, detail)}
       ${secondaryChecksNote(request.secondary_source_checks)}
       <h4>Respuesta del borrador</h4><p class="petition-answer">${esc(request.answer || answerEmpty)}</p>
       ${gaps.length ? `<div class="gap"><strong>Falta por resolver</strong><ul>${gaps.map(gap => `<li>${esc(gap)}</li>`).join('')}</ul></div>` : ''}

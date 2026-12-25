@@ -282,7 +282,7 @@ class PreparationService:
                     rid for rid, old in saved.items()
                     if old.get("edited_by") or old.get("status") == "approved"
                 }
-                review_changed = changes & protected
+                review_changed = (changes | force_redraft_set) & protected
                 force_redraft_set.difference_update(protected)
                 force_redraft = bool(force_redraft_set)
             if draft_scope_targets and hasattr(self.drafts, "rebind_retained"):
@@ -351,14 +351,19 @@ class PreparationService:
                         ),
                     )["requests"]
                 force_redraft = False
+            draft_run = self.drafts.get(case_id)
+            partial_ids = {
+                item["request_id"] for item in draft_run.get("results", [])
+                if (item.get("draft") or {}).get("evidence_partial") and not draft_run.get("stale")
+            }
             waiting = [r["request_id"] for r in rows if not r["paragraphs"]
+                       or (r["request_id"] in partial_ids and r.get("status") != "approved")
                        or r["request_id"] in review_changed
                        or findings.get(r["request_id"], {}).get("secop_pending")
                        or findings.get(r["request_id"], {}).get("tabular_result")]
             errors = [
                 r["request_id"] for r in mapping.get("results", []) if r.get("status") == "error"
             ]
-            draft_run = self.drafts.get(case_id)
             draft_errors = (
                 [
                     r["request_id"]

@@ -246,7 +246,9 @@ def test_assessor_maps_closed_aliases_to_exact_original_chunks_in_selection_orde
         ("institutional_norm", "Explique los requisitos.", ["rule"], "document"),
         ("case_evidence", "Explique el hecho.", ["fact", "document"], "rule"),
         ("historical_response", "Explique el antecedente.", ["antecedent"], "fact"),
-        ("historical_response", "Adjunte el oficio 14.", ["antecedent", "document"], "fact"),
+        # El candidato de esta prueba es un acta, no el oficio solicitado.
+        ("historical_response", "Adjunte el oficio 14.", ["antecedent"], "fact"),
+        ("historical_attachment", "Adjunte el acta 15.", ["historical_evidence"], "fact"),
         ("historical_petition", "Explique lo preguntado.", ["antecedent"], "fact"),
         (
             "historical_attachment", "Adjunte el acta 14.",
@@ -275,6 +277,9 @@ def test_api_allowed_roles_and_local_rejection_share_the_same_contract(
         assessor.assess(inquiry, [source])
     sent = json.loads(calls[0]["input"])["candidates"][0]
     assert sent["allowed_roles"] == expected_roles
+    assert ("document_delivery" in sent["allowed_coverage_uses"].get("document", [])) == (
+        "document" in expected_roles
+    )
     assert "".join(text for _, text in sent["numbered_lines"]) == source["quote"]
     assert "allowed_roles" not in source
 

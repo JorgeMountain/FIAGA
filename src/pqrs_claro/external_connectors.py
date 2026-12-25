@@ -7,6 +7,7 @@ para incorporarse como evidencia trazable del expediente en ``SourceLibrary``.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import threading
@@ -20,6 +21,7 @@ import httpx
 from dotenv import dotenv_values
 
 from .config import ROOT
+from .generation_cache import Versions
 from .models import DomainError
 
 BOGOTA_TZ = timezone(timedelta(hours=-5), "America/Bogota")
@@ -284,6 +286,7 @@ class SecopIIConnector:
         self.endpoint = endpoint
         self.timeout = float(timeout)
         self._http_get = http_get
+        self._validators = Versions(limit=24, ttl=300)
         self._app_token = (os.getenv(_TOKEN_ENV, "") if app_token is None else app_token).strip()
 
     def _get_json(
@@ -300,6 +303,11 @@ class SecopIIConnector:
             and not url.userinfo
         ):
             headers["X-App-Token"] = self._app_token
+        # Revalidar siempre con Socrata, incluso si la consulta se acaba de hacer.
+        key = (self.endpoint, str(httpx.QueryParams(params)))
+        snapshot = self._validators.get(key)
+        if snapshot:
+            headers["If-None-Match"] = snapshot[0]
         for retry in (False, True):
             try:
                 _SOCRATA.acquire(budget)
@@ -317,6 +325,9 @@ class SecopIIConnector:
                     self.endpoint, params=params, headers=headers, timeout=timeout
                 )
                 status = response.status_code
+                if status == 304 and snapshot:
+                    failed = False
+                    return snapshot[1]
                 if status != 200:
                     failed = status == 429 or status >= 500
                     if failed:
@@ -329,6 +340,14 @@ class SecopIIConnector:
                 data = response.json()
                 if not isinstance(data, list) or any(not isinstance(r, dict) for r in data):
                     raise DomainError("SECOP II devolvió una respuesta inesperada.")
+                meta = getattr(response, "headers", {}) or {}
+                tag = meta.get("ETag", "")
+                if (isinstance(tag, str) and re.fullmatch(r'(?:W/)?"[\x21\x23-\x7e]{1,200}"', tag)
+                        and "no-store" not in meta.get("Cache-Control", "").lower()
+                        and len(data) <= 100 and len(json.dumps(data)) <= 256000):
+                    self._validators.store(key, (tag, data))
+                else:
+                    self._validators.discard(key)
                 failed = False
                 return data
             except httpx.TimeoutException as exc:

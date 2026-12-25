@@ -111,7 +111,7 @@ export function createPendingActions({open,close,notice,getCase,onSaved,onRefres
       const remember=()=>drafts.set(key,{note:form.querySelector('#pending-note')?.value||'',choice:form.querySelector('input[name="pending-support"]:checked')?.value||''});
       form.addEventListener('input',remember);form.addEventListener('change',remember);
       const returnToPoint=()=>getCase()?.id===id?decide(requestId,pendingId,action):undefined;
-      form.querySelector('#pending-upload')?.addEventListener('click',()=>{remember();upload(requestId,{description:p.description,onCancel:returnToPoint,onUploaded:returnToPoint});});
+      form.querySelector('#pending-upload')?.addEventListener('click',()=>{remember();upload(requestId,{description:p.description,pendingId:p.id,reviewRevision:row.revision,onCancel:returnToPoint,onUploaded:returnToPoint});});
       form.querySelector('#pending-not-applicable')?.addEventListener('click',()=>{remember();decide(requestId,pendingId,'not_applicable');});
       form.querySelector('#pending-fact')?.addEventListener('click',()=>contribute(row,pendingId));
       bind(form,async()=>{
