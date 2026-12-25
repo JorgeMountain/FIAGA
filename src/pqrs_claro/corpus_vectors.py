@@ -391,7 +391,25 @@ def build_index(corpus_dir, cache_dir=None, *, encoder=None, progress=None, reus
 _FILES = ("vectors.f32", "keys.bin", "groups.json")
 
 
-def _current(corpus_dir, cache_dir):
+def _map_guard(path, size):
+    """Detectar escrituras con igual tamaño y fecha antes de reutilizar un mapa.
+
+    En archivos grandes se leen solo los extremos. Esta señal de invalidación
+    complementa el SHA-256 completo que exige _read_maps al abrir la generación.
+    """
+    edge = 64 * 1024
+    if size <= 2 * edge:
+        return _digest(path)
+    with path.open("rb") as stream:
+        first = stream.read(edge)
+        stream.seek(-edge, os.SEEK_END)
+        last = stream.read(edge)
+    if len(first) != edge or len(last) != edge:
+        raise ValueError("Lectura incompleta del índice.")
+    return hashlib.sha256(first + last).hexdigest()
+
+
+def _current(corpus_dir, cache_dir, *, for_read=True):
     root = Path(corpus_dir) / "vector_index"
     pointer = root / "current.json"
     if not pointer.is_file():
@@ -418,6 +436,13 @@ def _current(corpus_dir, cache_dir):
     sizes = info["total"]
     if sizes < 1 or file_stats[0][0] != sizes * DIM * 4 or file_stats[1][0] != sizes * KEY_BYTES:
         raise ValueError("Tamaño de índice incoherente.")
+    if for_read:
+        # Mantener la misma clave para _maps y _schema, sin cambiar la firma
+        # persistente de los expedientes al actualizar el lector.
+        file_stats = tuple(
+            (*stat, _map_guard(folder / name, stat[0]))
+            for name, stat in zip(_FILES, file_stats, strict=True)
+        )
     signature = (
         folder,
         sizes,
@@ -432,7 +457,7 @@ def _current(corpus_dir, cache_dir):
 def index_signature(corpus_dir, cache_dir=None):
     """Marca económica para invalidar la caché de preparación al publicar un índice."""
     try:
-        status, info, signature = _current(corpus_dir, cache_dir)
+        status, info, signature = _current(corpus_dir, cache_dir, for_read=False)
         if info is None:
             return {"status": status}
         return {
