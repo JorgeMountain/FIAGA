@@ -78,7 +78,19 @@ Tras la corrección se repitió el banco de 51 consultas reales y 22 controles c
 | Mediana | 984 ms | 1.179 ms | 1.105 ms |
 | Percentil 95 | 2.405 ms | 2.564 ms | 2.501 ms |
 
-La última serie tardó un 10,5 % más que el registro previo. Son pasadas separadas sobre la misma generación, sin alternar versiones. La evidencia se mantuvo. Hace falta una comparación alternada para atribuir la diferencia de tiempo al código. Esta prueba ejercita la búsqueda local y no valida el razonamiento del lector.
+La última serie tardó un 10,5 % más que el registro previo. Son pasadas separadas sobre la misma generación, sin alternar versiones. Esta prueba ejercita la búsqueda local y no valida el razonamiento del lector.
+
+### Contraste alternado
+
+Se ejecutó también el banco desde dos procesos independientes sobre la misma generación, alternando qué versión consultaba primero en cada pareja. Se usó `scripts.wave5_eval` con `--trace`, el mismo `--pair-dir` nuevo y lados `--side a` y `--side b`. La comprobación `check_parity` confirmó 73 trazas idénticas, sin llamadas externas.
+
+| Medida | Cierre `f1774cc` | Código del PR `b8cfa74` |
+| --- | ---: | ---: |
+| Total de 73 consultas | 91,51 s | 90,50 s |
+| Mediana | 1.169 ms | 1.181 ms |
+| Percentil 95 | 2.446 ms | 2.526 ms |
+
+El total bajó un 1,1 % y 42 de 73 consultas fueron más rápidas. La mediana de las diferencias por pareja fue de −19,71 ms. La mediana de cada serie y el percentil 95 subieron 13 y 81 ms, respectivamente, antes de redondear. El aumento del 10,5 % en el total no se reprodujo en este contraste. Una sola pareja de recorridos no basta para asegurar que los tiempos se mantendrán en producción.
 
 ## Reproducción con las cinco PQRS conocidas
 
