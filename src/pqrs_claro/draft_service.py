@@ -84,6 +84,22 @@ def _secop_partial_state(request, finding):
     }
 
 
+def _recheck_tables(library, case_id, finding, partial):
+    """Un total se contrasta con la consulta entera, nunca con una fila de ejemplo."""
+    from .tabular_answers import report_for_attachment
+
+    paragraphs = partial["draft"]["paragraphs"]
+    cited = {cid for p in paragraphs for cid in p["cited_chunk_ids"]}
+    for support in finding["supports"]:
+        if support["chunk_id"] in cited and support.get("tabular_query"):
+            report_for_attachment(library, case_id, support)
+            partial["checks"]["local_checks"].append({
+                "code": "tabular_report_verified", "passed": True,
+                "description": "Se reprodujo el informe completo y se cotejaron sus totales. "
+                               "La fila de referencia por sí sola no acredita el agregado.",
+            })
+
+
 class _InputsChanged(Exception):
     """Las entradas dejaron de corresponder al borrador que se está preparando."""
 
@@ -475,6 +491,11 @@ class DraftService:
                         if entry.get("status") == "verified"
                         and entry.get("source_id") in selected_ids
                     ]
+                current = reconciled[finding["request_id"]]
+                if (current.get("secop_lookups") or any(s.get("tabular_query") for s in supports)):
+                    # Un informe reproducible o una ficha identificada no sustituyen
+                    # las líneas que faltan al revisar prosa libre de un parcial.
+                    current.setdefault("citation_locations", [])
             case["allowed_collection_ids"] = self.library.linked_collections(case_id)
             return case, source_run, reconciled, fingerprint, by_chunk
 
@@ -979,18 +1000,19 @@ class DraftService:
                     # de fuentes, nunca a las entradas del redactor ni a su caché.
                     finding.pop("secop_lookups", None)
                     if partial is not None:
+                        _recheck_tables(self.library, case["id"], finding, partial)
                         state = partial
-                        if state["draft"].get("evidence_partial"):
-                            audit = grounding(finding, state["draft"]["paragraphs"])
-                            if audit:
-                                if callable(getattr(engine, "check_partial", None)):
-                                    local, issues = guarded._call(
-                                        "check_partial", (request, finding, state["draft"])
-                                    )
-                                else:
-                                    local, issues = audit.validate([])
-                                state["checks"]["local_checks"].extend(local)
-                                state["checks"]["issues"].extend(issues)
+                        audit = grounding(finding, state["draft"]["paragraphs"])
+                        if audit:
+                            if (not audit.validate()[1]
+                                    and callable(getattr(engine, "check_partial", None))):
+                                local, issues = guarded._call(
+                                    "check_partial", (request, finding, state["draft"])
+                                )
+                            else:
+                                local, issues = audit.validate([])
+                            state["checks"]["local_checks"].extend(local)
+                            state["checks"]["issues"].extend(issues)
                         check_inputs()
                         return result_with_timings()
                     with SqliteSaver.from_conn_string(

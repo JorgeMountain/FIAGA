@@ -19,7 +19,7 @@ from pqrs_claro.corpus_master import CorpusCatalog
 from pqrs_claro.corpus_tabular import extract_corpus_tabular
 from pqrs_claro.corpus_text import open_corpus_text
 from pqrs_claro.draft_engine import _supports
-from pqrs_claro.draft_service import _secop_partial_state
+from pqrs_claro.draft_service import _recheck_tables, _secop_partial_state
 from pqrs_claro.pool_drafts import _draft_result, _source_result
 from pqrs_claro.storage import Conflict
 from pqrs_claro.tabular_answers import attach_tables, report_for_attachment, table_paragraphs
@@ -101,6 +101,19 @@ def test_detailed_listing_also_reports_covered_amount_without_filling_blanks(sam
     assert "$150" not in line["text"]
     result["tabular_result"]["totals"]["value"] = "0"
     assert not table_paragraphs(result)
+
+
+def test_partial_reproduces_report_and_rejects_a_changed_hash(sample):
+    lib, _, _, _ = sample
+    req = _request()
+    finding = attach_tables(lib, req, _finding())
+    state = _secop_partial_state(req, finding)
+    _recheck_tables(lib, "abc", finding, state)
+    assert state["checks"]["local_checks"][0]["code"] == "tabular_report_verified"
+    assert state["checks"]["status"] == "needs_changes"
+    finding["supports"][0]["tabular_query"]["report_hash"] = "0" * 64
+    with pytest.raises(ValueError):
+        _recheck_tables(lib, "abc", finding, _secop_partial_state(req, finding))
 
 
 def test_attaches_only_with_scope_and_recovers_real_sheet_even_without_hits(sample):

@@ -87,6 +87,7 @@ def test_partial_in_review_with_blocking_gaps_and_human_edits(tmp_path, advisory
 
         row = prepare()
         assert writer is None or not writer.calls
+        assert "citation_locations" in row
         _check_paragraphs(row["paragraphs"], row["available_supports"])
         assert any(s["filename"] == "minuta.txt" for s in row["available_supports"])
         assert any(
