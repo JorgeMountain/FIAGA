@@ -994,6 +994,7 @@ dependencies = [
 
 [package.dev-dependencies]
 browser = [
+    { name = "pillow" },
     { name = "playwright" },
 ]
 dev = [
@@ -1036,7 +1037,10 @@ requires-dist = [
 ]
 
 [package.metadata.requires-dev]
-browser = [{ name = "playwright", specifier = "==1.58.0" }]
+browser = [
+    { name = "pillow", specifier = "==12.3.0" },
+    { name = "playwright", specifier = "==1.58.0" },
+]
 dev = [
     { name = "pytest", specifier = "==8.4.2" },
     { name = "reportlab", specifier = ">=4,<5" },

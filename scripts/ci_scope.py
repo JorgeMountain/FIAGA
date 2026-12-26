@@ -40,7 +40,7 @@ def pr_scope(base, head):
         output = subprocess.check_output([
             "git", "diff", "--name-only", "--no-renames", "-z", f"{base}...{head}", "--",
         ])
-    except subprocess.CalledProcessError:
+    except (subprocess.CalledProcessError, OSError):
         print("No se pudo comparar el PR. Se ejecutarán todas las pruebas.", file=sys.stderr)
         return "full"
     return scope_for([os.fsdecode(name) for name in output.split(b"\0") if name])

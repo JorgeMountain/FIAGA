@@ -29,6 +29,14 @@ def test_scope_for(paths, expected):
     assert scope_for(paths) == expected
 
 
+def test_missing_git_selects_full_suite(monkeypatch):
+    def unavailable(*args):
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr(subprocess, "check_output", unavailable)
+    assert pr_scope("base", "head") == "full"
+
+
 def test_pr_scope_uses_whole_branch_and_includes_removed_code(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
 
@@ -62,3 +70,44 @@ def test_markdown_local_links(tmp_path):
         check_file(guide, tmp_path.resolve())
     (tmp_path / "guia.md").write_text("# Inicio")
     check_file(guide, tmp_path.resolve())
+
+
+def test_markdown_fragments_and_repeated_headings(tmp_path):
+    guide = tmp_path / "README.md"
+    guide.write_text(
+        "# Guía de uso\n## Guía de uso\n[Otra](#gu%C3%ADa-de-uso-1)\n"
+        "[Destino](otra.md#1-cómo-empezar)\n", encoding="utf-8",
+    )
+    dest = tmp_path / "otra.md"
+    dest.write_text("## 1. ¿Cómo empezar?", encoding="utf-8")
+    check_file(guide, tmp_path)
+    dest.write_text("~~~text\n## 1. ¿Cómo empezar?\n~~~\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="ancla"):
+        check_file(guide, tmp_path)
+
+
+def test_only_versioned_targets_with_exact_spelling(tmp_path):
+    folder = tmp_path / "docs"
+    folder.mkdir()
+    guide = folder / "README.md"
+    (tmp_path / "Guia.md").write_text("# Inicio")
+    tracked = {"docs", "docs/README.md", "Guia.md"}
+    guide.write_text("[Inicio](../Guia.md) [Carpeta](/docs/)")
+    check_file(guide, tmp_path / "docs" / "..", tracked)
+    guide.write_text("[Inicio](../guia.md)")
+    with pytest.raises(ValueError, match="enlace local"):
+        check_file(guide, tmp_path, tracked)
+    guide.write_text("[Local](../Guia.md)")
+    with pytest.raises(ValueError, match="enlace local"):
+        check_file(guide, tmp_path, tracked - {"Guia.md"})
+
+
+def test_viewer_markdown_paths(tmp_path):
+    viewer = tmp_path / "viewer.html"
+    viewer.write_text("<script>const files = 'a.py @README.md @docs/rag/guia.md'</script>")
+    (tmp_path / "README.md").write_text("# FIAGA")
+    with pytest.raises(ValueError, match="guia.md"):
+        check_file(viewer, tmp_path)
+    (tmp_path / "docs/rag").mkdir(parents=True)
+    (tmp_path / "docs/rag/guia.md").write_text("# RAG")
+    check_file(viewer, tmp_path)

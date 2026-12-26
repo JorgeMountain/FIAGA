@@ -56,15 +56,20 @@ Una eliminación también cuenta. En un cambio de nombre se revisan las dos ruta
 
 | Cambios en el PR | Comprobaciones |
 | --- | --- |
-| Solo guías y documentos de texto admitidos | Formato, lectura y enlaces locales de Markdown |
+| Solo guías, plantillas Markdown de GitHub o informes `medicion-*.json` bajo `docs/` | Lectura, formato, enlaces locales y títulos enlazados en Markdown |
 | Diagramas, imágenes o HTML de documentación, con o sin guías | Las anteriores y las pruebas de diagramas en Chrome sin conexión |
 | Código, pruebas, dependencias, configuración o cualquier otra ruta | Verificación completa de FIAGA, incluidos los diagramas |
+
+El [verificador](scripts/check_docs.py) contrasta las rutas con Git, incluidas las
+mayúsculas y las referencias `@docs/…md` de los visores. Comprueba las anclas de
+encabezados Markdown con `#`. Los enlaces externos quedan fuera de esta prueba.
 
 La [selección de pruebas](scripts/ci_scope.py) usa la suite completa si la comparación
 falla o queda vacía. Para revisar los documentos localmente, ejecuta
 `python scripts/check_docs.py`. Con las dependencias de navegador instaladas,
 `python -m pytest -q -o 'python_files=check_*diagram*_browser.py' tests` ejecuta
-solo las pruebas de diagramas.
+solo las pruebas de diagramas. El grupo `browser` incluye Pillow para validar
+las imágenes. La prueba de descarga comprueba el pseudocódigo publicado.
 
 ## Qué incluir en Git
 

@@ -20,9 +20,6 @@ def test_standalone_diagram_pages():
             assert page.title().strip(), html.name
             assert page.locator("body").inner_text().strip(), html.name
             assert not errors, (html.name, errors)
-            if html.name == "fiaga-flujos.html":
-                published = html.with_name("fiaga-pseudocodigo.txt").read_text("utf-8-sig")
-                assert page.evaluate("allText5()") == published
         browser.close()
 
 
