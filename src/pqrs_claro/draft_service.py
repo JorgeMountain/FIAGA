@@ -9,6 +9,7 @@ from uuid import uuid4
 from langgraph.checkpoint.sqlite import SqliteSaver
 
 from .answer_coverage import DETAIL_POLICY_HASH
+from .claim_grounding import LINE_POLICY, grounding
 from .draft_repair import has_repair_targets
 from .draft_store import DraftStore
 from .evidence_contract import pending_identity
@@ -83,6 +84,22 @@ def _secop_partial_state(request, finding):
     }
 
 
+def _recheck_tables(library, case_id, finding, partial, *, staged=()):
+    """Un total se contrasta con la consulta entera, nunca con una fila de ejemplo."""
+    from .tabular_answers import report_for_attachment
+
+    paragraphs = partial["draft"]["paragraphs"]
+    cited = {cid for p in paragraphs for cid in p["cited_chunk_ids"]}
+    for support in finding["supports"]:
+        if support["chunk_id"] in cited and support.get("tabular_query"):
+            report_for_attachment(library, case_id, support, staged=staged)
+            partial["checks"]["local_checks"].append({
+                "code": "tabular_report_verified", "passed": True,
+                "description": "Se reprodujo el informe completo y se cotejaron sus totales. "
+                               "La fila de referencia por sí sola no acredita el agregado.",
+            })
+
+
 class _InputsChanged(Exception):
     """Las entradas dejaron de corresponder al borrador que se está preparando."""
 
@@ -117,6 +134,22 @@ class _GuardedEngine:
 
     def repair(self, *args):
         return self._call("repair", args)
+
+    def check_partial(self, library, case_id, request, finding, partial, *, staged=()):
+        """Mismos controles en la bandeja y en la preparación por lotes."""
+        _recheck_tables(library, case_id, finding, partial, staged=staged)
+        # Un parcial sin localización no puede heredar el trato de un lector antiguo.
+        draft = partial["draft"]
+        finding.setdefault("citation_locations", [])
+        audit = grounding(finding, draft["paragraphs"])
+        if (not audit.validate()[1]
+                and callable(getattr(self.engine, "check_partial", None))):
+            local, issues = self._call("check_partial", (request, finding, draft))
+        else:
+            local, issues = audit.validate([])
+        partial["checks"]["local_checks"].extend(local)
+        partial["checks"]["issues"].extend(issues)
+        return partial
 
 
 class DraftService:
@@ -474,6 +507,14 @@ class DraftService:
                         if entry.get("status") == "verified"
                         and entry.get("source_id") in selected_ids
                     ]
+                current = reconciled[finding["request_id"]]
+                external = current.get("secop_lookups") or any(
+                    s.get("tabular_query") for s in supports
+                )
+                if external and current.get("citation_locations") is None:
+                    # Un informe reproducible o una ficha identificada no sustituyen
+                    # las líneas que faltan al revisar prosa libre de un parcial.
+                    current["citation_locations"] = []
             case["allowed_collection_ids"] = self.library.linked_collections(case_id)
             return case, source_run, reconciled, fingerprint, by_chunk
 
@@ -506,9 +547,10 @@ class DraftService:
                 if rid in active_ids or rid in target_set:
                     continue
                 cur = all_findings.get(rid)
-                if cur and self._support_signature(r.get("supports")) == self._support_signature(
-                    cur.get("supports")
-                ):
+                if (cur and self._support_signature(r.get("supports"))
+                        == self._support_signature(cur.get("supports"))
+                        and r.get("citation_locations") == cur.get("citation_locations")
+                        and r.get("sufficiency", {}) == cur.get("sufficiency", {})):
                     retained.append(deepcopy(r))
             return retained
         return []
@@ -862,6 +904,7 @@ class DraftService:
             source_checks=deepcopy(finding.get("checks", [])),
             verifications=deepcopy(finding.get("verifications", [])),
             sufficiency=deepcopy(finding.get("sufficiency", {})),
+            citation_locations=deepcopy(finding.get("citation_locations")),
             error=None,
         )
 
@@ -976,7 +1019,9 @@ class DraftService:
                     # de fuentes, nunca a las entradas del redactor ni a su caché.
                     finding.pop("secop_lookups", None)
                     if partial is not None:
-                        state = partial
+                        state = guarded.check_partial(
+                            self.library, case["id"], request, finding, partial
+                        )
                         check_inputs()
                         return result_with_timings()
                     with SqliteSaver.from_conn_string(
@@ -992,6 +1037,7 @@ class DraftService:
                                             if self.settings.procedure_scope_pilot
                                             else DRAFT_VERSION),
                                 "engine_policy": getattr(engine, "cache_key", None),
+                                "line_policy": LINE_POLICY,
                                 "original": case["sha256"],
                             }
                         )

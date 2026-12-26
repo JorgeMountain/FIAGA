@@ -23,6 +23,7 @@ from .answer_coverage import (
     unit_issues,
     validate_units,
 )
+from .claim_grounding import CHECK_LINES, ClaimCheck, grounding
 from .draft_engine import OpenAIDraftEngine, aliased_sufficiency, citation_context
 from .models import DomainError, StrictModel
 from .performance_metrics import metrics_http_client, provider_call
@@ -57,6 +58,7 @@ class _Issue(StrictModel):
 
 
 class _Assessment(StrictModel):
+    claim_checks: list[ClaimCheck] = Field(default_factory=list, max_length=240)
     status: Literal["passed", "needs_changes"]
     issues: list[_Issue] = Field(max_length=60)
     requirement_checks: list[DraftRequirementCheck] = Field(default_factory=list, max_length=64)
@@ -439,6 +441,8 @@ def validate_review_input(request: dict, review: dict) -> dict:
         "request_id": request["id"],
         "paragraphs": normalized_paragraphs,
         "available_supports": deepcopy(sources),
+        **({"citation_locations": deepcopy(review["citation_locations"])}
+           if "citation_locations" in review else {}),
         "facts": deepcopy(facts),
         "pending": deepcopy(pending),
         "coverage_units": validate_units(
@@ -520,6 +524,10 @@ def structural_checks(review: dict) -> tuple[list[dict], list[dict]]:
                     f"El pendiente documental «{pending['description']}» requiere citar el archivo "
                     "correspondiente; una regla o un aporte escrito no sustituyen la copia.",
                 )
+    audit = grounding(review, review["paragraphs"])
+    if audit is not None:
+        _, problems = audit.validate()
+        issues.extend(problems)
     return checks, issues
 
 
@@ -545,6 +553,7 @@ def _context(request: dict, review: dict) -> tuple[dict, dict[str, str]]:
         request, {item["chunk_id"]: item for item in review["available_supports"]}, aliases
     )
     body = context["review"]
+    body.pop("citation_locations", None)
     body["sufficiency"] = aliased_sufficiency(review.get("sufficiency"), aliases)
     body["coverage_units"] = aliased_units(review.get("coverage_units", []), aliases)
     for source in body["available_supports"]:
@@ -647,6 +656,9 @@ class OpenAIReviewEngine:
         # Read the saved prose first, without evidence that could silently repair
         # its referent. The evidence checker must then judge those actual readings.
         context, labels = _context(request, value)
+        audit = grounding(value, value["paragraphs"])
+        if audit is not None:
+            context["statement_review"] = audit.prompt
         context["numbered_detail_paragraphs"] = numbered_detail_paragraphs(
             value["paragraphs"], value["coverage_units"],
         )
@@ -666,7 +678,7 @@ class OpenAIReviewEngine:
                 response = provider_call("review.assess", self.client.responses.parse,
                     model=self.model,
                     instructions=(_PILOT_INSTRUCTIONS
-                                  if self.procedure_scope_pilot else _INSTRUCTIONS),
+                                  if self.procedure_scope_pilot else _INSTRUCTIONS) + CHECK_LINES,
                     input=serialized,
                     text_format=assessment_schema,
                     store=False,
@@ -772,11 +784,16 @@ class OpenAIReviewEngine:
                     "explicarlos; vuelve a comprobar esta versión.",
                 }
             )
+        if audit is not None:
+            checks, detected = audit.validate(result["claim_checks"])
+            local_checks.extend(checks)
+            local_issues.extend(problem for problem in detected if problem not in local_issues)
         issues = [*local_issues, *result["issues"]]
         return {
             "status": "needs_changes" if issues else "passed",
             "issues": issues,
             "local_checks": local_checks,
+            **({"claim_checks": result["claim_checks"]} if audit is not None else {}),
             **({"requirement_checks": result["requirement_checks"]}
                if request.get("request_requirements") else {}),
             **({"unit_checks": result["unit_checks"]} if value["coverage_units"] else {}),

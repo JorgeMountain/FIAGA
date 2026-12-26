@@ -87,6 +87,7 @@ def test_partial_in_review_with_blocking_gaps_and_human_edits(tmp_path, advisory
 
         row = prepare()
         assert writer is None or not writer.calls
+        assert "citation_locations" in row
         _check_paragraphs(row["paragraphs"], row["available_supports"])
         assert any(s["filename"] == "minuta.txt" for s in row["available_supports"])
         assert any(
@@ -121,6 +122,7 @@ def test_pool_partial_with_local_evidence_keeps_gap(engine_and_case):  # noqa: F
     )
     row = engine.initial(case_id)["requests"][0]
     assert "SECOP" in row["gap"]
+    assert "enunciado T1" in row["gap"]
     assert row["secop_lookups"][0]["incomplete"]
     _check_paragraphs(row["paragraphs"], row["sources"])
 
