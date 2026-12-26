@@ -1,0 +1,64 @@
+{
+  "history_complete": false,
+  "previous_radicados": [],
+  "cases": [
+    {
+      "id": "C01",
+      "radicado": "",
+      "original_sha": "",
+      "date": "",
+      "deidentified": false,
+      "question": "",
+      "points": [
+        {
+          "text": "",
+          "criterion": "",
+          "support": "",
+          "flows": ["excel"]
+        }
+      ],
+      "exclude": []
+    },
+    {
+      "id": "C02",
+      "radicado": "",
+      "original_sha": "",
+      "date": "",
+      "deidentified": false,
+      "question": "",
+      "points": [
+        {
+          "text": "",
+          "criterion": "",
+          "support": "",
+          "flows": ["directed"]
+        }
+      ],
+      "exclude": []
+    },
+    {
+      "id": "C03",
+      "radicado": "",
+      "original_sha": "",
+      "date": "",
+      "deidentified": false,
+      "question": "",
+      "points": [
+        {
+          "text": "",
+          "criterion": "",
+          "support": "",
+          "flows": ["turn"],
+          "reserved_sha": ""
+        },
+        {
+          "text": "",
+          "criterion": "",
+          "support": "",
+          "flows": []
+        }
+      ],
+      "exclude": []
+    }
+  ]
+}

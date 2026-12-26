@@ -37,7 +37,46 @@ def test_current_office_only_with_acts():
     assert gap["reason_code"] == "fact_confirmation"
     assert not summary["coverage_complete"]
     assert summary["requirement_checks"][0]["missing_indexes"] == [0]
+    assert summary["evaluated_gaps"][0]["source_chunk_ids"] == ["a"]
     assert not current_office_gap(req, [s], summary, [gap])
+    assert len(summary["evaluated_gaps"]) == 1
+
+
+def test_current_office_indexes_use_evaluated_gaps_not_operational_checks():
+    from pqrs_claro.request_requirements import validate_requirement_checks
+    from pqrs_claro.source_assessment import _SourceSelection
+
+    text = "¿Quién ejerce actualmente el cargo de Rector?"
+    supports = [dict(doc_family="institutional_act", source_id="s", chunk_id="a",
+                     provenance_receipt=dict(origin="institutional_extract"))]
+    requirements = [dict(id="R1", text="Un antecedente"), dict(id="R2", text=text)]
+    req = dict(description=text, request_requirements=requirements)
+    initial = dict(kind="document", description="Falta un anexo", basis="content_gap")
+    summary = dict(
+        coverage_complete=False, request_requirements=requirements, evaluated_gaps=[initial],
+        requirement_checks=[
+            dict(requirement_id="R1", status="pending", missing_indexes=[0],
+                 explanation="Falta un anexo"),
+            dict(requirement_id="R2", status="supported", coverage_indexes=[0],
+                 explanation="Consta el nombramiento"),
+        ],
+    )
+    operational = [dict(reason_code="provenance"), dict(reason_code="validity")]
+    gap = current_office_gap(req, supports, summary, operational)
+    assert gap["linked_chunk_ids"] == ["a"]
+    assert summary["evaluated_gaps"][0] == initial
+    assert summary["evaluated_gaps"][1]["why_unresolved"] == gap["why_unresolved"]
+    assert [r["missing_indexes"] for r in summary["requirement_checks"]] == [[0], [1]]
+    selection = _SourceSelection(
+        status="needs_evidence", summary="Pendientes", missing=summary["evaluated_gaps"],
+        supports=[], warnings=[], requirement_checks=summary["requirement_checks"],
+        coverage=[dict(
+            aspect="Nombramiento", claim="Designación", use="attributed_content",
+            citations=[dict(chunk_id="a", quote="Nombrar")], explanation="Designación",
+            application=dict(status="not_requested", explanation="Acto", uncertainty_indexes=[]),
+        )],
+    )
+    assert len(validate_requirement_checks(req, selection)) == 2
 
 
 def test_copy_can_be_a_conditional_followup():

@@ -35,16 +35,27 @@ def current_office_gap(request, supports, sufficiency, missing):
     if not targeted and len(requirements) == 1:
         targeted.add(requirements[0]["id"])
     msg = "Los actos de vinculación no demuestran la continuidad en la fecha consultada."
-    for check in sufficiency.get("requirement_checks", []):
-        if check["requirement_id"] in targeted and check.get("status") == "supported":
-            check.update(status="pending", explanation=msg, missing_indexes=[len(missing)])
-    sufficiency["coverage_complete"] = False
-    return dict(
+    gap = dict(
         kind="fact", reason_code="fact_confirmation", stage="evidence", basis="content_gap",
         description="Confirmar con la dependencia quién ejercía el cargo en la fecha solicitada.",
         affected_claim="Ejercicio efectivo del cargo en la fecha de la petición.",
-        why_unresolved=msg, linked_source_ids=list(dict.fromkeys(s["source_id"] for s in supports)),
-        linked_chunk_ids=[s["chunk_id"] for s in supports],
+        why_unresolved=msg,
+    )
+    chunks = [s["chunk_id"] for s in supports]
+    affected = [c for c in sufficiency.get("requirement_checks", [])
+                if c["requirement_id"] in targeted and c.get("status") == "supported"]
+    if affected:
+        # missing_indexes addresses the evaluated rows, never the operational
+        # list, which can already include normalized or additional checks.
+        evaluated = sufficiency.setdefault("evaluated_gaps", [])
+        index = len(evaluated)
+        evaluated.append({**gap, "source_chunk_ids": list(chunks)})
+        for check in affected:
+            check.update(status="pending", explanation=msg, missing_indexes=[index])
+    sufficiency["coverage_complete"] = False
+    return dict(
+        **gap, linked_source_ids=list(dict.fromkeys(s["source_id"] for s in supports)),
+        linked_chunk_ids=chunks,
     )
 
 

@@ -5,18 +5,19 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
+from contextlib import ExitStack
 from typing import Any, Literal
 
 from openai import OpenAI, OpenAIError
-from pydantic import Field, ValidationError
+from pydantic import Field, StrictInt, ValidationError
 
 from .config import DEFAULT_SOURCE_SERVICE_TIER
 from .evidence_contract import apply_evidence_contract, requested_delivery_task
 from .information_requests import awaiting_condition
 from .models import DomainError, StrictModel
-from .performance_metrics import metrics_http_client, provider_call
+from .performance_metrics import metrics_http_client, operation, provider_call
 from .request_intent import PENDING_TASK_GUIDANCE
-from .request_requirements import SourceRequirementCheck
+from .request_requirements import RequirementLinks, SourceRequirementCheck
 from .response_scope import RESPONSE_SCOPE_GUIDANCE
 from .source_context import request_for_assessment
 from .source_documents import (
@@ -147,6 +148,48 @@ class _IndependentLocatedSourceSelection(_LocatedSourceSelection):
     hypothesis_verifications: list[_HypothesisVerification] = Field(
         default_factory=list, max_length=64
     )
+
+
+class _LinkedCheck(RequirementLinks):
+    uncertainty_indexes: list[StrictInt] = Field(default_factory=list, max_length=20)
+
+
+class _CompactLocatedSelection(_LocatedSourceSelection):
+    requirement_checks: list[_LinkedCheck] = Field(default_factory=list, max_length=64)
+
+
+class _CompactIndependentSelection(_CompactLocatedSelection):
+    hypothesis_verifications: list[_HypothesisVerification] = Field(
+        default_factory=list, max_length=64
+    )
+
+
+def _expand_checks(selection: _CompactLocatedSelection):
+    """Reuse linked reasoning only. Preserve every index for the normal contract checks."""
+    data = selection.model_dump()
+    for check in data["requirement_checks"]:
+        reasons = []
+        for collection, indexes, field in (
+            ("missing", "missing_indexes", "why_unresolved"),
+            ("uncertainties", "uncertainty_indexes", "why_unresolved"),
+            ("coverage", "coverage_indexes", "explanation"),
+        ):
+            rows = data[collection]
+            for i in check[indexes]:
+                if 0 <= i < len(rows):
+                    reason = rows[i][field].strip() or rows[i].get("description", "").strip()
+                    if reason and reason not in reasons:
+                        reasons.append(reason)
+        text = " ".join(reasons)
+        if not text:
+            raise DomainError("Falta el fundamento vinculado a un inciso de la solicitud.")
+        # Do not truncate a qualification or negation. Keep the full linked rows.
+        if len(text) > 2000:
+            text = "Véanse los fundamentos completos en las entradas vinculadas a este inciso."
+        check["explanation"] = text
+    schema = (_IndependentLocatedSourceSelection
+              if isinstance(selection, _CompactIndependentSelection) else _LocatedSourceSelection)
+    return schema.model_validate(data)
 
 
 def _hypothesis_verification_errors(hypotheses, verifications, selection):
@@ -662,11 +705,12 @@ class OpenAISourceAssessor:
 
     def __init__(
         self, api_key: str, model: str, *, service_tier: str = DEFAULT_SOURCE_SERVICE_TIER,
-        provenance_checker=None,
+        provenance_checker=None, compact_assessment=False,
     ) -> None:
         self.model = model
         self.service_tier = service_tier
         self.provenance_checker = provenance_checker
+        self.compact_assessment = compact_assessment
         self.client = OpenAI(api_key=api_key, timeout=80.0, max_retries=2,
                              http_client=metrics_http_client())
 
@@ -681,6 +725,12 @@ class OpenAISourceAssessor:
         return model_batch(self, payload)
 
     def assess(self, request: dict[str, Any], candidates: list[dict[str, Any]]) -> dict:
+        # Close the active phase even on early rejection, repair or provider error.
+        with ExitStack() as phase:
+            return self._assess(request, candidates, phase)
+
+    def _assess(self, request, candidates, phase: ExitStack):
+        phase.enter_context(operation("sources.prepare"))
         # Defensa previa a la llamada: una falla del filtro de recuperación no debe
         # enviar al proveedor texto de una colección que este caso no puede consultar.
         if any(not source_in_scope(request, source) for source in candidates):
@@ -812,17 +862,32 @@ class OpenAISourceAssessor:
             )
         repair_errors = []
         history = []
-        tier_options = {} if self.service_tier == "default" else {"service_tier": self.service_tier}
+        api_options = {} if self.service_tier == "default" else {"service_tier": self.service_tier}
         response_format = (
             _IndependentLocatedSourceSelection if hypotheses else _LocatedSourceSelection
         )
+        if self.compact_assessment:
+            response_format = (
+                _CompactIndependentSelection if hypotheses else _CompactLocatedSelection
+            )
+            api_options["reasoning"] = {"effort": "low"}
+            instructions += (
+                "\nEn el formato compacto justifica cada inciso directamente en las entradas "
+                "enlazadas de coverage.explanation, missing.why_unresolved o "
+                "uncertainties.why_unresolved. En requirement_checks devuelve el estado y todos "
+                "sus índices, sin repetir la explicación. Resume en una frase. Evita repetir "
+                "en warnings, reason o application lo ya dicho. Conserva condiciones, límites, "
+                "contradicciones, verificaciones y referencias exactas por línea."
+            )
         for attempt in range(2):
+            serialized = _compact_json(payload)
+            phase.close()
             try:
                 response = provider_call("sources.assess", self.client.responses.parse,
                     model=self.model,
-                    **tier_options,
+                    **api_options,
                     instructions=instructions,
-                    input=_compact_json(payload),
+                    input=serialized,
                     text_format=response_format,
                     store=False,
                     truncation="disabled",
@@ -845,6 +910,7 @@ class OpenAISourceAssessor:
                     "OpenAI devolvió una evaluación de fuentes incompleta. Reintenta la búsqueda.",
                     diagnostic("invalid_response_schema", attempts=attempt + 1, history=history),
                 ) from None
+            phase.enter_context(operation("sources.validate"))
             if response.status != "completed" or response.output_parsed is None:
                 raise SourceAnalysisError(
                     "La evaluación de fuentes no terminó; no se aceptó un resultado parcial.",
@@ -854,7 +920,12 @@ class OpenAISourceAssessor:
             remote_selection = parsed.model_dump()
             locations, location_errors = [], []
             verifications = None
-            if isinstance(parsed, _LocatedSourceSelection):
+            if isinstance(parsed, _CompactLocatedSelection):
+                try:
+                    parsed = _expand_checks(parsed)
+                except DomainError as exc:
+                    location_errors = [{"reason": "missing_requirement_basis", "message": str(exc)}]
+            if isinstance(parsed, _LocatedSourceSelection) and not location_errors:
                 values, locations, location_errors = resolve_passages(parsed, candidates_by_alias)
                 if hypotheses:
                     verifications = values.pop("hypothesis_verifications", [])
@@ -902,6 +973,8 @@ class OpenAISourceAssessor:
                         )
             try:
                 if location_errors:
+                    if location_errors[0]["reason"] == "missing_requirement_basis":
+                        raise DomainError(location_errors[0]["message"])
                     raise DomainError(
                         "La IA seleccionó una ubicación de cita no válida. "
                         "No se aceptó el pasaje propuesto."
@@ -931,6 +1004,8 @@ class OpenAISourceAssessor:
                         ),
                     ) from None
                 repair_errors = current_errors
+                phase.close()
+                phase.enter_context(operation("sources.prepare"))
                 payload = {
                     **payload,
                     "citation_repair": {

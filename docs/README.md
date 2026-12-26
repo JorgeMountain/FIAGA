@@ -12,7 +12,7 @@
 | Encontrar el código de una funcionalidad | [Arquitectura y mapa de módulos](arquitectura/ARQUITECTURA.md) · [Visores interactivos](diagramas/README.md) |
 | Entender qué ocurre después de cargar el PDF | [Flujo, turnos y aprobación](flujos/EXPEDIENTE.md) · [Operaciones de expediente](flujos/README.md) |
 | Identificar qué hace la IA y qué comprueba una persona | [Agentes y tareas de IA](agentes/AGENTES.md) · [Clasificación opcional con JEV](agentes/JEV_CLASIFICACION.md) |
-| Rastrear dónde se guarda una decisión | [Bases de datos, relaciones y archivos](bases-de-datos/MODELO.md) |
+| Rastrear dónde se guarda una decisión | [Bases de datos, relaciones y archivos](bases-de-datos/MODELO.md) · [Diseño de consolidación de raíces](bases-de-datos/CONSOLIDACION_RAICES.md) |
 | Investigar cómo se eligió una cita | [Recuperación, tablas y criterios de evidencia](rag/README.md) |
 | Configurar correo o consultar datos externos | [Gmail, SECOP II, SAP y Drive](integraciones/README.md) |
 | Revisar una pantalla o probar una entrega | [Interfaz y casos de regresión](interfaz/README.md) · [Guía de colaboración](../CONTRIBUTING.md) |

@@ -42,6 +42,19 @@ def test_usage_is_recorded_without_content_or_credentials(tmp_path):
     raw = json.dumps(data)
     assert "PRIVATE REQUEST" not in raw and "secret" not in raw
     assert data["events"][0]["cached_input_tokens"] == 400
+    assert data["events"][0]["visible_output_tokens"] == 150
+
+
+@pytest.mark.parametrize("reasoning", [None, True, -1, 201])
+def test_missing_or_inconsistent_breakdown_is_unknown(tmp_path, reasoning):
+    folder(tmp_path)
+    response = reply()
+    response.usage["output_tokens_details"]["reasoning_tokens"] = reasoning
+    with operation("sources", root=tmp_path, case_id="case"):
+        provider_call("sources.assess", lambda **_: response, reasoning={"effort": "PRIVATE"})
+    event = read_metrics(tmp_path, "case")["events"][0]
+    assert event["visible_output_tokens"] is None
+    assert event["requested_reasoning_effort"] is None
 
 
 def test_errors_missing_usage_and_missing_prices_are_not_zero_cost(tmp_path):

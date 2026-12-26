@@ -63,10 +63,10 @@ from .storage import Conflict, now
 
 SOURCE_ANALYSIS_VERSION = 39
 # Version the prompt, schema and validation policy used by a reader checkpoint.
-SOURCE_READER_POLICY_VERSION = 19
+SOURCE_READER_POLICY_VERSION = 20
 # Compatibilidad solo para visualizar resultados terminados. Una política
 # futura debe confirmar expresamente que conserva el contrato de lectura.
-_SAVED_READER_POLICIES = (17, 18, 19)
+_SAVED_READER_POLICIES = (17, 18, 19, 20)
 # Only searches whose catalog includes a bounded edition depend on this policy.
 VALIDITY_PERIOD_POLICY_VERSION = 2
 INTERACTIVE_SEMANTIC_BUDGET_SECONDS = 15
@@ -583,6 +583,8 @@ class SourceService:
                   "independent_ocr_read": getattr(self.settings, "independent_ocr_read",
                                                   Settings.independent_ocr_read),
                   "passage_version": PASSAGE_SELECTION_VERSION}
+        if self.assessor is None and getattr(self.settings, "compact_assessment", False):
+            policy["assessment_profile"] = "compact-low-v1"
         if getattr(self.settings, "ocr_vision_verify", False) or self.ocr_verifier is not None:
             policy["ocr_vision_verify"] = True
         return policy
@@ -1310,6 +1312,7 @@ class SourceService:
                     self.settings.api_key, self.settings.model,
                     service_tier=self.settings.source_service_tier,
                     provenance_checker=getattr(self.library, "provenance_receipt", None),
+                    compact_assessment=getattr(self.settings, "compact_assessment", False),
                 )
             ocr_verifier = self.ocr_verifier
             if (
