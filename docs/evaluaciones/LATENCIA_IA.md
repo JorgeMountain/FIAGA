@@ -6,7 +6,7 @@
 
 Se repitieron los cinco extractos desidentificados de [7C y la Ola 8](corpus/OLA_8.md) en el mismo orden, con las mismas huellas, fechas, banco de exclusión, modelo `gpt-6-luna`, recuperador y generación vectorial custodiada. La rama parte de `f1774cc` e incluye la documentación y CI de `6902a2a`. La serie A incorporó las trazas y conservó las instrucciones, el esquema y el esfuerzo del cierre. La serie B activó dos opciones de piloto.
 
-- `--compact-assessment` pide esfuerzo bajo en la evaluación. El modelo conserva por inciso estado, índices de cobertura, brechas e incertidumbres. Justifica las decisiones en las entradas enlazadas. FIAGA vuelve a construir el campo de explicación a partir de ellas y valida el contrato completo. Conserva los rangos literales por línea, controles de aplicabilidad, hipótesis, contradicciones y la oportunidad de reparar una cita. El tope sigue en 11.000 tokens.
+- En este piloto histórico, `--compact-assessment` también pedía esfuerzo bajo en la evaluación. Tras el [desacople de las opciones](ATRIBUCION_Y_LATENCIA.md), se requieren `--compact-assessment --low-assessment` para reproducir esa combinación. El modelo conserva por inciso estado, índices de cobertura, brechas e incertidumbres. Justifica las decisiones en las entradas enlazadas. FIAGA vuelve a construir el campo de explicación a partir de ellas y valida el contrato completo. Conserva los rangos literales por línea, controles de aplicabilidad, hipótesis, contradicciones y la oportunidad de reparar una cita. El tope sigue en 11.000 tokens.
 - `--low-preanalysis` pide esfuerzo bajo solo al lector inicial. Conserva las páginas, las líneas, el esquema, los tres controles y el límite de 4.000 tokens. Las instrucciones de identificación y clasificación no cambiaron.
 
 Las dos pasadas fueron consecutivas, cada una en un proceso nuevo, con una bandeja nueva por caso, sin añadir soportes, aprobar ni enviar. Los ajustes no se cargan desde el entorno. Los resultados experimentales tienen una política de lectura distinta para impedir la reutilización de evaluaciones entre perfiles. No hubo cambios en el corpus ni en las reglas de recuperación. Las pruebas focalizadas coincidieron en parte con ambas series. Los tiempos de cinco casos conocidos no permiten estimar el rendimiento de otras PQRS.
@@ -100,7 +100,7 @@ Desde el entorno de FIAGA, con el mismo corpus autorizado, credenciales configur
 $a = Join-Path $privado 'habitual'
 $b = Join-Path $privado 'compacto'
 python -m scripts.live_pqrs --plan $plan --baseline $banco --output $a --live
-python -m scripts.live_pqrs --plan $plan --baseline $banco --output $b --live --compact-assessment --low-preanalysis
+python -m scripts.live_pqrs --plan $plan --baseline $banco --output $b --live --compact-assessment --low-assessment --low-preanalysis
 python -m scripts.compare_ia_latency $a $b --output (Join-Path $privado 'comparacion.json')
 ```
 
