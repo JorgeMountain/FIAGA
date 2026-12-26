@@ -14,7 +14,7 @@ from langgraph.graph import END, START, StateGraph
 
 from .draft_engine import OpenAIDraftEngine
 from .draft_graph import build_draft_graph
-from .draft_service import _secop_partial_state
+from .draft_service import _GuardedEngine, _secop_partial_state
 from .evidence_contract import apply_evidence_contract, catalog_audit
 from .identification import OpenAIIdentifier
 from .models import DomainError, Page
@@ -383,7 +383,11 @@ class PoolDrafts:
                     # provisionales solo se muestran en el seguimiento de fuentes.
                     result = _secop_partial_state(request, finding)
                     finding.pop("secop_lookups", None)
-                    if result is None and not finding.get("secop_pending"):
+                    if result is not None:
+                        result = _GuardedEngine(writer, check_scope).check_partial(
+                            self.library, case_id, request, finding, result
+                        )
+                    elif not finding.get("secop_pending"):
                         if draft_graph is None:
                             raise DomainError("Configura la clave de OpenAI para redactar.")
                         policy = getattr(writer, "cache_key", type(writer).__qualname__)

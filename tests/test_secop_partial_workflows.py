@@ -122,6 +122,7 @@ def test_pool_partial_with_local_evidence_keeps_gap(engine_and_case):  # noqa: F
     )
     row = engine.initial(case_id)["requests"][0]
     assert "SECOP" in row["gap"]
+    assert "enunciado T1" in row["gap"]
     assert row["secop_lookups"][0]["incomplete"]
     _check_paragraphs(row["paragraphs"], row["sources"])
 

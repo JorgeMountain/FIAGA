@@ -135,6 +135,22 @@ class _GuardedEngine:
     def repair(self, *args):
         return self._call("repair", args)
 
+    def check_partial(self, library, case_id, request, finding, partial):
+        """Mismos controles en la bandeja y en la preparación por lotes."""
+        _recheck_tables(library, case_id, finding, partial)
+        # Un parcial sin localización no puede heredar el trato de un lector antiguo.
+        draft = partial["draft"]
+        finding.setdefault("citation_locations", [])
+        audit = grounding(finding, draft["paragraphs"])
+        if (not audit.validate()[1]
+                and callable(getattr(self.engine, "check_partial", None))):
+            local, issues = self._call("check_partial", (request, finding, draft))
+        else:
+            local, issues = audit.validate([])
+        partial["checks"]["local_checks"].extend(local)
+        partial["checks"]["issues"].extend(issues)
+        return partial
+
 
 class DraftService:
     def __init__(self, settings, cases, library, sources_service, engine=None):
@@ -492,10 +508,13 @@ class DraftService:
                         and entry.get("source_id") in selected_ids
                     ]
                 current = reconciled[finding["request_id"]]
-                if (current.get("secop_lookups") or any(s.get("tabular_query") for s in supports)):
+                external = current.get("secop_lookups") or any(
+                    s.get("tabular_query") for s in supports
+                )
+                if external and current.get("citation_locations") is None:
                     # Un informe reproducible o una ficha identificada no sustituyen
                     # las líneas que faltan al revisar prosa libre de un parcial.
-                    current.setdefault("citation_locations", [])
+                    current["citation_locations"] = []
             case["allowed_collection_ids"] = self.library.linked_collections(case_id)
             return case, source_run, reconciled, fingerprint, by_chunk
 
@@ -1000,19 +1019,9 @@ class DraftService:
                     # de fuentes, nunca a las entradas del redactor ni a su caché.
                     finding.pop("secop_lookups", None)
                     if partial is not None:
-                        _recheck_tables(self.library, case["id"], finding, partial)
-                        state = partial
-                        audit = grounding(finding, state["draft"]["paragraphs"])
-                        if audit:
-                            if (not audit.validate()[1]
-                                    and callable(getattr(engine, "check_partial", None))):
-                                local, issues = guarded._call(
-                                    "check_partial", (request, finding, state["draft"])
-                                )
-                            else:
-                                local, issues = audit.validate([])
-                            state["checks"]["local_checks"].extend(local)
-                            state["checks"]["issues"].extend(issues)
+                        state = guarded.check_partial(
+                            self.library, case["id"], request, finding, partial
+                        )
                         check_inputs()
                         return result_with_timings()
                     with SqliteSaver.from_conn_string(
