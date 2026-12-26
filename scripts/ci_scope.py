@@ -14,12 +14,14 @@ def file_scope(name):
             return "diagrams"
         if suffix == ".txt":
             return "diagrams" if path.parts[:2] == ("docs", "diagramas") else "docs"
-        if suffix in {".md", ".rst"} or path.match("docs/medicion-*.json"):
+        if suffix in {".md", ".rst"} or path.match("medicion-*.json"):
             return "docs"
     if suffix in {".md", ".rst"} and (
         len(path.parts) == 1
         or path.name == "README.md"
         or path.parent.as_posix() == "tests/browser"
+        or path.parent.as_posix() == ".github/ISSUE_TEMPLATE"
+        or name == ".github/pull_request_template.md"
     ):
         return "docs"
     return "full"

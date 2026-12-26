@@ -10,6 +10,10 @@ from scripts.ci_scope import pr_scope, scope_for
 
 @pytest.mark.parametrize(("paths", "expected"), [
     (["README.md", "docs/ENTREGA.md", "docs/medicion-ola8.json"], "docs"),
+    (["docs/evaluaciones/corpus/medicion-ola8.json", "docs/medicion-ola8.json"], "docs"),
+    ([".github/ISSUE_TEMPLATE/error.md", ".github/pull_request_template.md"], "docs"),
+    ([".github/ISSUE_TEMPLATE/config.yml", "docs/README.md"], "full"),
+    (["docs/evaluaciones/config.json"], "full"),
     (["docs/diagramas/fiaga-flujos.html", "docs/README.md"], "diagrams"),
     (["docs/diagramas/fiaga-pseudocodigo.txt"], "diagrams"),
     (["docs/diagramas/mapa nuevo.png"], "diagrams"),
