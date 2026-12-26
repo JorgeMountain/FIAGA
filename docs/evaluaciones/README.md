@@ -20,4 +20,24 @@ La unidad evaluada en la búsqueda es el pasaje o la referencia anotada. Una cit
 
 Los resultados locales y las capturas de trabajo se guardan en `output/qa/`. Antes de publicar una conclusión, indica la revisión de código, el perfil de la muestra, la variante y las limitaciones. Excluye originales, identificadores privados y archivos de la instalación.
 
+## Duración de las pruebas de software
+
+La [verificación de GitHub](../../CONTRIBUTING.md#pruebas-en-github) distribuye la
+suite de Python por módulos completos. Se compararon dos ejecuciones integrales
+en Windows, desde el primer registro del selector hasta el último trabajo,
+sin la cola previa al arranque.
+
+| Ejecución | Pruebas Python aprobadas | Espera total del flujo | Tiempo acumulado de pytest en Python |
+| --- | ---: | ---: | ---: |
+| [PR 29, un equipo](https://github.com/JorgeMountain/FIAGA/actions/runs/51889575414) | 4.824 | 36 min 40 s | 35 min 55 s |
+| [PR 30, cuatro equipos](https://github.com/JorgeMountain/FIAGA/actions/runs/51896131215) | 4.862 | 13 min 56 s | 40 min 45 s |
+
+La espera bajó un 62 %. Los cuatro grupos aprobaron 690, 1.464, 1.318 y 1.390
+pruebas. La colección conjunta coincidió con la de pytest sin dividir, sin
+omisiones ni duplicados. El grupo más lento tardó 12 min 53 s en pytest.
+La suma del tiempo de los cuatro equipos aumentó. Ambas ejecuciones aprobaron
+también 332 pruebas JavaScript, 16 comprobaciones de aprobación y 17 recorridos
+de Chrome. Son dos observaciones con versiones y cargas de trabajo distintas.
+Estos tiempos miden la verificación de software y excluyen la atención de PQRS.
+
 [Documentación](../README.md) · [Recuperación documental](../rag/README.md) · [Pruebas de código](../../CONTRIBUTING.md)

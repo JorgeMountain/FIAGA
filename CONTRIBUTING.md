@@ -48,6 +48,24 @@ La interfaz es JavaScript modular sin compilación npm. Python y sus herramienta
 usan `scripts/dev-python.ps1`, que carga `.runtime/`. Las dependencias se declaran
 en `pyproject.toml` y las versiones resueltas se conservan en `uv.lock`.
 
+### Pruebas locales por cambio
+
+Para comprobar solo el trabajo de tu rama frente a `origin/main`, actualiza la
+referencia y ejecuta la selección desde la raíz del proyecto.
+
+```powershell
+git fetch origin main
+.\scripts\test.ps1 -Changed
+```
+
+Puedes indicar otra base, por ejemplo `.\scripts\test.ps1 -Changed HEAD` para
+revisar solo el trabajo sin confirmar. El modo local incluye cambios preparados,
+sin preparar y archivos nuevos que Git no ignora. Si no hay diferencias o la
+base es desconocida, se elige la verificación completa. Para consultar el plan
+sin ejecutar las pruebas, usa `.\scripts\dev-python.ps1 -m scripts.ci_scope --local origin/main`.
+La ejecución habitual de `.\scripts\test.ps1` sigue disponible, al igual que
+`.\scripts\test.ps1 tests/test_preanalysis.py` para un archivo concreto.
+
 ### Pruebas en GitHub
 
 Para los PR hacia `main` y `master`, [el flujo de verificación](.github/workflows/fiaga.yml)
@@ -58,7 +76,10 @@ Una eliminación también cuenta. En un cambio de nombre se revisan las dos ruta
 | --- | --- |
 | Solo guías, plantillas Markdown de GitHub o informes `medicion-*.json` bajo `docs/` | Lectura, formato, enlaces locales y títulos enlazados en Markdown |
 | Diagramas, imágenes o HTML de documentación, con o sin guías | Las anteriores y las pruebas de diagramas en Chrome sin conexión |
-| Código, pruebas, dependencias, configuración o cualquier otra ruta | Verificación completa de FIAGA, incluidos los diagramas |
+| Interfaz estática, JavaScript o pruebas de navegador | JavaScript, aprobación, Chrome y pruebas Python del recorrido y sus rutas |
+| Módulos Python con selección definida | Pruebas del área, pruebas que mencionan el módulo y, si corresponde, recorridos en Chrome |
+| Recuperación y evaluación de fuentes (RAG) | Recuperación, selección de citas, requisitos, cobertura, alcance, procedencia e integración |
+| Configuración, permisos, almacenamiento, dependencias, CI, rutas desconocidas o interfaz y backend juntos | Suite completa con Python, JavaScript, aprobación y Chrome |
 
 El [verificador](scripts/check_docs.py) contrasta las rutas con Git, incluidas las
 mayúsculas y las referencias `@docs/…md` de los visores. Comprueba las anclas de
@@ -70,6 +91,30 @@ falla o queda vacía. Para revisar los documentos localmente, ejecuta
 `python -m pytest -q -o 'python_files=check_*diagram*_browser.py' tests` ejecuta
 solo las pruebas de diagramas. El grupo `browser` incluye Pillow para validar
 las imágenes. La prueba de descarga comprueba el pseudocódigo publicado.
+
+El selector acumula los grupos necesarios cuando cambia más de un módulo. Si
+un archivo de pruebas proporciona funciones a otros, se ejecuta la suite completa.
+Los trabajos de Python se distribuyen entre uno y cuatro equipos Windows por
+módulos enteros. El reparto usa pesos estimados y cada grupo registra sus diez
+pruebas más lentas. El arranque y Ruff se comprueban una vez. Solo se descarga el
+modelo semántico o el de OCR en el grupo que lo necesita. La comprobación de
+Python exige que todos los grupos seleccionados terminen correctamente.
+
+Una actualización del mismo PR espera a que termine la ejecución activa. Si
+solo se corrige Markdown documental en un PR interno ya verificado, se comprueban
+los documentos y se puede [reutilizar el resultado](scripts/ci_reuse.py). Se exige
+una ejecución correcta del mismo PR y la misma base, con una huella coincidente
+de todos los demás archivos del árbol de integración. Si falta la constancia,
+cambia el código o falla la consulta, se ejecuta el plan normal del PR.
+
+### Verificación nocturna y manual
+
+El flujo [Verificación de FIAGA](https://github.com/JorgeMountain/FIAGA/actions/workflows/fiaga.yml)
+está programado todos los días a las 02:17 de Colombia (07:17 UTC) sobre `main`.
+También puede iniciarse desde **Actions → Verificación de FIAGA → Run workflow**.
+Ambas modalidades fuerzan la verificación completa sin reutilizar resultados de PR.
+Los trabajos usan datos de prueba en GitHub y modelos públicos. No requieren la
+biblioteca institucional, expedientes reales ni credenciales de servicios de IA.
 
 ## Qué incluir en Git
 
