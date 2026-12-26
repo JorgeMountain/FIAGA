@@ -241,8 +241,10 @@ def source_label(source: dict) -> str:
 
 def grounding(record, paragraphs, *, aliases=None):
     """Resolve only reconciled references of the current point. No fuzzy fallback."""
-    if ("citation_locations" not in record and not record.get("analysis_diagnostic")
-            and not (record.get("sufficiency") or {}).get("coverage")):
+    # Early adapters transported literal coverage without a line contract. An
+    # empty location list or an incomplete current reading must still fail closed.
+    if ("citation_locations" not in record and "analysis_diagnostic" not in record
+            and not (record.get("sufficiency") or {}).get("requirement_checks")):
         return None
     rows = record.get("available_supports", record.get("supports", []))
     sources = {s["chunk_id"]: s for s in rows}

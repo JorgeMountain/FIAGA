@@ -71,6 +71,17 @@ def test_location_must_match_literal_source_and_must_be_unique(damage):
     assert structural_checks(row)[1][0]["code"] == "missing_passage"
 
 
+def test_readers_with_diagnostics_or_inciso_checks_cannot_omit_locations():
+    row = record(True)
+    del row["citation_locations"]
+    for diagnostic in ({}, None, {"code": "validated"}):
+        audit = grounding(dict(row, analysis_diagnostic=diagnostic), row["paragraphs"])
+        assert audit.validate([verdict()])[1][0]["code"] == "missing_passage"
+    row["sufficiency"]["requirement_checks"] = [{"status": "supported"}]
+    audit = grounding(row, row["paragraphs"])
+    assert audit.validate([verdict()])[1][0]["code"] == "missing_passage"
+
+
 def test_paragraph_cannot_borrow_another_paragraphs_manual_source_or_fact():
     row = record(True)
     row["available_supports"].append(reviews.support(

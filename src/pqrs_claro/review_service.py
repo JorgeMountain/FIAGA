@@ -514,7 +514,9 @@ class ReviewService:
                     plan = {}
                 supports = self._supports(request, finding, chunks)
                 locations = deepcopy(finding.get("citation_locations"))
-                if locations is None and finding.get("analysis_diagnostic"):
+                if locations is None and (
+                    "analysis_diagnostic" in finding or "citation_locations" in finding
+                ):
                     locations = []
                 if "coverage_units" in plan:
                     coverage_units = validate_units(

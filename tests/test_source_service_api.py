@@ -431,8 +431,9 @@ def test_legacy_saved_read_requires_new_context_and_coverage_policy(source_app, 
 
 
 def test_legacy_reader_compatibility_only_applies_to_matching_terminal_views():
-    policy = dict(reader_version=20, reader="a", independent_ocr_read=True, passage_version=3)
-    saved = dict(policy, reader_version=19)
+    version = source_service.SOURCE_READER_POLICY_VERSION
+    policy = dict(reader_version=version, reader="a", independent_ocr_read=True, passage_version=3)
+    saved = dict(policy, reader_version=version - 1)
     run = dict(status="ready", reader_policy=saved)
     matches = source_service._matches_reader
     assert matches(run, policy, viewing_saved=True)
@@ -440,11 +441,11 @@ def test_legacy_reader_compatibility_only_applies_to_matching_terminal_views():
     assert not matches(run, policy)
     assert not matches(dict(run, status="running"), policy, viewing_saved=True)
     for changed in (dict(reader="b"), dict(independent_ocr_read=False),
-                    dict(passage_version=4), dict(reader_version=21)):
+                    dict(passage_version=4), dict(reader_version=version + 1)):
         assert not matches(run, {**policy, **changed}, viewing_saved=True)
 
 
-@pytest.mark.parametrize("previous_version", [10, 12, 14, 15, 16, 17, 18, 19])
+@pytest.mark.parametrize("previous_version", [10, 12, 14, 15, 16, 17, 18, 19, 20])
 def test_saved_reader_results_stay_visible_without_reusing_them_for_new_work(
     source_app, pdf_bytes, monkeypatch, previous_version,
 ):
