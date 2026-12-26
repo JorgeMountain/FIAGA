@@ -92,13 +92,15 @@ def test_one_call_and_private_titles_follow_renumbered_requests(tmp_path):
             projection = graph.get_state(config).values
             assert projection["ra_titles"] == records
             assert projection["identification"] == case["identification"]
-        assert search_titles(case, records) == {
+        expected_titles = {
             "P1": "Registro 43 · Expresión auxiliar",
             "P2": "Oportunidad · Expresión auxiliar",
         }
-        assert "Indicación a omitir" not in str(records)
-        assert "703" not in str(records)
-        assert "https://" not in str(records)
+        # La firma puede contener «703» por azar. Comprobar los títulos completos
+        # antes de que search_titles descarte entradas con una firma inválida.
+        assert all(set(row) == {"title", "signature"} for row in records.values())
+        assert {key: row["title"] for key, row in records.items()} == expected_titles
+        assert search_titles(case, records) == expected_titles
         assert case["identification"]["requests"][0]["source_refs"][0]["quote"] == _LINES[1]
         assert case["identification"]["requests"][1]["parent_id"] == "P1"
         _assert_public(case)

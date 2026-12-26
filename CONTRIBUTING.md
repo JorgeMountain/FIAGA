@@ -48,6 +48,29 @@ La interfaz es JavaScript modular sin compilación npm. Python y sus herramienta
 usan `scripts/dev-python.ps1`, que carga `.runtime/`. Las dependencias se declaran
 en `pyproject.toml` y las versiones resueltas se conservan en `uv.lock`.
 
+### Pruebas en GitHub
+
+Para los PR hacia `main` y `master`, [el flujo de verificación](.github/workflows/fiaga.yml)
+evalúa todos los archivos modificados desde el antepasado común de las ramas.
+Una eliminación también cuenta. En un cambio de nombre se revisan las dos rutas.
+
+| Cambios en el PR | Comprobaciones |
+| --- | --- |
+| Solo guías, plantillas Markdown de GitHub o informes `medicion-*.json` bajo `docs/` | Lectura, formato, enlaces locales y títulos enlazados en Markdown |
+| Diagramas, imágenes o HTML de documentación, con o sin guías | Las anteriores y las pruebas de diagramas en Chrome sin conexión |
+| Código, pruebas, dependencias, configuración o cualquier otra ruta | Verificación completa de FIAGA, incluidos los diagramas |
+
+El [verificador](scripts/check_docs.py) contrasta las rutas con Git, incluidas las
+mayúsculas y las referencias `@docs/…md` de los visores. Comprueba las anclas de
+encabezados Markdown con `#`. Los enlaces externos quedan fuera de esta prueba.
+
+La [selección de pruebas](scripts/ci_scope.py) usa la suite completa si la comparación
+falla o queda vacía. Para revisar los documentos localmente, ejecuta
+`python scripts/check_docs.py`. Con las dependencias de navegador instaladas,
+`python -m pytest -q -o 'python_files=check_*diagram*_browser.py' tests` ejecuta
+solo las pruebas de diagramas. El grupo `browser` incluye Pillow para validar
+las imágenes. La prueba de descarga comprueba el pseudocódigo publicado.
+
 ## Qué incluir en Git
 
 Incluye código, pruebas, documentación, recursos públicos de interfaz con su

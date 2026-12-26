@@ -2,11 +2,19 @@
 
 import httpx
 from check_fiaga_pool_browser import serve
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import Page, expect, sync_playwright
 from test_source_service_api import upload_source
 
 from pqrs_claro.config import Settings
 from pqrs_claro.unified_app import create_unified_app
+
+
+def open_library(page: Page, url: str) -> None:
+    page.goto(url)
+    expect(page.get_by_role("heading", name="Recepción de solicitudes")).to_be_visible()
+    expect(page.locator("#actor")).to_have_value("admin")
+    page.locator(".resources summary").click()
+    page.get_by_role("link", name="Biblioteca de fuentes").click()
 
 
 def test_edit_and_filter_catalog_by_labels(tmp_path, monkeypatch):
@@ -21,11 +29,7 @@ def test_edit_and_filter_catalog_by_labels(tmp_path, monkeypatch):
         page = browser.new_page(viewport={"width": 1280, "height": 900})
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
-        page.goto(url)
-        expect(page.get_by_role("heading", name="Recepción de solicitudes")).to_be_visible()
-        expect(page.locator("#actor")).to_have_value("admin")
-        page.locator(".resources summary").click()
-        page.get_by_role("link", name="Biblioteca de fuentes").click()
+        open_library(page, url)
         cards = page.locator("article.library-source")
         expect(cards).to_have_count(2)
         guide = cards.filter(has_text="Guía de aspirantes")
@@ -113,9 +117,7 @@ def test_library_period_filter_unifies_legacy_and_canonical_options(tmp_path, mo
         page = browser.new_page(viewport={"width": 1280, "height": 900})
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
-        page.goto(url)
-        page.locator(".resources summary").click()
-        page.get_by_role("link", name="Biblioteca de fuentes").click()
+        open_library(page, url)
         cards = page.locator("article.library-source")
         expect(cards).to_have_count(4)
 

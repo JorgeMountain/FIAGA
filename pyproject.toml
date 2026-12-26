@@ -41,6 +41,7 @@ dependencies = [
 
 [dependency-groups]
 browser = [
+    "pillow==12.3.0",
     "playwright==1.58.0",
 ]
 dev = ["pytest==8.4.2", "ruff>=0.12,<1", "reportlab>=4,<5"]
