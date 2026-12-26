@@ -1,4 +1,4 @@
-"""Repetición en sombra del lector en cuatro perfiles, sobre una bandeja privada congelada."""
+"""Repetición en sombra del lector sobre una bandeja privada congelada."""
 
 from __future__ import annotations
 
@@ -32,6 +32,18 @@ from scripts.retrieval_rubric import latency
 PROFILES = {"A": (False, False), "B": (True, False), "C": (False, True), "D": (True, True)}
 # Rotar la primera consulta y el predecesor inmediato de cada perfil.
 ORDERS = ("ABDC", "BCAD", "CDBA", "DACB")
+
+
+def profile_orders(profiles):
+    """Balancear la posición de cada variante, preservando el diseño original de cuatro."""
+    sequence = "".join(profiles)
+    if (not sequence or len(set(sequence)) != len(sequence)
+            or not set(sequence) <= PROFILES.keys()):
+        raise ValueError("Seleccione perfiles distintos de A, B, C y D.")
+    if len(sequence) == 4:
+        mapping = str.maketrans("ABCD", sequence)
+        return tuple(order.translate(mapping) for order in ORDERS)
+    return tuple(sequence[i:] + sequence[:i] for i in range(len(sequence)))
 
 
 def matches_category(library, row, original):
@@ -84,7 +96,7 @@ def inputs(run, settings):
     manifest, cases = real_cases(run, audit(run, settings))
     if (manifest.get("frozen_assessments") is not True
             or any(manifest.get(k, False) is not False for k in (
-                "compact_assessment", "low_preanalysis", "adaptive_assessment",
+                "compact_assessment", "low_assessment", "low_preanalysis", "adaptive_assessment",
                 "adaptive_preanalysis"))
             or manifest["model"] != settings.model
             or manifest["source_service_tier"] != settings.source_service_tier):
@@ -183,9 +195,11 @@ def replay(settings, folder, number, profile, frozen, library, payloads):
     finally:
         reader.close()
     calls = [e for e in read_metrics(folder, key)["events"] if e["operation"] == "sources.assess"]
-    if not calls or any(e["requested_reasoning_effort"] != ("low" if low else None)
-                        for e in calls):
-        raise ValueError("Faltan mediciones o cambió el esfuerzo de razonamiento.")
+    if not calls or any(
+        e.get("requested_compact_assessment") is not compact
+        or e["requested_reasoning_effort"] != ("low" if low else None) for e in calls
+    ):
+        raise ValueError("Faltan mediciones o cambió el esquema o el esfuerzo de razonamiento.")
     times = dict(seconds=seconds, calls=len(calls), failed=int(result is None),
                  provider_s=round(sum(c["seconds"] for c in calls), 6))
     for k in (*TOKENS, "http_attempts", "http_retries"):
@@ -193,37 +207,50 @@ def replay(settings, folder, number, profile, frozen, library, payloads):
     return times, result
 
 
-def run_lab(settings, folder, frozen):
+def run_lab(settings, folder, frozen, profiles=tuple(PROFILES)):
+    orders = profile_orders(profiles)
     rows = []
     for number, (entry, library) in enumerate(frozen, 1):
         question = entry["inputs"]["request"]
         reference, contract = score(question, entry["reference"])
-        row = {"reference": reference, "profiles": {}}
+        order = orders[(number - 1) % len(orders)]
+        row = {"reference": reference, "profiles": {}, "order": order}
         payloads = set()
-        for profile in ORDERS[(number - 1) % len(ORDERS)]:
+        contracts = {}
+        for profile in order:
             times, result = replay(settings, folder, number, profile, entry, library, payloads)
             if result is None:
                 flags, quality = ["assessment_failed"], None
             else:
                 quality, other = score(question, result)
+                contracts[profile] = other
                 flags = compare_scores(contract, other)
                 if quality["invalid"] or reference["invalid"]:
                     flags.append("invalid_citations_or_links")
             row["profiles"][profile] = dict(times=times, quality=quality, flags=flags)
             print(number, profile, times["seconds"], "s", len(flags), flush=True)
+        if "A" in profiles:
+            for profile, trial in row["profiles"].items():
+                trial["flags_vs_A"] = (
+                    compare_scores(contracts["A"], contracts[profile])
+                    if "A" in contracts and profile in contracts else ["assessment_failed"]
+                )
         rows.append(row)
     summary = {}
-    for profile in PROFILES:
+    for profile in profiles:
         values = [row["profiles"][profile] for row in rows]
         times = [v["times"] for v in values]
         summary[profile] = dict(
             **totals(times), **latency([t["seconds"] * 1000 for t in times]),
+            compact_assessment=PROFILES[profile][0], low_assessment=PROFILES[profile][1],
             quality=(totals([v["quality"] for v in values])
                      if all(v["quality"] is not None for v in values) else None),
             alerts=Counter(f for v in values for f in v["flags"]),
         )
+        if "A" in profiles:
+            summary[profile]["alerts_vs_A"] = Counter(f for v in values for f in v["flags_vs_A"])
     return {"rows": rows, "profiles": summary, "reference": totals([r["reference"] for r in rows]),
-            "review_required": any(v["alerts"] for v in summary.values())}
+            "review_required": any(v["alerts"] or v.get("alerts_vs_A") for v in summary.values())}
 
 
 def main():
@@ -231,7 +258,14 @@ def main():
     parser.add_argument("reference", type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--live", action="store_true")
+    parser.add_argument("--profiles", nargs="+", choices=tuple(PROFILES), default=tuple(PROFILES),
+                        help="A habitual, B compacto, C esfuerzo bajo, D compacto y bajo. "
+                             "Use --profiles A B para aislar el esquema sin esfuerzo bajo.")
     args = parser.parse_args()
+    try:
+        profile_orders(args.profiles)
+    except ValueError as exc:
+        parser.error(str(exc))
     settings = Settings.load()
     folder = args.output.resolve()
     if any(folder.is_relative_to(p.resolve()) for p in (
@@ -245,7 +279,7 @@ def main():
     if not settings.api_key:
         parser.error("Falta la configuración del proveedor.")
     folder.mkdir(parents=True)
-    report = run_lab(settings, folder, frozen)
+    report = run_lab(settings, folder, frozen, args.profiles)
     if manifest["index"] != index_signature(settings.resolved_corpus_dir,
                                             settings.data_dir / "semantic"):
         raise ValueError("Cambió el índice del piloto.")

@@ -1041,7 +1041,8 @@ class ReviewService:
                 )
             from .review_engine import structural_checks, validate_review_input
 
-            _, issues = structural_checks(validate_review_input(row["request_snapshot"], row))
+            request = row["request_snapshot"]
+            _, issues = structural_checks(validate_review_input(request, row), request=request)
             if issues:
                 raise Conflict("Corrige las citas y resoluciones de esta versión antes de aprobar.")
             case = self.cases.get(case_id)

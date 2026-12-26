@@ -92,8 +92,9 @@ def _current(state: ReviewState) -> None:
 
 def _approval_ready(state: ReviewState) -> bool:
     assessment = state["assessment"]
-    _, issues = structural_checks(validate_review_input(state["request"], state["review"]))
-    audit = grounding(state["review"], state["review"]["paragraphs"])
+    request = state["request"]
+    _, issues = structural_checks(validate_review_input(request, state["review"]), request=request)
+    audit = grounding(state["review"], state["review"]["paragraphs"], request=request)
     if audit is not None:
         issues.extend(audit.validate(assessment.get("claim_checks", []))[1])
     issues.extend(draft_requirement_issues(state["request"], assessment, state["review"]))
@@ -141,8 +142,9 @@ def build_review_graph(engine: ReviewEngine, checkpointer: Any):
             raise DomainError("El motor devolvió una comprobación inválida.") from None
         # Defensa independiente del proveedor: aunque sugiera passed, una respuesta
         # vacía, sin citas vigentes o con pendientes abiertos no puede llegar a aprobar.
-        local, issues = structural_checks(state["review"])
-        audit = grounding(state["review"], state["review"]["paragraphs"])
+        request = state["request"]
+        local, issues = structural_checks(state["review"], request=request)
+        audit = grounding(state["review"], state["review"]["paragraphs"], request=request)
         if audit is not None:
             line_checks, line_issues = audit.validate(assessment["claim_checks"])
             local.extend(line_checks)

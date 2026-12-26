@@ -49,8 +49,34 @@ def normal():
 def adaptive(rows, count=1):
     return latency._measured_phase(
         rows, "sources", {"adaptive_assessment": True},
-        "compact_assessment", "adaptive_assessment", count,
+        "low_assessment", "adaptive_assessment", count,
     )
+
+
+@pytest.mark.parametrize("compact", [False, True])
+@pytest.mark.parametrize("low", [False, True])
+def test_fixed_pilot_checks_both_profile_dimensions_per_attempt(compact, low):
+    settings = dict(compact_assessment=compact, low_assessment=low)
+    rows = events() if low else normal()
+    rows[1]["requested_compact_assessment"] = compact
+    args = "sources", settings, "low_assessment", "adaptive_assessment", 1
+    measured = latency._measured_phase(rows, *args)
+    assert measured["low_calls"] == int(low)
+    rows[1]["requested_compact_assessment"] = not compact
+    with pytest.raises(ValueError, match="esquema"):
+        latency._measured_phase(rows, *args)
+    del rows[1]["requested_compact_assessment"]
+    with pytest.raises(ValueError, match="esquema"):
+        latency._measured_phase(rows, *args)
+
+
+def test_historical_compact_pilot_requested_both_options():
+    manifest = {"compact_assessment": True}
+    args = "sources", manifest, "low_assessment", "adaptive_assessment", 1
+    assert latency._measured_phase(events(), *args)["low_calls"] == 1
+    with pytest.raises(ValueError, match="perfil"):
+        latency._measured_phase(normal(), *args)
+    assert "low_assessment" not in manifest
 
 
 def test_mixed_routes_include_repairs_and_cache_without_billing_or_timing_twice():

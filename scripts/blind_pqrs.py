@@ -145,7 +145,8 @@ def freeze(packet, baseline, previous, output, revision, *, check=False, series=
                 or manifest.get("compact_assessment") is not False
                 or manifest.get("low_preanalysis") is not False
                 or any(manifest.get(k, False) is not False for k in (
-                    "adaptive_assessment", "adaptive_preanalysis", "frozen_assessments"
+                    "low_assessment", "adaptive_assessment", "adaptive_preanalysis",
+                    "frozen_assessments"
                 ))
                 or _sha(series / "plan.json") != seal["plan"]
             ):

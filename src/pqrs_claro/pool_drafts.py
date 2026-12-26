@@ -28,7 +28,7 @@ from .ra_titles import search_titles
 from .request_intent import classify_request_intent
 from .secop_listing import confirmed_receipt
 from .secop_preparation import AutomaticSecop, _references, is_constancia, request_text
-from .source_assessment import OpenAISourceAssessor
+from .source_assessment import OpenAISourceAssessor, assessment_options
 from .source_context import build_source_requests
 from .source_graph import build_source_graph
 from .source_library import digest
@@ -244,7 +244,8 @@ class PoolDrafts:
                 )
                 assessor = _provider(
                     stack, self.sources.assessor, self.settings, OpenAISourceAssessor,
-                    service_tier=self.settings.source_service_tier)
+                    service_tier=self.settings.source_service_tier,
+                    **assessment_options(self.sources.settings))
                 writer = self.drafts.engine
                 if writer is None and self.settings.api_key:
                     writer = _provider(stack, writer, self.settings, OpenAIDraftEngine,

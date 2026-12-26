@@ -51,6 +51,7 @@ def test_selective_runs_also_cover_the_isolated_profiles():
     assert "tests/test_assessment_guard.py" in rag
     assert "tests/test_evidence_selection.py" in rag
     assert "tests/test_claim_grounding.py" in rag
+    assert "tests/test_claim_attribution.py" in rag
     assert "tests/test_adaptive_preanalysis.py" in reading
     assert "tests/test_compare_ia_latency.py" in set(rag) & set(reading)
 

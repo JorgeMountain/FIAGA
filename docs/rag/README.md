@@ -12,4 +12,6 @@ FIAGA busca pasajes para cada petición y conserva su procedencia para que una p
 
 Para reproducir un problema sin documentos reales, empieza por el [banco de pruebas ficticio](../evaluaciones/BENCHMARK_RAG.md). La [guía de medición](../evaluaciones/README.md) distingue esa prueba del control privado de 73 consultas.
 
+La [decisión sobre GraphRAG](INFORME_GRAPHRAG_FIAGA.md) pospone el índice adicional. Consulta la [auditoría de enlaces](../evaluaciones/ENLACES_EXISTENTES.md) y los [resultados de atribución y latencia](../evaluaciones/ATRIBUCION_Y_LATENCIA.md).
+
 [Documentación](../README.md) · [Fuentes externas](../integraciones/README.md) · [Modelo de datos](../bases-de-datos/MODELO.md)

@@ -141,7 +141,7 @@ class _GuardedEngine:
         # Un parcial sin localización no puede heredar el trato de un lector antiguo.
         draft = partial["draft"]
         finding.setdefault("citation_locations", [])
-        audit = grounding(finding, draft["paragraphs"])
+        audit = grounding(finding, draft["paragraphs"], request=request)
         if (not audit.validate()[1]
                 and callable(getattr(self.engine, "check_partial", None))):
             local, issues = self._call("check_partial", (request, finding, draft))

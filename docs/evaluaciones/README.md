@@ -16,6 +16,8 @@ La unidad evaluada en la búsqueda es el pasaje o la referencia anotada. Una cit
 - [Perfil de latencia y resultados comparados](LATENCIA_IA.md). Tiempos, consumo, cobertura y condiciones de activación.
 - [Perfil adaptativo en modo de prueba](PERFIL_ADAPTATIVO.md). Cuatro variantes con evidencia congelada, cinco PQRS en vivo y 73 consultas alternadas.
 - [Selección de evidencias y verificación del borrador](EVIDENCIA_ESTABLE.md). Dos repeticiones en vivo, cotejo por enunciado y paridad del banco de 73 consultas.
+- [Atribución y latencia](ATRIBUCION_Y_LATENCIA.md). Revisión de parciales y comparación del esquema compacto manteniendo el esfuerzo habitual.
+- [Auditoría de enlaces existentes](ENLACES_EXISTENTES.md). Inventario y viabilidad de filtrar referencias masivas por año o rol.
 - [Evaluación ciega](MUESTRA_CIEGA.md) y [plantilla de la cohorte](muestra-ciega.json). Se reservan de tres a cinco radicados inéditos.
 - [Latencia de RA32](latencia-ra32.md) y [validación previa al traslado](validacion-ra-33.md). Mediciones de la biblioteca local.
 - [Pruebas e informes de etapas anteriores](../historico/README.md). Resultados fechados, pilotos y decisiones conservadas.

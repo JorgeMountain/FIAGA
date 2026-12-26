@@ -225,6 +225,32 @@ def quoted(text):
     return values
 
 
+def test_request_quote_does_not_inflate_documentary_transcriptions(tmp_path):
+    old = quoted("Según el oficio «Otra línea». La solicitud pide «Pregunta privada».")
+    row = old["review"]["requests"][0]
+    row["case_id"] = "ejemplo"
+    request = old["identified"]["identification"]["requests"][0]
+    ref = request["source_refs"][0]
+    row["request_snapshot"] = dict(**request, case_id=row["case_id"], context=dict(
+        origin="same_petition", target_request_id="P1", document_context=dict(
+            purpose="scope_only_not_evidence", origin="original_petition", status="available",
+            question_ranges=[dict(page=1, line_start=1, line_end=1, request_id="P1")],
+            excerpts=[dict(**ref, method="native", needs_review=False)],
+            unverified_request_reference_count=0,
+        ),
+    ))
+    new = deepcopy(old)
+    new["review"]["requests"][0]["paragraphs"][0]["text"] = (
+        "Según el oficio «Otra línea». La solicitud pide «Otra línea»."
+    )
+    result = compare(tmp_path, new, old)
+    assert result["before"]["draft_quotes"] == result["before"]["draft_quotes_in_lines"] == 1
+    assert result["before"]["request_quotes"] == 1
+    assert "1.request_quotes_changed" in result["flags"]
+    assert "after.1.invalid_request_quote" in result["flags"]
+    assert "privada" not in json.dumps(result)
+
+
 def test_all_transcriptions_in_order_and_minimal_space_normalization(tmp_path):
     original = quoted('«Otra línea» y “Otra línea”. "Otra línea". ‘Otra línea’. \'Otra línea\'.')
     new = quoted('«Otra\tlínea» y “Otra línea”. "Otra línea". ‘Otra línea’. \'Otra línea\'.')

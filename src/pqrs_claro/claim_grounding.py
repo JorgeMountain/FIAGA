@@ -9,10 +9,11 @@ from typing import Literal
 
 from pydantic import Field
 
+from .claim_attribution import Attribution, local_attributions
 from .models import StrictModel
 from .source_sufficiency import coverage_uses
 
-LINE_POLICY = 1
+LINE_POLICY = 2
 
 WRITE_LINES = """
 Cuando haya authorized_passages, usa exclusivamente esos pasajes para afirmar hechos
@@ -34,7 +35,11 @@ las afirmaciones están respaldadas, con los passage_ids exactos que lo acredita
 explicación breve. Si una falla usa unsupported, contradicted o uncertain. Marca limitation
 con passage_ids vacío exclusivamente para una cautela o gestión pendiente sin afirmar
 hechos externos. Un aporte escrito solo respalda lo expresamente aportado, nunca una
-cita documental. Sin statement_review devuelve claim_checks vacío.
+cita documental. Verifica solo los identificadores de statements. Los enunciados de
+verified_context ya se cotejaron localmente. El alcance expresa lo solicitado, no
+certifica que ocurrió. Una cautela de FIAGA no confirma identidad, consulta externa,
+ejecución ni entrega. Ningún enunciado contextual respalda hechos de otro enunciado.
+Sin statement_review devuelve claim_checks vacío.
 """
 
 
@@ -160,6 +165,7 @@ _MESSAGES = {
     "number_outside_lines": "Verifica la cifra, fecha o identificador contra las líneas citadas.",
     "claim_incomplete": "Falta un cotejo unívoco del enunciado con sus referencias.",
     "claim_unverified": "Hay una afirmación sin respaldo suficiente en las líneas seleccionadas.",
+    "scope_unverified": "El alcance indicado no se pudo contrastar con las líneas de la petición.",
 }
 
 
@@ -167,20 +173,31 @@ _MESSAGES = {
 class Grounding:
     passages: dict
     statements: list
+    local: dict[str, Attribution]
+
+    @property
+    def needs_model(self):
+        return len(self.local) < len(self.statements)
 
     @property
     def prompt(self):
-        cited = {p for s in self.statements for p in s["allowed_passage_ids"]}
+        remaining = [s for s in self.statements if s["statement_id"] not in self.local]
+        cited = {p for s in remaining for p in s["allowed_passage_ids"]}
+        context = [
+            dict(paragraph_index=s["paragraph_index"], origin=entry.code, text=s["text"])
+            for s in self.statements
+            if (entry := self.local.get(s["statement_id"])) and not entry.error
+        ]
         return {"passages": {k: v for k, v in self.passages.items() if k in cited},
-                "statements": self.statements}
+                "statements": remaining, **({"verified_context": context} if context else {})}
 
     def validate(self, verdicts=None):
         """Use structural checks alone before IA, then require every semantic verdict."""
         checks, issues = [], []
         by_id = {item["statement_id"]: item for item in verdicts or []}
-        expected = Counter(t["statement_id"] for t in self.statements)
+        expected = {t["statement_id"] for t in self.statements} - self.local.keys()
         counts = Counter(item["statement_id"] for item in verdicts or [])
-        if verdicts is not None and counts.keys() - expected.keys():
+        if verdicts is not None and counts.keys() - expected:
             issues.append(dict(code="claim_incomplete", description=_MESSAGES["claim_incomplete"],
                                paragraph_index=None))
         for statement in self.statements:
@@ -188,10 +205,17 @@ class Grounding:
             number = statement["paragraph_index"]
             text = statement["text"]
             refs = statement["allowed_passage_ids"]
-            reason = _problem(text, [self.passages[p] for p in refs])
+            local = self.local.get(sid)
+            reason = local.error if local else _problem(text, [self.passages[p] for p in refs])
             selected = []
             detail = ""
-            if verdicts is not None and not reason:
+            if local:
+                if not refs:
+                    reason = "missing_passage"
+                elif local.passage_id:
+                    selected = [local.passage_id]
+                    reason = _problem(text, [self.passages[local.passage_id]])
+            elif verdicts is not None and not reason:
                 verdict = by_id.get(sid) or {}
                 selected = verdict.get("passage_ids", [])
                 status = verdict.get("status")
@@ -218,10 +242,17 @@ class Grounding:
                                   f"{entry['chunk_start']}, líneas internas "
                                   f"{entry['start']}–{entry['end']}")
                     labels.append(label)
-                message = head + (" / ".join(labels) if labels else "Cautela sin hechos nuevos.")
+                if local:
+                    message = head + local.description
+                    if labels:
+                        message += " " + " / ".join(labels)
+                else:
+                    message = head + (" / ".join(labels) if labels
+                                      else "Cautela sin hechos nuevos.")
             else:
                 continue
-            checks.append(dict(code=reason or "claim_grounded", passed=not reason,
+            code = "claim_" + local.code if local else "claim_grounded"
+            checks.append(dict(code=reason or code, passed=not reason,
                                description=message))
         return checks, issues
 
@@ -239,7 +270,7 @@ def source_label(source: dict) -> str:
     return label
 
 
-def grounding(record, paragraphs, *, aliases=None):
+def grounding(record, paragraphs, *, aliases=None, request=None):
     """Resolve only reconciled references of the current point. No fuzzy fallback."""
     # Early adapters transported literal coverage without a line contract. An
     # empty location list or an incomplete current reading must still fail closed.
@@ -251,7 +282,9 @@ def grounding(record, paragraphs, *, aliases=None):
     if aliases is None:
         aliases = {key: f"S{i}" for i, key in enumerate(sources, 1)}
         aliases.update({f["id"]: f"F{i}" for i, f in enumerate(record.get("facts", []), 1)})
-    passages, statements = {}, []
+    passages, statements, local = {}, [], {}
+    if request is None:
+        request = record.get("request_snapshot")
     by_source = defaultdict(list)
     for key, item in _passages(record, sources):
         if key not in aliases:
@@ -264,7 +297,12 @@ def grounding(record, paragraphs, *, aliases=None):
     for number, paragraph in enumerate(paragraphs):
         keys = [*paragraph["cited_chunk_ids"], *paragraph.get("cited_fact_ids", [])]
         refs = [p for k in keys for p in by_source[k]] if all(by_source[k] for k in keys) else []
-        for part in _parts(paragraph["text"]):
-            statements.append(dict(statement_id=f"T{len(statements)+1}", paragraph_index=number,
+        parts = list(_parts(paragraph["text"]))
+        origins = local_attributions(request, record, parts, keys, sources, refs, passages)
+        for i, part in enumerate(parts):
+            sid = f"T{len(statements)+1}"
+            if i in origins:
+                local[sid] = origins[i]
+            statements.append(dict(statement_id=sid, paragraph_index=number,
                                    text=part, allowed_passage_ids=refs))
-    return Grounding(passages, statements)
+    return Grounding(passages, statements, local)

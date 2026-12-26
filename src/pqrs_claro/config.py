@@ -41,6 +41,7 @@ class Settings:
     low_preanalysis: bool = False
     adaptive_assessment: bool = False
     adaptive_preanalysis: bool = False
+    low_assessment: bool = False
 
     @property
     def resolved_corpus_dir(self) -> Path:

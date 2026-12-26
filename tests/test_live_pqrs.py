@@ -123,6 +123,44 @@ def test_validation_without_live_never_loads_configuration(tmp_path, baseline, m
     assert not out.exists()
 
 
+@pytest.mark.parametrize("compact", [False, True])
+@pytest.mark.parametrize("low", [False, True])
+def test_pilot_records_independent_schema_and_effort(tmp_path, baseline, monkeypatch, compact, low):
+    out = tmp_path / "out"
+    command(monkeypatch, baseline, out, live=True)
+    if compact:
+        sys.argv.append("--compact-assessment")
+    if low:
+        sys.argv.append("--low-assessment")
+    base = Settings(data_dir=tmp_path / "base", api_key="fiction", retrieval_mode="unified_v2")
+    monkeypatch.setattr(Settings, "load", lambda: base)
+    monkeypatch.setattr(pilot, "index_signature", lambda *args: {"status": "ready"})
+
+    def run(settings, *_):
+        assert settings.compact_assessment is compact and settings.low_assessment is low
+        assert not settings.adaptive_assessment and not settings.low_preanalysis
+        return "ready"
+
+    monkeypatch.setattr(pilot, "run_one", run)
+    pilot.main()
+    manifest = pilot.read(out / "manifest.json")
+    assert manifest["compact_assessment"] is compact and manifest["low_assessment"] is low
+    assert not base.compact_assessment and not base.low_assessment
+
+
+@pytest.mark.parametrize("profile", ["--compact-assessment", "--low-assessment"])
+@pytest.mark.parametrize("mode", ["--freeze-assessments", "--adaptive-assessment"])
+def test_fixed_profile_cannot_be_adaptive_or_a_reference(
+    tmp_path, baseline, monkeypatch, profile, mode,
+):
+    out = tmp_path / "out"
+    command(monkeypatch, baseline, out)
+    sys.argv.extend([mode, profile])
+    with pytest.raises(SystemExit) as caught:
+        pilot.main()
+    assert caught.value.code == 2 and not out.exists()
+
+
 @pytest.mark.parametrize("protected", ["repo", "base", "corpus"])
 def test_live_refuses_output_in_protected_locations(tmp_path, baseline, monkeypatch, protected):
     out = tmp_path / protected / "out"

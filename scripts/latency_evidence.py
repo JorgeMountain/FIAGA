@@ -8,6 +8,7 @@ import re
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from pqrs_claro.claim_grounding import grounding
 from pqrs_claro.models import Identification, Page, source_quote, validate_identification
 from pqrs_claro.request_requirements import build_requirements
 from pqrs_claro.source_assessment import _SourceSelection
@@ -92,6 +93,37 @@ def _contains(text, parts):
         if not found:
             return False
     return True
+
+
+def _separate_request_quotes(request, finding, review, errors):
+    """Contar la transcripción del escrito aparte, sin acreditarla como documental."""
+    paragraphs = review["paragraphs"]
+    snapshot = review.get("request_snapshot")
+    if not snapshot or not any("«" in p["text"] for p in paragraphs):
+        return paragraphs, Counter()
+    audit = grounding(finding, paragraphs, request=snapshot)
+    if not audit or not any(v.code == "request_scope" for v in audit.local.values()):
+        return paragraphs, Counter()
+    result = [p.copy() for p in paragraphs]
+    signatures = Counter()
+    # Recorrer de derecha a izquierda para conservar los desplazamientos originales.
+    ends = [len(p["text"]) for p in paragraphs]
+    for entry in reversed(audit.statements):
+        i, text = entry["paragraph_index"], entry["text"]
+        start = paragraphs[i]["text"].rindex(text, 0, ends[i])
+        ends[i] = start
+        origin = audit.local.get(entry["statement_id"])
+        if not origin or origin.code != "request_scope" or "«" not in text:
+            continue
+        if (origin.error or not entry["allowed_passage_ids"]
+                or snapshot.get("source_refs") != request.get("source_refs")
+                or snapshot.get("case_id") != review.get("case_id")):
+            errors.add("invalid_request_quote")
+            continue
+        signatures[i, text] += 1
+        raw = result[i]["text"]
+        result[i]["text"] = raw[:start] + " " + raw[start + len(text):]
+    return result, signatures
 
 
 def _draft_quotes(paragraphs, supports, passages, errors):
@@ -235,7 +267,8 @@ def _point(request, finding, review, draft, job, errors):
         errors.add("invalid_draft_citations")
     if "duplicate_support" in errors or "invalid_coverage" in errors:
         passages = {}
-    quotes, quote_signatures = _draft_quotes(paragraphs, supports, passages, errors)
+    documentary, request_quotes = _separate_request_quotes(request, finding, review, errors)
+    quotes, quote_signatures = _draft_quotes(documentary, supports, passages, errors)
     prior = _blocks(finding["checks"])
     blockers = _blocks(review["pending"])
     if (prior - blockers or prior != _blocks(review["source_checks"])
@@ -249,6 +282,7 @@ def _point(request, finding, review, draft, job, errors):
     signatures = _contracts(finding, supports, cited)
     counts = Counter(
         **quotes,
+        request_quotes=request_quotes.total(),
         requirements=len(build_requirements(request)), checked=len(checks), covered=len(covered),
         supported=len(supported), coverage_complete=int(summary["coverage_complete"]),
         uncertainties=len(summary["uncertainties"]), citations=citations, valid_citations=valid,
@@ -272,6 +306,7 @@ def _point(request, finding, review, draft, job, errors):
     return counts, covered, supported, {
         **signatures,
         "draft_quotes": quote_signatures,
+        "request_quotes": request_quotes,
         "prior_blocks": prior, "approval_blocks": blockers, "uncertainties": controls,
     }
 

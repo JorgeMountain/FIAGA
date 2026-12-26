@@ -1,6 +1,41 @@
 # Consolidación de las raíces derivadas del corpus
 
-**Estado — diseño para una operación futura.** Solo se consultaron metadatos en modo de lectura. La validación física, la copia, el cambio de configuración y la retirada de carpetas quedan pendientes. Este procedimiento conserva el [modelo del catálogo](MODELO.md) y los controles del [cierre de estabilización](../evaluaciones/CIERRE_ESTABILIZACION.md).
+**Estado actual.** La [herramienta de preparación](../../scripts/consolidate_roots.py) dispone de un diagnóstico de solo lectura. En la instalación real solo se consultaron los metadatos y los dos manifiestos institucionales. La copia, su verificación física y el cambio de servicio siguen pendientes. Las pruebas de escritura se hicieron sobre datos ficticios. Se mantienen el [modelo del catálogo](MODELO.md) y los controles del [cierre de estabilización](../evaluaciones/CIERRE_ESTABILIZACION.md).
+
+## Diagnóstico de solo lectura
+
+Desde el entorno Python de FIAGA, ejecutar la simulación con un nombre nuevo para la generación propuesta. La base es el directorio que contiene las carpetas históricas. Si se omite, se usa `D:/`.
+
+```powershell
+$base = 'D:/'
+$id = 'revision01'
+$plan = python -m scripts.consolidate_roots --dry-run --base $base --generation $id
+if ($LASTEXITCODE -ne 0) { throw "Revisar el origen antes de continuar." }
+$plan | ConvertFrom-Json
+```
+
+El diagnóstico no crea carpetas, informes, registros SQLite ni índices. Las conexiones se abren con `mode=ro&immutable=1` y `query_only=ON`. Se exige un origen estable sin diarios pendientes. El script comprueba el corte del catálogo, las raíces, los tamaños declarados, las rutas relativas, los manifiestos y el predicado de procedencia financiera. `physical_check=false` indica que sigue pendiente leer y cotejar los archivos individuales. La salida incluye la firma del origen (`source_stamp`), los recuentos y el espacio libre.
+
+El diagnóstico exige que la familia documental corresponda a la raíz y al ámbito registrado. En `archivo_7d_actos` se espera un nombramiento y 97 localizadores. En `archivo_8_posesiones` se espera un acta de posesión. Para ambos manifiestos se cotejan nombre, SHA-256 y ámbito con el catálogo. La raíz normativa requiere una norma y las otras cinco raíces derivadas requieren extractos financieros. El cotejo físico selecciona los actos y la norma por raíz, vuelve a validar la familia y excluye los localizadores como prueba documental.
+
+La simulación del 26 de diciembre de 2026 confirmó las cifras del inventario. El mínimo de **7.255.667.400 bytes** suma las cuatro bases, los derivados por ubicación y los dos manifiestos. Hay que reservar espacio adicional para asignación en disco, controles, índices, temporales y respaldo.
+
+### Modos disponibles para una operación futura
+
+Cuando se autorice preparar una candidata, registrar la firma revisada del diagnóstico y el mismo identificador. No automatizar esta fase a continuación de la simulación. La herramienta solo escribe en una generación nueva y en su resumen externo. El modo de verificación relee la copia y el origen sin cambiarlos.
+
+```powershell
+python -m scripts.consolidate_roots --prepare --base $base --generation $id --expected-stamp $firmaRevisada
+if ($LASTEXITCODE -ne 0) { throw "Conservar la candidata incompleta para revisión." }
+python -m scripts.consolidate_roots --verify --base $base --generation $id
+if ($LASTEXITCODE -ne 0) { throw "Mantener el corpus anterior." }
+```
+
+El proceso prepara las cuatro bases y las ocho raíces según los pasos de abajo. Reproduce la procedencia financiera, el cotejo de los extractos institucionales con los PDF de custodia y la comprobación de edición de la norma. Compara los esquemas y el contenido de las tablas con el origen, incluidas las ubicaciones que se conservan. Las rutas de control privadas son `control/ubicaciones.jsonl`, `control/sin_asiento.jsonl`, `control/resumen.json` y `generaciones/<id>.json`. Los dos resúmenes deben coincidir con el inventario reconstruido. Un fallo deja los archivos creados en su sitio. Se requiere un identificador nuevo para otro intento.
+
+Ejecutar `--verify` antes de abrir la candidata con FIAGA o reconstruir sus índices. Dentro de `generaciones/<id>/` solo se admiten las cuatro bases SQLite, `corpus/origen.json`, los tres archivos de control, los dos manifiestos, los archivos de las ubicaciones derivadas y sus directorios. Cualquier archivo o carpeta adicional, incluso un índice nuevo o una carpeta vacía, invalida esta verificación previa. Si falla, conservar la candidata aislada para revisión.
+
+La herramienta carece de funciones de publicación, activación o borrado. `physical_check=true` y `published=false` solo acreditan la preparación física. Quedan pendientes la reconstrucción de índices, las cinco constancias con permisos efectivos, las pruebas de recuperación y la decisión de cambio de servicio. El protocolo se puede ensayar mediante `python -m pytest tests/test_consolidate_roots.py` con un corpus temporal.
 
 ## Inventario y destino
 
@@ -37,12 +72,12 @@ JOIN documents d USING (doc_id)
 ORDER BY r.root_id, l.loc_id
 ```
 
-3. **Crear la generación aislada.** Usar el entorno Python de FIAGA. En los ejemplos, `$generacion` representa una ruta nueva bajo `D:/FIAGA/datos/generaciones/`. Detener la operación ante cualquier comando fallido. [La acción snapshot](../../scripts/wave2.py) usa el respaldo de SQLite sobre las cuatro bases, comprueba su estabilidad y deja `origen.json`. Preservar esa trazabilidad. Mantener los informes privados fuera del repositorio.
+3. **Crear la generación aislada.** El modo `--prepare` utiliza el respaldo de SQLite sobre las cuatro bases, comprueba su estabilidad y deja `origen.json`, siguiendo el formato de [snapshot](../../scripts/wave2.py). Esta generación ya contiene la copia. Para los controles posteriores, definir las rutas del entorno privado.
 
 ```powershell
 $origen = 'D:/fiaga_ola8/custodia/corpus'
+$generacion = Join-Path $base "FIAGA/datos/generaciones/$id"
 $copia = Join-Path $generacion 'corpus'
-python -m scripts.wave2 snapshot $copia --source $origen
 ```
 
 4. **Copiar por ubicación.** Verificar que cada ruta relativa permanezca bajo su raíz, incluso tras resolverla en Windows. Rechazar rutas absolutas, escapes, redirecciones, enlaces, colisiones sin distinción de mayúsculas y destinos existentes. Copiar en modo de creación exclusiva con acceso restringido. Para cada ubicación exigir igualdad de tamaño y SHA-256 entre catálogo, origen y destino releído. Para cada manifiesto exigir igualdad byte a byte, de huella y número de filas con el original. Comprobar de nuevo al final que el origen permanece estable. Guardar en `control/` un inventario privado por `root_id`, `loc_id`, ruta relativa y `doc_id`, con tamaños, huellas y resultado. Sellar el inventario con SHA-256 y conservar otra copia del resumen fuera de la generación.
