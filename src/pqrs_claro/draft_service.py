@@ -84,7 +84,7 @@ def _secop_partial_state(request, finding):
     }
 
 
-def _recheck_tables(library, case_id, finding, partial):
+def _recheck_tables(library, case_id, finding, partial, *, staged=()):
     """Un total se contrasta con la consulta entera, nunca con una fila de ejemplo."""
     from .tabular_answers import report_for_attachment
 
@@ -92,7 +92,7 @@ def _recheck_tables(library, case_id, finding, partial):
     cited = {cid for p in paragraphs for cid in p["cited_chunk_ids"]}
     for support in finding["supports"]:
         if support["chunk_id"] in cited and support.get("tabular_query"):
-            report_for_attachment(library, case_id, support)
+            report_for_attachment(library, case_id, support, staged=staged)
             partial["checks"]["local_checks"].append({
                 "code": "tabular_report_verified", "passed": True,
                 "description": "Se reprodujo el informe completo y se cotejaron sus totales. "
@@ -135,9 +135,9 @@ class _GuardedEngine:
     def repair(self, *args):
         return self._call("repair", args)
 
-    def check_partial(self, library, case_id, request, finding, partial):
+    def check_partial(self, library, case_id, request, finding, partial, *, staged=()):
         """Mismos controles en la bandeja y en la preparación por lotes."""
-        _recheck_tables(library, case_id, finding, partial)
+        _recheck_tables(library, case_id, finding, partial, staged=staged)
         # Un parcial sin localización no puede heredar el trato de un lector antiguo.
         draft = partial["draft"]
         finding.setdefault("citation_locations", [])

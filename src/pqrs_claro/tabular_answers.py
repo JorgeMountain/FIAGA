@@ -605,7 +605,29 @@ def table_paragraphs(finding):
     return paragraphs
 
 
-def report_for_attachment(library, case_id, support):
+def _report_inventory(library, case_id, plan, staged):
+    """Durante la lectura del catálogo la constancia nueva aún no se ha publicado."""
+    sid = plan.get("inventory_source")
+    if not sid:
+        return None
+    for item in staged:
+        source = item.source
+        if source["id"] != sid or item.duplicate:
+            continue
+        meta = source.get("secop_inventory") or {}
+        if (not case_id or source.get("case_id") != case_id
+                or source.get("category") != "case_evidence"
+                or not item.inventory or not meta.get("inventory_sha256")
+                or meta["inventory_sha256"] != plan.get("inventory_sha256")
+                or item.data != summary_text(meta).encode("utf-8")):
+            raise ValueError("La constancia provisional no corresponde al informe.")
+        # build_report coteja la huella de los bytes contra el plan antes del cruce.
+        return item.inventory
+    source = library.get(sid, case_id)["source"]
+    return read_inventory(library, source, case_id)
+
+
+def report_for_attachment(library, case_id, support, *, staged=()):
     from .unified_retriever import UnifiedRetriever
 
     trace = support["tabular_query"]
@@ -613,10 +635,7 @@ def report_for_attachment(library, case_id, support):
     scope = dict(
         case_id=case_id, allowed_collection_ids=library.linked_collections(case_id), input_sha=None
     )
-    payload = None
-    if plan.get("inventory_source"):
-        source = library.get(plan["inventory_source"], case_id)["source"]
-        payload = read_inventory(library, source, case_id)
+    payload = _report_inventory(library, case_id, plan, staged)
     with UnifiedRetriever(library.corpus.corpus_dir) as engine:
         report = build_report(engine, plan, scope, payload)
     if "coverage_3b" in trace:

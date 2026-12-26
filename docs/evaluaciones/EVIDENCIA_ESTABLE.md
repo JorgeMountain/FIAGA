@@ -86,6 +86,8 @@ Después de las dos series en vivo se unificó la comprobación de parciales por
 
 En `5b6c1f5` se reprodujeron localmente los dos grupos de seis puntos. Se comprobó la igualdad de las instrucciones, esquema de verificación, enunciados, pasajes y enlaces permitidos respecto de cada versión medida. Las tres llamadas de cada serie se simularon para inspeccionar sus entradas. Es una comprobación de equivalencia de las entradas. Los tiempos y veredictos en vivo corresponden a las ejecuciones iniciales y se conservaron íntegros. Para calcular el tiempo del verificador se sumaron los eventos del proveedor con operación `draft.claimreview` por expediente. Los tiempos del banco proceden de `groups.serie` en las salidas emparejadas.
 
+La CI posterior detectó que la preparación por lotes intentaba abrir un inventario de SECOP II antes de publicarlo en la biblioteca. Se corrigió la reproducción de la consulta para comprobar el inventario temporal del mismo expediente, su categoría, resumen y huella. Las cinco PQRS no ejercitaron ese cruce. En local pasaron 22 pruebas de integración de tablas, anexos y SECOP II y cinco controles de rechazo del inventario provisional.
+
 ## Alcance de los controles
 
 1. **Selección de fuentes.** El lector intercala el candidato que mejor identifica cada inciso y conserva los demás para contrastar versiones, excepciones y desacuerdos. Usa encabezados, referencias compuestas, vigencia, calidad de lectura y desempates estables. Elimina del contexto del modelo los puntajes y rangos volátiles de recuperación. Si dos copias con el mismo encabezado tienen huellas distintas, mantiene pendiente la identificación del ejemplar.

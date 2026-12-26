@@ -2,6 +2,7 @@
 
 import time
 from functools import partial
+from types import SimpleNamespace
 
 import pytest
 from test_pool_drafts import engine_and_case  # noqa: F401
@@ -12,6 +13,27 @@ from test_tabular_answers import SCOPE, sample  # noqa: F401
 
 from pqrs_claro import tabular_answers
 from pqrs_claro.annexes import plan_annexes
+
+
+@pytest.mark.parametrize("change", ["case", "category", "hash", "summary", "empty"])
+def test_provisional_inventory_must_belong_to_this_case_and_report(monkeypatch, change):
+    monkeypatch.setattr(tabular_answers, "summary_text", lambda _: "Registro")
+    meta = {"inventory_sha256": "a" * 64}
+    source = dict(id="id-1", case_id="caso", category="case_evidence", secop_inventory=meta)
+    plan = dict(inventory_source=source["id"], inventory_sha256=meta["inventory_sha256"])
+    item = SimpleNamespace(source=source, inventory=b"{}", data=b"Registro", duplicate=False)
+    if change == "case":
+        source["case_id"] = "otro"
+    elif change == "category":
+        source["category"] = "national_norm"
+    elif change == "hash":
+        plan["inventory_sha256"] = "b" * 64
+    elif change == "summary":
+        item.data = b"Otro registro"
+    else:
+        item.inventory = None
+    with pytest.raises(ValueError, match="constancia provisional"):
+        tabular_answers._report_inventory(None, "caso", plan, [item])
 
 
 @pytest.mark.parametrize("service", ["pool", "sources"])

@@ -385,7 +385,7 @@ class PoolDrafts:
                     finding.pop("secop_lookups", None)
                     if result is not None:
                         result = _GuardedEngine(writer, check_scope).check_partial(
-                            self.library, case_id, request, finding, result
+                            self.library, case_id, request, finding, result, staged=secop.staged
                         )
                     elif not finding.get("secop_pending"):
                         if draft_graph is None:
