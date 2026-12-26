@@ -30,6 +30,8 @@ from .answer_coverage import (
     unit_issues,
     validate_units,
 )
+from .claim_grounding import CHECK_LINES, WRITE_LINES, ClaimCheck, ClaimReview, grounding
+from .claim_grounding import source_label as _source_label
 from .draft_claim_checks import is_request_scope_only, paragraph_claim_checks
 from .draft_repair import (
     PILOT_REPAIR_INSTRUCTIONS,
@@ -138,6 +140,7 @@ class _Issue(StrictModel):
 
 
 class _Checks(StrictModel):
+    claim_checks: list[ClaimCheck] = Field(default_factory=list, max_length=240)
     status: Literal["passed", "needs_changes"]
     issues: list[_Issue] = Field(max_length=60)
     requirement_checks: list[DraftRequirementCheck] = Field(default_factory=list, max_length=64)
@@ -1018,19 +1021,6 @@ def _aliased(value: dict, key: str, aliases: dict[str, str]) -> dict:
 _PROSE_ALIAS = re.compile(r"(?<![A-Za-z0-9])S\d+(?![A-Za-z0-9])")
 
 
-def _source_label(source: dict) -> str:
-    """Etiqueta de ubicación materializada exclusivamente con metadatos conservados."""
-    title = source.get("title") or source.get("filename") or "Fuente consultada"
-    location = "sección" if source.get("location_kind") == "section" else "página"
-    label = f"«{title}»"
-    if source.get("page") is not None:
-        label += f" ({location} {source['page']}"
-        if source.get("line_start") is not None and source.get("line_end") is not None:
-            label += f", líneas {source['line_start']}–{source['line_end']}"
-        label += ")"
-    return label
-
-
 def _materialize_prose(text: str, index: dict[str, dict], aliases: dict[str, str]) -> str:
     """Convierte referencias remotas en localizaciones conservadas, nunca en nuevas citas."""
     reverse = {alias: index[chunk_id] for chunk_id, alias in aliases.items()}
@@ -1060,6 +1050,9 @@ class OpenAIDraftEngine:
         self._repair_instructions = (
             PILOT_REPAIR_INSTRUCTIONS if procedure_scope_pilot else REPAIR_INSTRUCTIONS
         )
+        self._write_instructions += WRITE_LINES
+        self._repair_instructions += WRITE_LINES
+        self._check_instructions += CHECK_LINES
         # A retry after a prompt correction must not resume incompatible graph steps.
         # Existing completed drafts remain preserved until explicitly regenerated.
         policy = [_PLAN_INSTRUCTIONS, self._write_instructions, self._check_instructions,
@@ -1171,6 +1164,9 @@ class OpenAIDraftEngine:
             }
         context, aliases = _api_context(request, finding, index)
         context["plan"] = _aliased(plan, "points", aliases)
+        audit = grounding(finding, [], aliases=aliases)
+        if audit is not None:
+            context["authorized_passages"] = audit.passages
         result = self._call(self._write_instructions, context, _DraftSelection)
         reverse = {alias: chunk_id for chunk_id, alias in aliases.items()}
         for paragraph in result["paragraphs"]:
@@ -1216,6 +1212,26 @@ class OpenAIDraftEngine:
         )
         return result
 
+    def check_partial(self, request, finding, draft):
+        """Verify extracted paragraphs independently, without rewriting them."""
+        _supports(request, finding)
+        audit = grounding(finding, draft["paragraphs"])
+        if not audit or not audit.statements:
+            return [], []
+        if audit.validate()[1]:
+            return audit.validate([])
+        try:
+            verdict = self._call(
+                "Comprueba un borrador parcial. No lo completes ni lo apruebes. "
+                "La petición solo delimita el alcance de las cautelas." + CHECK_LINES,
+                {"request": request["description"], "statement_review": audit.prompt},
+                ClaimReview,
+            )
+        except DomainError:
+            # No positive verdict may survive an unavailable or invalid checker.
+            return audit.validate([])
+        return audit.validate(verdict["claim_checks"])
+
     def check(self, request: dict, finding: dict, plan: dict, draft: dict) -> dict:
         index = _supports(request, finding)
         plan = _validate_plan(plan, index, request)
@@ -1241,6 +1257,9 @@ class OpenAIDraftEngine:
             context, aliases = _api_context(request, finding, index)
             context["plan"] = _aliased(plan, "points", aliases)
             context["draft"] = _aliased(value, "paragraphs", aliases)
+            audit = grounding(finding, value["paragraphs"], aliases=aliases)
+            if audit is not None:
+                context["statement_review"] = audit.prompt
             context["numbered_detail_paragraphs"] = numbered_detail_paragraphs(
                 value["paragraphs"], plan.get("coverage_units", []),
             )
@@ -1272,6 +1291,11 @@ class OpenAIDraftEngine:
                     "description": "Se repitió una vez la comprobación de incisos "
                     "con el mismo texto y las mismas fuentes.",
                 })
+            verdicts = result.pop("claim_checks", [])
+            if audit is not None:
+                line_checks, line_issues = audit.validate(verdicts)
+                local_checks.extend(line_checks)
+                local_issues.extend(line_issues)
             for checked in [*result.get("requirement_checks", []), *result.get("unit_checks", []),
                             *result.get("detail_checks", [])]:
                 checked["explanation"] = _checked_text(
@@ -1332,6 +1356,9 @@ class OpenAIDraftEngine:
         context, aliases = _api_context(request, finding, index)
         context["plan"] = _aliased(plan, "points", aliases)
         context["draft"] = _aliased(draft, "paragraphs", aliases)
+        audit = grounding(finding, [], aliases=aliases)
+        if audit is not None:
+            context["authorized_passages"] = audit.passages
         context["repair_targets"] = targets
         context["missing_answer_units"] = [
             unit for unit in context["plan"].get("coverage_units", [])

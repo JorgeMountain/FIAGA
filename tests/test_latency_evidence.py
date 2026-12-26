@@ -217,3 +217,112 @@ def test_same_number_of_lookups_does_not_hide_changed_data(tmp_path):
     assert result["before"]["tables"] == result["after"]["tables"] == 1
     assert result["before"]["verified_secop"] == 1 and not result["after"]["verified_secop"]
     assert "789" not in json.dumps(result)
+
+
+def quoted(text):
+    values = case()
+    values["review"]["requests"][0]["paragraphs"][0]["text"] = text
+    return values
+
+
+def test_all_transcriptions_in_order_and_minimal_space_normalization(tmp_path):
+    original = quoted('«Otra línea» y “Otra línea”. "Otra línea". ‘Otra línea’. \'Otra línea\'.')
+    new = quoted('«Otra\tlínea» y “Otra línea”. "Otra línea". ‘Otra línea’. \'Otra línea\'.')
+    result = compare(tmp_path, new, original)
+    assert not result["flags"]
+    for counts in (result["after"], result["points"][0]["after"]):
+        assert counts["draft_quotes"] == 5
+        assert counts["draft_quotes_in_chunks"] == counts["draft_quotes_in_lines"] == 5
+    assert "Otra" not in json.dumps(result)
+
+
+def test_omissions_require_all_parts_in_order_in_one_passage(tmp_path):
+    new = quoted("«Otra […] línea», «Otra [...] línea», «línea […] Otra», "
+                 "«Otra […] Otra», «Otra linea» y «otra línea».")
+    result = compare(tmp_path, new)
+    assert result["after"]["draft_quotes"] == 6
+    # «línea […] Otra» aparece entre ambas líneas del fragmento, fuera del rango.
+    assert result["after"]["draft_quotes_in_chunks"] == 3
+    assert result["after"]["draft_quotes_in_lines"] == 2
+    assert "after.1.draft_quote_missing_support" in result["flags"]
+
+
+def test_full_source_chunk_does_not_authorize_an_extra_line(tmp_path):
+    old = quoted("«Otra línea»")
+    new = quoted("«Una línea Otra línea»")
+    result = compare(tmp_path, new, old)
+    assert result["before"]["draft_quotes_in_lines"] == 1
+    assert result["after"]["draft_quotes_in_chunks"] == 1
+    assert result["after"]["draft_quotes_in_lines"] == 0
+    assert result["after"]["valid_citations"] == 1
+    assert {"after.1.draft_quote_outside_lines", "1.draft_quotes_lost"} <= set(result["flags"])
+
+
+def test_two_distinct_passages_cannot_be_stitched_together(tmp_path):
+    new = quoted("«Una línea […] Otra línea»")
+    finding = new["sources"]["results"][0]
+    summary = finding["sufficiency"]
+    citations = summary["coverage"][0]["citations"]
+    references = summary["uncertainties"][0]["passages"]
+    citations.append(dict(citations[0], quote="Una línea\n"))
+    references.append(dict(references[0], quote="Una línea\n"))
+    finding["citation_locations"].append(dict(
+        finding["citation_locations"][0], citation_index=1,
+        passage_line_start=1, passage_line_end=1,
+    ))
+    result = compare(tmp_path, new)
+    assert "after.1.invalid_coverage" not in result["flags"]
+    assert result["after"]["valid_citations"] == 2
+    assert result["after"]["draft_quotes_in_chunks"] == 1
+    assert result["after"]["draft_quotes_in_lines"] == 0
+    assert "after.1.draft_quote_outside_lines" in result["flags"]
+
+
+def test_citations_of_another_paragraph_cannot_cover_a_quote(tmp_path):
+    new = quoted("«Otra línea»")
+    finding = new["sources"]["results"][0]
+    finding["supports"].append(dict(
+        finding["supports"][0], chunk_id="otro", source_id="otra", quote="Distinto"
+    ))
+    paragraphs = new["review"]["requests"][0]["paragraphs"]
+    paragraphs.append(dict(paragraphs[0], text="Otra afirmación."))
+    paragraphs[0]["cited_chunk_ids"] = ["otro"]
+    result = compare(tmp_path, new)
+    assert result["after"]["draft_quotes"] == 1 and not result["after"]["draft_quotes_in_chunks"]
+    assert "after.1.draft_quote_missing_support" in result["flags"]
+
+
+@pytest.mark.parametrize("change", ("missing", "duplicate", "different_page", "stale_coverage"))
+def test_only_valid_source_locations_count_towards_quote_coverage(tmp_path, change):
+    new = quoted("«Otra línea»")
+    locations = new["sources"]["results"][0]["citation_locations"]
+    if change == "missing":
+        locations.clear()
+    elif change == "duplicate":
+        locations.append(locations[0])
+    elif change == "different_page":
+        locations[0]["page"] += 1
+    else:
+        review = new["review"]["requests"][0]
+        review["sufficiency"] = dict(review["sufficiency"], coverage=[])
+    result = compare(tmp_path, new)
+    assert result["after"]["draft_quotes_in_chunks"] == 1
+    assert result["after"]["draft_quotes_in_lines"] == 0
+    assert "after.1.draft_quote_outside_lines" in result["flags"]
+
+
+@pytest.mark.parametrize("text", ("«»", "«[…]»", "“Texto omitido", '«Otra línea"', "Suelto»"))
+def test_malformed_transcriptions_do_not_disappear_from_denominator(tmp_path, text):
+    result = compare(tmp_path, quoted(text))
+    assert result["after"]["draft_quotes"] == 1
+    assert result["after"]["draft_quotes_in_lines"] == 0
+    assert "after.1.malformed_draft_quote" in result["flags"]
+
+
+def test_omitted_or_substituted_quote_cannot_hide_behind_same_paragraphs(tmp_path):
+    old = quoted("«Otra línea».")
+    lost = compare(tmp_path, case(), old)
+    assert "1.draft_quotes_lost" in lost["flags"]
+    changed = compare_evidence(tmp_path / "a", save(tmp_path / "c", quoted("«Otra».")))
+    assert changed["before"] == changed["after"]
+    assert changed["flags"] == ["1.draft_quotes_changed"]

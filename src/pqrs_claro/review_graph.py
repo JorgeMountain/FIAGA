@@ -20,6 +20,7 @@ from .answer_coverage import (
     detail_issues,
     unit_issues,
 )
+from .claim_grounding import ClaimCheck, grounding
 from .models import DomainError, StrictModel
 from .request_requirements import DraftRequirementCheck, draft_requirement_issues
 from .review_engine import structural_checks, validate_review_input
@@ -54,6 +55,7 @@ class _GraphIssue(StrictModel):
 
 
 class _GraphAssessment(StrictModel):
+    claim_checks: list[ClaimCheck] = Field(default_factory=list, max_length=240)
     status: Literal["passed", "needs_changes"]
     issues: list[_GraphIssue]
     local_checks: list[_Check]
@@ -91,6 +93,9 @@ def _current(state: ReviewState) -> None:
 def _approval_ready(state: ReviewState) -> bool:
     assessment = state["assessment"]
     _, issues = structural_checks(validate_review_input(state["request"], state["review"]))
+    audit = grounding(state["review"], state["review"]["paragraphs"])
+    if audit is not None:
+        issues.extend(audit.validate(assessment.get("claim_checks", []))[1])
     issues.extend(draft_requirement_issues(state["request"], assessment, state["review"]))
     issues.extend(unit_issues(
         state["review"].get("coverage_units", []), assessment.get("unit_checks", []),
@@ -137,6 +142,11 @@ def build_review_graph(engine: ReviewEngine, checkpointer: Any):
         # Defensa independiente del proveedor: aunque sugiera passed, una respuesta
         # vacía, sin citas vigentes o con pendientes abiertos no puede llegar a aprobar.
         local, issues = structural_checks(state["review"])
+        audit = grounding(state["review"], state["review"]["paragraphs"])
+        if audit is not None:
+            line_checks, line_issues = audit.validate(assessment["claim_checks"])
+            local.extend(line_checks)
+            issues.extend(line_issues)
         issues.extend(draft_requirement_issues(state["request"], assessment, state["review"]))
         issues.extend(unit_issues(
             state["review"].get("coverage_units", []), assessment["unit_checks"], state["review"],

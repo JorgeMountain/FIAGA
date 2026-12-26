@@ -4,7 +4,8 @@ Las alertas indican pérdida o necesidad de revisión. Más o menos pendientes
 no acreditan por sí solos que el contenido de una respuesta haya mejorado.
 """
 
-from collections import Counter
+import re
+from collections import Counter, defaultdict
 from pathlib import Path
 
 from pqrs_claro.models import Identification, Page, source_quote, validate_identification
@@ -15,7 +16,7 @@ from scripts.live_pqrs import read
 from scripts.wave8_score import point
 
 
-def _locations(finding, supports):
+def _checked_locations(finding, supports):
     """Los rangos de pasaje se numeran desde 1 dentro del fragmento auditado."""
     citations = {
         ("coverage", i, j): (citation["chunk_id"], citation["quote"])
@@ -24,6 +25,7 @@ def _locations(finding, supports):
     }
     locations = finding.get("citation_locations", [])
     seen = Counter((x["kind"], x["aspect_index"], x["citation_index"]) for x in locations)
+    passages = defaultdict(list)
     valid = 0
     for loc in locations:
         key = loc["kind"], loc["aspect_index"], loc["citation_index"]
@@ -49,8 +51,72 @@ def _locations(finding, supports):
         elif (type(key[2]) is int and quote.strip()
               and citations.get(key) == (source["chunk_id"], quote)):
             valid += 1
+            passages[source["chunk_id"]].append(quote)
     expected = len(citations) + len(finding.get("verifications", []))
-    return expected, valid, valid == expected == len(locations)
+    return expected, valid, valid == expected == len(locations), passages
+
+
+def _locations(finding, supports):
+    return _checked_locations(finding, supports)[:3]
+
+
+_CLOSING = {"«": "»", "“": "”", '"': '"', "‘": "’", "'": "'"}
+_MARKS = re.compile(r"""[«»“”‘"]|(?<!\w)['’]|['’](?!\w)""")
+_OMISSION = re.compile(r"\[\s*(?:…|\.\.\.)\s*\]")
+_QUOTE_COUNTS = ("draft_quotes", "draft_quotes_in_chunks", "draft_quotes_in_lines")
+
+
+def _transcriptions(text):
+    """Una cita exterior por transcripción. Los apóstrofes internos son literales."""
+    closing = None
+    for match in _MARKS.finditer(text):
+        mark = match.group()
+        if closing is None:
+            closing = _CLOSING.get(mark)
+            start = match.end()
+            if not closing:
+                yield ()
+        elif mark == closing:
+            parts = _OMISSION.split(text[start:match.start()])
+            yield tuple(" ".join(p.split()) for p in parts if p.strip())
+            closing = None
+    if closing:
+        yield ()
+
+
+def _contains(text, parts):
+    # Cada parte debe seguir a la anterior en el mismo pasaje, incluso si se repite.
+    rest = " ".join(text.split())
+    for part in parts:
+        _, found, rest = rest.partition(part)
+        if not found:
+            return False
+    return True
+
+
+def _draft_quotes(paragraphs, supports, passages, errors):
+    """Medir el texto revisado sin depender del veredicto del redactor."""
+    counts = Counter(dict.fromkeys(_QUOTE_COUNTS, 0))
+    signatures = Counter()
+    for paragraph in paragraphs:
+        ids = supports.keys() & set(paragraph.get("cited_chunk_ids", []))
+        for parts in _transcriptions(paragraph["text"]):
+            counts["draft_quotes"] += 1
+            if not parts:
+                errors.add("malformed_draft_quote")
+                continue
+            matches = {i for i in ids if _contains(supports[i]["quote"], parts)}
+            if not matches:
+                errors.add("draft_quote_missing_support")
+                continue
+            counts["draft_quotes_in_chunks"] += 1
+            exact = {i for i in matches if any(_contains(p, parts) for p in passages.get(i, ()))}
+            if not exact:
+                errors.add("draft_quote_outside_lines")
+                continue
+            counts["draft_quotes_in_lines"] += 1
+            signatures[parts, frozenset(_passage(supports[i]) for i in exact)] += 1
+    return counts, signatures
 
 
 def _coverage(request, finding, review):
@@ -150,7 +216,7 @@ def _point(request, finding, review, draft, job, errors):
     supports = {s["chunk_id"]: s for s in finding["supports"]}
     if len(supports) != len(finding["supports"]):
         errors.add("duplicate_support")
-    citations, valid, exact = _locations(finding, supports)
+    citations, valid, exact, passages = _checked_locations(finding, supports)
     if not exact:
         errors.add("invalid_lines")
     try:
@@ -167,6 +233,9 @@ def _point(request, finding, review, draft, job, errors):
     uncited = sum(not p.get("cited_chunk_ids") for p in paragraphs)
     if not cited <= supports.keys() or uncited:
         errors.add("invalid_draft_citations")
+    if "duplicate_support" in errors or "invalid_coverage" in errors:
+        passages = {}
+    quotes, quote_signatures = _draft_quotes(paragraphs, supports, passages, errors)
     prior = _blocks(finding["checks"])
     blockers = _blocks(review["pending"])
     if (prior - blockers or prior != _blocks(review["source_checks"])
@@ -179,6 +248,7 @@ def _point(request, finding, review, draft, job, errors):
     complete = point(review, draft, audit)["complete"] if not errors else 0
     signatures = _contracts(finding, supports, cited)
     counts = Counter(
+        **quotes,
         requirements=len(build_requirements(request)), checked=len(checks), covered=len(covered),
         supported=len(supported), coverage_complete=int(summary["coverage_complete"]),
         uncertainties=len(summary["uncertainties"]), citations=citations, valid_citations=valid,
@@ -201,6 +271,7 @@ def _point(request, finding, review, draft, job, errors):
     )
     return counts, covered, supported, {
         **signatures,
+        "draft_quotes": quote_signatures,
         "prior_blocks": prior, "approval_blocks": blockers, "uncertainties": controls,
     }
 
@@ -227,7 +298,8 @@ def _case(folder, side, flags):
     findings = {r["request_id"]: r for r in read(folder / "sources.json")["results"]}
     reviews = {r["request_id"]: r for r in read(folder / "review.json")["requests"]}
     drafts = {r["request_id"]: r for r in read(folder / "drafts.json").get("results", [])}
-    total = Counter(requests=len(requests), original_refs=0, errors=0)
+    total = Counter(requests=len(requests), original_refs=0, errors=0,
+                    **dict.fromkeys(_QUOTE_COUNTS, 0))
     points, split = {}, []
     for i, request in enumerate(requests, 1):
         key, refs = request["id"], request["source_refs"]
@@ -282,6 +354,8 @@ def compare_evidence(before: Path, after: Path) -> dict:
             flags.add(f"{i}.coverage_lost")
         if left["valid_citations"] > right["valid_citations"] or left["cited"] > right["cited"]:
             flags.add(f"{i}.fewer_citations")
+        if any(left[name] > right[name] for name in _QUOTE_COUNTS):
+            flags.add(f"{i}.draft_quotes_lost")
         for name in controls:
             if controls[name] != controls_now[name]:
                 flags.add(f"{i}.{name}_changed")

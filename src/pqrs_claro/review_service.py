@@ -65,6 +65,7 @@ def input_hash(row):
                 "case_id",
                 "request_id",
                 "base_fingerprint",
+                *(("citation_locations",) if "citation_locations" in row else ()),
                 "sufficiency",
                 "coverage_units",
                 "paragraphs",
@@ -228,7 +229,7 @@ class ReviewService:
                    "available_supports": supports,
                    "paragraphs": paragraphs, "source_checks": [], "evidence_states": [],
                    "pending": [], "verifications": [], "sufficiency": {}, "request_intent": None,
-                   "coverage_units": [],
+                   "coverage_units": [], "citation_locations": [],
                    "assessment": None, "approval": None,
                    "error": "Cambió el permiso de consulta. Actualiza las fuentes del expediente."}
 
@@ -512,6 +513,9 @@ class ReviewService:
                     draft = {}
                     plan = {}
                 supports = self._supports(request, finding, chunks)
+                locations = deepcopy(finding.get("citation_locations"))
+                if locations is None and finding.get("analysis_diagnostic"):
+                    locations = []
                 if "coverage_units" in plan:
                     coverage_units = validate_units(
                         plan["coverage_units"], request,
@@ -547,6 +551,7 @@ class ReviewService:
                     and not old["stale"]
                     and not adopting
                     and not pending_changed
+                    and old.get("citation_locations") == locations
                 ):
                     continue
                 if old:
@@ -603,6 +608,10 @@ class ReviewService:
                         sufficiency=deepcopy(finding.get("sufficiency", {})),
                         coverage_units=deepcopy(coverage_units),
                     )
+                if locations is not None:
+                    row["citation_locations"] = locations
+                else:
+                    row.pop("citation_locations", None)
                 if adopting:
                     row.update(
                         paragraphs=[{**p, "cited_fact_ids": []} for p in draft["paragraphs"]],
@@ -1049,7 +1058,8 @@ class ReviewService:
                         or state.values.get("assessment")
                         != {key: assessment[key] for key in (
                             "status", "issues", "local_checks", "requirement_checks", "unit_checks",
-                            "detail_checks",
+                            "detail_checks", *(("claim_checks",) if "claim_checks" in assessment
+                                               else ()),
                         )}
                     ):
                         raise Conflict(

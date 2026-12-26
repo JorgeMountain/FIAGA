@@ -15,6 +15,7 @@ from pydantic import Field, StrictInt, ValidationError
 
 from .config import DEFAULT_SOURCE_SERVICE_TIER
 from .evidence_contract import apply_evidence_contract, requested_delivery_task
+from .evidence_selection import ambiguous_copy, order_candidates, order_selection, reader_fields
 from .information_requests import awaiting_condition
 from .models import DomainError, StrictModel
 from .performance_metrics import metrics_http_client, operation, provider_call
@@ -526,6 +527,13 @@ declarar aquí una comprobación institucional anterior. No es revisión humana 
 por esta aplicación, no autoriza el cierre de pendientes ni confirma hechos actuales.
 
 CRITERIO DE SUFICIENCIA POR AFIRMACIÓN:
+El orden de los candidatos solo orienta la lectura. Para cada inciso prefiere el
+original identificado por su encabezado, número, fecha y ámbito sobre una mención.
+Conserva las citas complementarias y los desacuerdos aunque ya tengas una coincidencia.
+Para artículos y actos cita las líneas de identificación y el enunciado íntegro hasta
+su cierre, incluidas condiciones, fechas, excepciones y continuaciones pertinentes.
+Distingue artículos sucesivos. Si los pasajes no son contiguos usa citas separadas.
+Si el texto se interrumpe, conserva lo respaldado y señala la limitación concreta.
 coverage describe cada componente respaldado de lo solicitado: aspect precisa ese
 componente, claim expresa la conclusión con su atribución y límites, explanation
 explica por qué los pasajes lo responden; citations incluye alias chunk_id y rango
@@ -793,29 +801,17 @@ class OpenAISourceAssessor:
             c for c in candidates
             if not (c.get("retrieval_metadata") or {}).get("review_only")
         ]
+        target = delivery_document_target(request)
+        candidates = order_candidates(request, candidates, target)
         # Los alias solo simplifican la selección remota; las citas y referencias persistidas
         # siguen siendo las originales. No se buscan identificadores parecidos ni alternativas.
         candidates_by_alias = {
             f"C{index}": candidate for index, candidate in enumerate(candidates, start=1)
         }
-        document_kind = requested_document(request)
+        document_kind = target["kind"]
         api_candidates = [
             {
-                **{
-                    key: value
-                    for key, value in candidate.items()
-                    if key
-                    not in {
-                        "related_source_ids",
-                        "aliases",
-                        "historical_groups",
-                        "import_notes",
-                        "matched_terms",
-                        "retrieval_queries",
-                        "score",
-                        "adjacent_to",
-                    }
-                },
+                **reader_fields(candidate),
                 "chunk_id": alias,
                 "allowed_roles": list(_allowed_roles(
                     candidate.get("category"), document_kind, request=request, source=candidate
@@ -839,7 +835,7 @@ class OpenAISourceAssessor:
         hypotheses = reader_request.pop("_claims_to_verify", None)
         payload = {
             "request": reader_request,
-            "requested_document_target": delivery_document_target(request),
+            "requested_document_target": target,
             "document_states": document_delivery_states(request, candidates),
             **_reader_candidates(api_candidates),
             "coverage_uses_by_role": COVERAGE_USES_BY_ROLE,
@@ -983,6 +979,8 @@ class OpenAISourceAssessor:
                 )
             if key is not None and cached is None:
                 pending[key] = parsed.model_copy(deep=True)
+            if isinstance(parsed, _LocatedSourceSelection):
+                parsed = order_selection(parsed, request, candidates_by_alias)
             remote_selection = parsed.model_dump()
             locations, location_errors = [], []
             verifications = None
@@ -1730,6 +1728,12 @@ class OpenAISourceAssessor:
                 }
             )
         sufficiency = validated_coverage(selection, request, supports)
+        if document_kind and not awaiting_condition(request, missing):
+            ambiguity = ambiguous_copy(request, candidates, target, sufficiency)
+            if ambiguity:
+                missing.append(ambiguity)
+                status = "needs_evidence"
+                summary = "Evaluación preliminar: " + ambiguity["why_unresolved"]
         # La designación y la posesión, por sí solas, no prueban que la persona
         # consultada seguía en el puesto en una fecha posterior.
         from .institutional_acts import current_office_gap

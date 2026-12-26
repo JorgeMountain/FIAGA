@@ -9,6 +9,7 @@ from uuid import uuid4
 from langgraph.checkpoint.sqlite import SqliteSaver
 
 from .answer_coverage import DETAIL_POLICY_HASH
+from .claim_grounding import LINE_POLICY, grounding
 from .draft_repair import has_repair_targets
 from .draft_store import DraftStore
 from .evidence_contract import pending_identity
@@ -506,9 +507,10 @@ class DraftService:
                 if rid in active_ids or rid in target_set:
                     continue
                 cur = all_findings.get(rid)
-                if cur and self._support_signature(r.get("supports")) == self._support_signature(
-                    cur.get("supports")
-                ):
+                if (cur and self._support_signature(r.get("supports"))
+                        == self._support_signature(cur.get("supports"))
+                        and r.get("citation_locations") == cur.get("citation_locations")
+                        and r.get("sufficiency", {}) == cur.get("sufficiency", {})):
                     retained.append(deepcopy(r))
             return retained
         return []
@@ -862,6 +864,7 @@ class DraftService:
             source_checks=deepcopy(finding.get("checks", [])),
             verifications=deepcopy(finding.get("verifications", [])),
             sufficiency=deepcopy(finding.get("sufficiency", {})),
+            citation_locations=deepcopy(finding.get("citation_locations")),
             error=None,
         )
 
@@ -977,6 +980,17 @@ class DraftService:
                     finding.pop("secop_lookups", None)
                     if partial is not None:
                         state = partial
+                        if state["draft"].get("evidence_partial"):
+                            audit = grounding(finding, state["draft"]["paragraphs"])
+                            if audit:
+                                if callable(getattr(engine, "check_partial", None)):
+                                    local, issues = guarded._call(
+                                        "check_partial", (request, finding, state["draft"])
+                                    )
+                                else:
+                                    local, issues = audit.validate([])
+                                state["checks"]["local_checks"].extend(local)
+                                state["checks"]["issues"].extend(issues)
                         check_inputs()
                         return result_with_timings()
                     with SqliteSaver.from_conn_string(
@@ -992,6 +1006,7 @@ class DraftService:
                                             if self.settings.procedure_scope_pilot
                                             else DRAFT_VERSION),
                                 "engine_policy": getattr(engine, "cache_key", None),
+                                "line_policy": LINE_POLICY,
                                 "original": case["sha256"],
                             }
                         )

@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 
 from .independent_support import secondary_source_ids
-from .information_requests import awaiting_condition
+from .information_requests import awaiting_condition, conditional_copy
 from .retrieval_local import _EFFECTIVE, _labelled_date
 from .source_scope import _plain_lexical_text as plain
 from .source_scope import source_in_scope, tokenize
@@ -39,8 +39,13 @@ _RESTRICTED = re.compile(
 def _passage(locations, i, j, citation, source):
     """Volver a comprobar los límites locales incluso si la frase aparece varias veces."""
     loc = locations.get((i, j))
+    if (not source.get("chunk_id") or not source.get("source_id")
+            or not isinstance(source.get("quote"), str)
+            or any(type(source.get(k)) is not int or source[k] < 1
+                   for k in ("page", "line_start", "line_end"))):
+        return None
     if not loc or any(
-        loc.get(a) != source.get(b)
+        source.get(b) is None or loc.get(a) != source[b] or type(loc[a]) is not type(source[b])
         for a, b in (
             ("chunk_id", "chunk_id"),
             ("source_id", "source_id"),
@@ -52,21 +57,20 @@ def _passage(locations, i, j, citation, source):
         return None
     start, end = loc.get("passage_line_start"), loc.get("passage_line_end")
     lines = source["quote"].splitlines(True)
-    if type(start) is not int or type(end) is not int or not 1 <= start <= end <= len(lines):
+    if (type(start) is not int or type(end) is not int
+            or not 1 <= start <= end <= len(lines)
+            or source["line_start"] + end - 1 > source["line_end"]):
         return None
     quote = "".join(lines[start - 1 : end])
     if not quote.strip() or quote != citation.get("quote"):
         return None
-    return " ".join(quote.split())
+    return quote
 
 
-def _appointment(query, text, reference_date, original):
+def _appointment(query, text, reference_date):
     """Atribuir un nombramiento a su acto sin deducir la continuidad en el cargo."""
-    # En un mismo bloque el encabezado puede estar unas líneas más arriba del
-    # artículo seleccionado. Un segundo acto en ese bloque sería ambiguo.
+    # El encabezado y la disposición deben constar dentro del mismo rango validado.
     acts = list(_ACT.finditer(text))
-    if not acts:
-        acts = list(_ACT.finditer(" ".join(original.split())))
     cutoff = parse_date_text(reference_date)
     if len(acts) != 1 or not cutoff:
         return None
@@ -75,7 +79,9 @@ def _appointment(query, text, reference_date, original):
     if not issued or issued[1] > cutoff[0]:
         return None
     words = set(tokenize(query))
-    for appointment in _OFFICE.finditer(text):
+    for appointment in _OFFICE.finditer(text, act.end()):
+        if plain(text[:appointment.start()]).rstrip().endswith(" no"):
+            continue
         # Citar solo los extremos que identifican el nombramiento. Se omiten
         # la identificación, la remuneración y los demás datos del personal.
         phrase = appointment[0]
@@ -86,7 +92,8 @@ def _appointment(query, text, reference_date, original):
             phrase,
             re.I,
         )
-        if not who or not role or plain(role[1]).split()[0] not in words:
+        if (not who or not role or role.start() < who.end() or not role[1].strip()
+                or plain(role[1]).split()[0] not in words):
             continue
         article = "la" if plain(act[1]) == "resolucion" else "el"
         return (
@@ -106,14 +113,16 @@ def _contract(query, source, text):
     # Exigir un bloque inicial completo y aislado dentro de la cita cotejada.
     if source["page"] != 1 or source["line_start"] != 1:
         return None
-    heading = text.split(" […] ")[0]
+    heading = text
     header = " ".join(source["quote"].split())[:220]
     normalized = plain(heading)
     if (
         not normalized.startswith(("contrato ", "convenio "))
         or {"nit", "representada", "representado"}.intersection(tokenize(heading))
         or heading not in header
-        or heading not in {" ".join(p.split()) for p in source["quote"].split("\n\n")}
+        or heading not in {
+            " ".join(p.split()) for p in source["quote"].replace("\r\n", "\n").split("\n\n")
+        }
         or _SECONDARY.search(plain(header))
         or _SECONDARY.search(plain(source.get("title") or ""))
         or not any(f" {phrase} " in f" {normalized} " for phrase, _ in copy_clues(query))
@@ -136,8 +145,8 @@ def _possession(source, text, reference_date):
     if "acta de posesion" not in plain(title):
         return None
     # Citar la línea completa. La fecha del catálogo solo sirve de contraste.
-    lines = (" ".join(line.split()) for line in (source.get("quote") or text).splitlines())
-    effects = [line for line in lines if line in text and _labelled_date(_EFFECTIVE, plain(line))]
+    lines = (" ".join(line.split()) for line in text.splitlines())
+    effects = [line for line in lines if _labelled_date(_EFFECTIVE, plain(line))]
     if len(effects) != 1 or len(effects[0]) > 300 or "no" in tokenize(effects[0]):
         return None
     dates = extract_date_intervals(effects[0], mask_norm_citations=False)
@@ -173,7 +182,7 @@ def _matches_norm(query, title, number, source_id):
     return (source_id, number) in _named_articles(query, [doc])
 
 
-def _norm_excerpt(query, source, text, supported):
+def _norm_excerpt(query, source, passage, supported):
     meta = source.get("retrieval_metadata") or {}
     if (
         source.get("validity") in {"superseded", "repealed"}
@@ -181,12 +190,12 @@ def _norm_excerpt(query, source, text, supported):
         or meta.get("inferred_doc_status") == "derogada_o_sustituida"
     ):
         return None
+    text = " ".join(passage.split())
     named = set(_ARTICLE.findall(plain(query)))
     if named:
         # Un artículo de otra norma con la misma numeración no basta.
-        heading = " ".join(source["quote"].split())
-        direct = [i for i in _ARTICLE.finditer(plain(heading)) if i[1] in named]
-        if not direct:
+        direct = [i for i in _ARTICLE.finditer(plain(text)) if i[1] in named]
+        if len(direct) != 1 or len(plain(text)) != len(text):
             return None
         norm = source.get("title") or source.get("filename") or ""
         number = direct[0][1]
@@ -194,16 +203,17 @@ def _norm_excerpt(query, source, text, supported):
             return None
         if not _matches_norm(query, norm, number, source["source_id"]):
             return None
-        start = direct[0].start()
-        passage = heading[start:]
-        following = _ARTICLE.search(plain(passage), direct[0].end() - start)
-        if following:
-            passage = passage[: following.start()]
-        if not any(piece in passage for piece in text.split(" […] ")):
+        # Conservar todas las frases del pasaje, incluidas condiciones y excepciones.
+        # Si la cita termina en mitad de otro párrafo, solo cabe usar los anteriores
+        # completos. Nunca extender la cita al resto del fragmento.
+        following = _ARTICLE.search(plain(text), direct[0].end())
+        end = following.start() if following else len(text)
+        if not text[:end].rstrip().endswith((".", "!", "?")):
+            paragraphs = passage.replace("\r\n", "\n").split("\n\n")
+            end = min(end, len(" ".join(" ".join(paragraphs[:-1]).split())))
+        text = text[direct[0].start():end].rstrip()
+        if not text.endswith((".", "!", "?")):
             return None
-        # No cortar a mitad de frase ni presentar el inciso siguiente como parte del artículo.
-        end = re.search(r"(?<=\w)\.(?=\s|$)", passage[65:600])
-        text = passage[: 65 + end.end()] if end else passage
         topical = {x for x in tokenize(text) if len(x) > 5 and x != "articulo"}
         topical.difference_update(tokenize(norm))
         if not topical.intersection(tokenize(query)):
@@ -220,24 +230,25 @@ def _norm_excerpt(query, source, text, supported):
     return f"El pasaje normativo consultado señala «{text.rstrip('.')}». {limit}"
 
 
-def _excerpt(request, source, text, supported):
+def _excerpt(request, source, passage, supported):
+    text = " ".join(passage.split())
     query = request["description"]
     category = source["category"]
-    family = source.get("doc_family") or source.get("retrieval_metadata", {}).get("doc_family")
+    family = source.get("doc_family") or (source.get("retrieval_metadata") or {}).get("doc_family")
     if family == "institutional_locator":
         return None
     if category == "historical_attachment" and family == "contract_record":
         return _contract(query, source, text)
     if family == "institutional_act" or category == "case_evidence":
         if family == "institutional_act":
-            possession = _possession(source, text, request.get("reference_date"))
+            possession = _possession(source, passage, request.get("reference_date"))
             if possession:
                 return possession
-        appointment = _appointment(query, text, request.get("reference_date"), source["quote"])
+        appointment = _appointment(query, text, request.get("reference_date"))
         if appointment:
             return appointment
     if category in {"institutional_norm", "national_norm"}:
-        return _norm_excerpt(query, source, text, supported)
+        return _norm_excerpt(query, source, passage, supported)
     if not 30 <= len(text) <= 600:
         return None
     if supported and category == "case_evidence" and source.get("case_id") == request["case_id"]:
@@ -246,6 +257,32 @@ def _excerpt(request, source, text, supported):
             "La respuesta es parcial y requiere completar la verificación de los demás puntos."
         )
     return None
+
+
+def _coverage_links(summary):
+    """No atribuir el pasaje a otro inciso ni aceptar índices ambiguos."""
+    requirements = summary["request_requirements"]
+    if not all(r.get("id") and isinstance(r.get("text"), str) and r["text"].strip()
+               for r in requirements):
+        return None
+    required = [r["id"] for r in requirements]
+    checks = summary.get("requirement_checks", [])
+    if (len(required) != len(set(required)) or len(checks) != len(required)
+            or {check.get("requirement_id") for check in checks} != set(required)):
+        return None
+    by_index = {}
+    count = len(summary.get("coverage", []))
+    for check in checks:
+        if check.get("status") not in {"supported", "pending"}:
+            return None
+        indexes = check.get("coverage_indexes")
+        if (not isinstance(indexes, list)
+                or any(type(i) is not int or not 0 <= i < count for i in indexes)
+                or len(indexes) != len(set(indexes))):
+            return None
+        for index in indexes:
+            by_index.setdefault(index, []).append(check)
+    return by_index
 
 
 def evidence_partial(request, finding, pending):
@@ -265,6 +302,8 @@ def evidence_partial(request, finding, pending):
         or "analysis_error" in finding.get("evidence_states", [])
         or not pending
         or any(p.get("basis") == "contradiction" for p in pending)
+        or any(c.get("basis") == "contradiction" for c in summary.get("uncertainties", []))
+        or any(g.get("basis") == "contradiction" for g in summary.get("evaluated_gaps", []))
         or not any(
             p.get("blocks_approval", True)
             and p.get("basis") != "metadata_only"
@@ -273,10 +312,17 @@ def evidence_partial(request, finding, pending):
         )
     ):
         return None
+    links = _coverage_links(summary)
+    supports = finding.get("supports", [])
+    if (not links or any(not s.get("chunk_id") for s in supports)
+            or len({s["chunk_id"] for s in supports}) != len(supports)):
+        return None
     excluded = secondary_source_ids(finding)
+    excluded.update(entry["source_id"] for entry in finding.get("secop_lookups", [])
+                    if entry.get("source_id"))
     sources = {
         s["chunk_id"]: s
-        for s in finding.get("supports", [])
+        for s in supports
         if (
             s.get("source_id") not in excluded
             and not s.get("origin_case_id")
@@ -286,23 +332,37 @@ def evidence_partial(request, finding, pending):
             and s.get("extraction_status") in (None, "ready")
             and source_in_scope(request, s)
             and s.get("category") not in ("historical_response", "historical_petition")
-            and not (s.get("retrieval_metadata") or {}).get("review_only")
+            and not s.get("secop_inventory")
+            and not s.get("tabular_query")
+            and not s.get("sap_citation")
+            and (s.get("retrieval_metadata") or {}).get("lane") != "tabular"
+            and not any((s.get("retrieval_metadata") or {}).get(key)
+                        for key in ("review_only", "partial_extract", "row_example"))
         )
     }
-    locations = {
-        (p["aspect_index"], p["citation_index"]): p
-        for p in finding.get("citation_locations", [])
-        if p.get("kind") == "coverage"
+    locations = {}
+    for loc in finding.get("citation_locations", []):
+        if loc.get("kind") != "coverage":
+            continue
+        index = (loc.get("aspect_index"), loc.get("citation_index"))
+        if any(type(k) is not int or k < 0 for k in index) or index in locations:
+            return None
+        locations[index] = loc
+    expected = {
+        (i, j) for i, aspect in enumerate(summary.get("coverage", []))
+        for j in range(len(aspect.get("citations", [])))
     }
-    paragraphs = []
-    seen = set()
+    if locations.keys() != expected:
+        return None
+    positions = {r["id"]: n for n, r in enumerate(request["request_requirements"])}
+    candidates = []
     for i, aspect in enumerate(summary.get("coverage", [])):
-        checks = [
-            c for c in summary.get("requirement_checks", []) if i in c.get("coverage_indexes", [])
-        ]
+        checks = links.get(i)
         if not checks or aspect.get("use") not in {"attributed_content", "verified_fact", "rule"}:
             continue
-        supported = any(c.get("status") == "supported" for c in checks)
+        linked = {check["requirement_id"] for check in checks}
+        query = " ".join(r["text"] for r in request["request_requirements"] if r["id"] in linked)
+        supported = all(c["status"] == "supported" for c in checks)
         citations = aspect.get("citations", [])
         fragments = []
         for j, c in enumerate(citations):
@@ -312,45 +372,51 @@ def evidence_partial(request, finding, pending):
             excerpt = _passage(locations, i, j, c, source)
             if not excerpt:
                 break
-            fragments.append((source, excerpt))
+            fragments.append((source, excerpt, locations[i, j]))
         if not fragments or len(fragments) != len(citations):
             continue
-        # Una afirmación puede citar el instrumento y su otrosí. Solo extraer
-        # hechos autosuficientes de cada original, sin trasladar atributos entre ellos.
-        groups = {}
-        for source, quote in fragments:
-            groups.setdefault(source["source_id"], []).append((source, quote))
-        for group in groups.values():
-            source = group[0][0]
-            if len(groups) > 1:
+        # Las citas de un mismo documento también pueden aludir a hechos distintos.
+        # Cada párrafo procede de un solo rango, sin unir líneas omitidas.
+        multiple = len({s["source_id"] for s, _, _ in fragments}) > 1
+        for source, quote, loc in fragments:
+            if multiple:
                 family = source.get("doc_family") or (source.get("retrieval_metadata") or {}).get(
                     "doc_family"
                 )
-                if family not in {"contract_record", "institutional_act"} or not all(
-                    s.get("provenance_receipt") for s, _ in group
-                ):
+                if (family not in {"contract_record", "institutional_act"}
+                        or not source.get("provenance_receipt")):
                     continue
-            body = " […] ".join(t for _, t in group)
-            text = _excerpt(request, source, body, supported and len(groups) == 1)
-            if not text or text in seen or _RESTRICTED.search(plain(text)):
+            text = _excerpt({**request, "description": query}, source, quote,
+                            supported and len(fragments) == 1)
+            if not text or _RESTRICTED.search(plain(text)):
                 continue
-            seen.add(text)
-            paragraphs.append(
-                dict(text=text, cited_chunk_ids=list(dict.fromkeys(
-                    s["chunk_id"] for s, _ in group
-                )))
-            )
-            if len(paragraphs) == 4:
-                break
+            candidates.append((
+                min(positions[c["requirement_id"]] for c in checks),
+                str((source.get("retrieval_metadata") or {}).get("issued_on") or ""),
+                source.get("sha256") or source["source_id"], loc["page"],
+                loc["chunk_line_start"], loc["passage_line_start"], loc["passage_line_end"],
+                source["chunk_id"], text,
+            ))
+    paragraphs = []
+    seen = set()
+    for *_, chunk_id, text in sorted(candidates):
+        if text in seen:
+            continue
+        seen.add(text)
+        paragraphs.append(dict(text=text, cited_chunk_ids=[chunk_id]))
         if len(paragraphs) == 4:
             break
     if not paragraphs:
         return None
-    if awaiting_condition(request, pending):
+    # La condición pertenece al escrito, incluso si la tarea pasó a cumplimiento.
+    if conditional_copy(request) and any(p.get("kind") == "document" for p in pending):
         paragraphs[-1]["text"] += (
-            " La solicitud de copia está condicionada a una respuesta afirmativa. "
-            "Aún falta confirmar ese supuesto e identificar, en su caso, los documentos."
+            " La solicitud de copia está condicionada a una respuesta afirmativa."
         )
+        if awaiting_condition(request, pending):
+            paragraphs[-1]["text"] += (
+                " Aún falta confirmar ese supuesto e identificar, en su caso, los documentos."
+            )
     return {
         "draft": dict(
             status="needs_evidence", paragraphs=paragraphs, pending=pending, evidence_partial=True
