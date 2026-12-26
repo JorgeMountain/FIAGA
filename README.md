@@ -4,7 +4,9 @@
 
 FIAGA acompaña al equipo que prepara la respuesta a una PQRS. A partir de un PDF o un correo, abre un expediente, identifica qué pide la persona y reúne los pasajes que pueden respaldar cada respuesta. El administrador puede cotejar el borrador con el escrito original, pedir un aporte a otra dependencia y aprobar la versión que se descarga como oficio.
 
-[Recorrido del expediente](#recorrido-del-expediente) · [Caso de ejemplo](#caso-de-ejemplo) · [Arquitectura](#arquitectura) · [Instalación en Windows](#instalación-en-windows) · [Guías del proyecto](#guías-del-proyecto)
+[Instalación](docs/instalacion/INICIO.md) · [Práctica sin IA](docs/desarrollo/AULA_ABIERTA.md) · [Arquitectura](docs/arquitectura/ARQUITECTURA.md) · [Documentación](docs/README.md) · [Contribuir](CONTRIBUTING.md)
+
+**La rama de trabajo es `main`.** En un clon nuevo puedes arrancar la bandeja y comprobar el ejemplo sin clave de IA. Para seguir una operación en el código, consulta el [mapa de módulos](docs/arquitectura/ARQUITECTURA.md#mapa-del-código) y el [recorrido completo](docs/flujos/EXPEDIENTE.md).
 
 ## Recorrido del expediente
 
@@ -18,13 +20,13 @@ flowchart TD
     pre --> id["2. Identificación de peticiones"]
     id --> fuentes["3. Fuentes y redacción"]
     fuentes --> borrador["4. Borrador del oficio"]
-    borrador --> inicial{"Revisión inicial"}
+    borrador --> inicial{"Revisión de faltantes"}
     inicial -->|"Todo está respondido"| final{"Revisión final"}
     inicial -->|"Hace falta un aporte"| turnos["Pool de trámites · turnos por dependencia"]
     turnos --> integrar["Integración de los aportes"]
     integrar --> final
     final -->|"Solicitar corrección"| turnos
-    final -->|"Aprobar"| oficio["Descarga del oficio · Word o PDF"]
+    final -->|"Aprobar"| oficio["Descarga del oficio · Word, PDF o ZIP con anexos"]
 ```
 
 | Quién interviene | Qué hace en el expediente |
@@ -35,7 +37,7 @@ flowchart TD
 
 ## Caso de ejemplo
 
-El escrito ficticio de **Aula Abierta** pide tres cosas sobre una inscripción. Responderlas exige tres tipos de evidencia distintos. Puedes seguir el ejercicio con el [PDF de la petición](examples/peticion_ejemplo.pdf) y las [fuentes ficticias](examples/sources/).
+El escrito ficticio de **Aula Abierta** pide tres cosas sobre una inscripción. Responderlas exige tres tipos de evidencia distintos. [Comprueba el caso paso a paso](docs/desarrollo/AULA_ABIERTA.md) con el [PDF de la petición](examples/peticion_ejemplo.pdf) y las [fuentes ficticias](examples/sources/).
 
 | Qué pide la persona | Qué debe comprobar quien responde |
 | --- | --- |
@@ -45,13 +47,13 @@ El escrito ficticio de **Aula Abierta** pide tres cosas sobre una inscripción. 
 
 ### Cómo se respalda una respuesta
 
-El [buscador RA de FIAGA V2](docs/busqueda-ra.md) localiza hasta 24 pasajes por petición entre las fuentes habilitadas para el expediente. Combina BM25, el contexto de las demás solicitudes y, cuando está disponible, búsqueda semántica local con E5 y FAISS. Las citas conservan el documento, la página y las líneas originales.
+En el modo de biblioteca, el [buscador RA](docs/rag/busqueda-ra.md) localiza hasta 24 pasajes por petición entre las fuentes habilitadas para el expediente. Combina BM25, el contexto de las demás solicitudes y, cuando está disponible, búsqueda semántica local con E5 y FAISS. Las citas conservan el documento, la página y las líneas originales.
 
-El corpus unificado combina las coincidencias de texto con [búsqueda vectorial local](docs/BUSQUEDA_VECTORIAL.md) en bloques, artículos y filas de Excel cuando el índice está vigente. También busca sinónimos, ajusta cuántos pasajes admite de una norma y prioriza documentos del mismo contrato. Si falta un respaldo y hay una pista documental, FIAGA puede hacer una segunda búsqueda. La [guía de medición](docs/BENCHMARK_RAG.md) explica cómo comparar las opciones con las mismas preguntas.
+Cuando están disponibles las bases del [corpus unificado](docs/arquitectura/ARQUITECTURA.md#cómo-identificar-el-buscador-activo), el modo automático combina las coincidencias de texto con [búsqueda vectorial local](docs/rag/BUSQUEDA_VECTORIAL.md) en bloques, artículos y filas de Excel cuando el índice está vigente. También busca sinónimos, ajusta cuántos pasajes admite de una norma y prioriza documentos del mismo contrato. Si falta un respaldo y hay una pista documental, FIAGA puede hacer una segunda búsqueda. La [guía de medición](docs/evaluaciones/BENCHMARK_RAG.md) explica cómo comparar las opciones con las mismas preguntas.
 
-Al preparar una respuesta, FIAGA [consulta automáticamente SECOP II](docs/SECOP_AUTOMATICO.md) cuando la petición o la evidencia lo requiere. El seguimiento de cada consulta aparece en Fuentes. Una referencia ambigua queda pendiente de verificación.
+Al preparar una respuesta, FIAGA [consulta automáticamente SECOP II](docs/integraciones/SECOP_AUTOMATICO.md) cuando la petición o la evidencia lo requiere. El seguimiento de cada consulta aparece en Fuentes. Una referencia ambigua queda pendiente de verificación.
 
-El [gestor de anexos](docs/GESTOR_ANEXOS.md) propone originales, inventarios SECOP II para entrega, cuadros de evidencia e informes comparativos por punto. El administrador revisa la selección antes de descargar el oficio y sus anexos numerados en un ZIP.
+El [gestor de anexos](docs/flujos/GESTOR_ANEXOS.md) propone originales, inventarios SECOP II para entrega, cuadros de evidencia e informes comparativos por punto. El administrador revisa la selección antes de descargar el oficio y sus anexos numerados en un ZIP.
 
 
 ```mermaid
@@ -74,7 +76,7 @@ sequenceDiagram
     R->>R: Cotejar el pasaje y decidir qué falta
 ```
 
-Cada cita remite a un fragmento y a un rango de líneas. FIAGA comprueba esas coordenadas contra el texto original del fragmento. El administrador decide si ese pasaje responde a la pregunta concreta o si hace falta otra evidencia. [Recuperación de fuentes](docs/RECUPERACION.md) · [Citas por ubicación](docs/CITAS_POR_UBICACION.md) · [Criterios de suficiencia](docs/SUFICIENCIA.md)
+Cada cita remite a un fragmento y a un rango de líneas. FIAGA comprueba esas coordenadas contra el texto original del fragmento. El administrador decide si ese pasaje responde a la pregunta concreta o si hace falta otra evidencia. [Recuperación de fuentes](docs/rag/README.md) · [Citas por ubicación](docs/rag/CITAS_POR_UBICACION.md) · [Criterios de suficiencia](docs/rag/SUFICIENCIA.md)
 
 ## Arquitectura
 
@@ -99,23 +101,26 @@ flowchart TB
 ```
 
 - **Documentos.** La aplicación genera el oficio en Word. Para convertirlo a PDF utiliza Microsoft Word de escritorio en el equipo.
-- **OCR local.** FIAGA conserva el texto nativo de los PDF y usa PaddleOCR PP-OCRv6 Small en las peticiones escaneadas e Indra Tiny en la biblioteca y los lotes del corpus. Las transcripciones requieren cotejo. [Instalación, diagnóstico y recuperación de páginas vacías](docs/OCR_LOCAL.md)
-- **IA y búsqueda.** Las llamadas a OpenAI usan `store=False`. Los vectores de la búsqueda semántica se calculan localmente y pueden reutilizarse entre sesiones. JEV es una opción para la clasificación de tipos. [Búsqueda semántica](docs/busqueda-semantica-local.md) · [Clasificación con JEV](docs/JEV_CLASIFICACION.md)
-- **Datos y acceso.** Los perfiles de administrador y tramitador son locales al prototipo. Git distribuye código y ejemplos ficticios. Los expedientes, la biblioteca cargada y las credenciales se gestionan por separado en cada instalación. La conexión institucional con QFDocument u Oracle y la autenticación multiusuario quedan fuera del alcance de esta versión. [Instalación y transferencia de datos](docs/ENTREGA.md)
+- **OCR local.** FIAGA conserva el texto nativo de los PDF y usa PaddleOCR PP-OCRv6 Small en las peticiones escaneadas e Indra Tiny en la biblioteca y los lotes del corpus. Las transcripciones requieren cotejo. [Instalación, diagnóstico y recuperación de páginas vacías](docs/instalacion/OCR_LOCAL.md)
+- **IA y búsqueda.** Las llamadas a OpenAI usan `store=False`. Los vectores de la búsqueda semántica se calculan localmente y pueden reutilizarse entre sesiones. JEV es una opción para la clasificación de tipos. [Búsqueda semántica](docs/rag/busqueda-semantica-local.md) · [Clasificación con JEV](docs/agentes/JEV_CLASIFICACION.md)
+- **Datos y acceso.** Los perfiles de administrador y tramitador son locales al prototipo. Git distribuye código y ejemplos ficticios. Los expedientes, la biblioteca cargada y las credenciales se gestionan por separado en cada instalación. La conexión institucional con QFDocument u Oracle y la autenticación multiusuario quedan fuera del alcance de esta versión. [Instalación y transferencia de datos](docs/instalacion/ENTREGA.md)
 
 ## Instalación en Windows
 
 Necesitas **Git**, **PowerShell** y **uv**. Desde una terminal, clona el repositorio e instala las dependencias de Python 3.12 fijadas en `uv.lock`.
 
 ```powershell
-git clone https://github.com/JorgeMountain/FIAGA.git
+git clone --branch main https://github.com/JorgeMountain/FIAGA.git
 Set-Location FIAGA
 uv python install 3.12
 .\scripts\setup.ps1
-Copy-Item .env.example .env.local
+if (-not (Test-Path -LiteralPath .env.local)) {
+    Copy-Item -LiteralPath .env.example -Destination .env.local
+}
+.\scripts\dev-python.ps1 scripts/check-fiaga-startup.py
 ```
 
-Si ya tenías FIAGA, vuelve a ejecutar `.\scripts\setup.ps1` y reinicia el servidor. La instalación necesita conexión para obtener los modelos. Una vez instalados, ambos motores leen documentos en CPU sin conexión ni clave de API.
+La comprobación de arranque utiliza una bandeja temporal. Si ya tenías FIAGA, vuelve a ejecutar `.\scripts\setup.ps1` y reinicia el servidor. La instalación necesita conexión para obtener los modelos. Una vez instalados, ambos motores leen documentos en CPU sin conexión ni clave de API.
 
 En el archivo `.env.local` recién creado, configura `OPENAI_API_KEY` con una clave autorizada para usar las funciones de IA. Inicia el servidor y deja esa terminal abierta.
 
@@ -123,7 +128,7 @@ En el archivo `.env.local` recién creado, configura `OPENAI_API_KEY` con una cl
 .\scripts\start.ps1
 ```
 
-Abre [FIAGA en el puerto 8772](http://127.0.0.1:8772/) y selecciona **Administrador**. Para probar el recorrido, carga el PDF de Aula Abierta desde **Recepción** y coteja en **Identificación** las tres peticiones del ejemplo. Una instalación nueva empieza con la biblioteca vacía. Para practicar la búsqueda, carga las reglas del programa en la biblioteca y vincula el registro ficticio al expediente de ejemplo. [Guía de la biblioteca](docs/BIBLIOTECA_RECORRIDO.md)
+Abre [FIAGA en el puerto 8772](http://127.0.0.1:8772/) y selecciona **Administrador**. Para probar el recorrido, carga el PDF de Aula Abierta desde **Recepción** y coteja en **Identificación** las tres peticiones del ejemplo. Una instalación nueva empieza con la biblioteca vacía. Para practicar la búsqueda, carga las reglas del programa en la biblioteca y vincula el registro ficticio al expediente de ejemplo. [Guía de la biblioteca](docs/rag/BIBLIOTECA_RECORRIDO.md)
 
 <details>
 <summary>Comprobar el arranque y activar la búsqueda semántica opcional</summary>
@@ -142,6 +147,10 @@ Para añadir la búsqueda por significado, abre PowerShell en la carpeta de FIAG
 
 </details>
 
+## Configuración y datos
+
+En el entorno de práctica, separa el directorio de datos y el del corpus. Revisa las [opciones de transferencia](docs/instalacion/ENTREGA.md) antes de copiar información de otra instalación.
+
 <details>
 <summary>Ajustes de lectura, redacción y aislamiento de datos</summary>
 
@@ -156,6 +165,7 @@ Los valores de la sesión de PowerShell tienen prioridad sobre `.env.local`. Des
 
 ```powershell
 $env:PQRS_CLARO_DATA_DIR = Join-Path $PWD 'output/qa/practica'
+$env:PQRS_CLARO_CORPUS_DIR = Join-Path $env:PQRS_CLARO_DATA_DIR 'corpus'
 .\scripts\start.ps1 -Port 8782
 ```
 
@@ -171,7 +181,8 @@ La interfaz usa HTML, CSS y JavaScript modular. Para seguir una operación desde
 | [Aplicación unificada](src/pqrs_claro/unified_app.py) | Arranque del servidor y conexión entre las vistas y la API. |
 | [Buscador RA](src/pqrs_claro/source_search.py) | Delimita las fuentes autorizadas y selecciona los pasajes de cada solicitud. |
 | [Grafo de fuentes](src/pqrs_claro/source_graph.py) | Coordina la búsqueda y la evaluación del respaldo de cada pasaje. |
-| [Grafo de revisión](src/pqrs_claro/review_graph.py) | Comprobación de la respuesta, pausa para la decisión humana y registro de la aprobación. |
+| [Grafo de revisión](src/pqrs_claro/review_graph.py) | Comprobación y decisión humana por petición. |
+| [Gestión de trámites](src/pqrs_claro/pool_service.py) | Turnos, integración de aportes y aprobación final del expediente. |
 | [Pruebas](tests/) | Casos de Python y JavaScript, comprobaciones de integración y recorridos de navegador. |
 
 Para ejecutar la suite completa en Windows, instala **Node.js** y **Google Chrome** además del entorno anterior. Desde la raíz del repositorio, ejecuta el siguiente comando.
@@ -180,14 +191,16 @@ Para ejecutar la suite completa en Windows, instala **Node.js** y **Google Chrom
 .\scripts\test.ps1
 ```
 
-Las pruebas automatizadas usan datos temporales y dobles de los proveedores. GitHub Actions comprueba el arranque, Ruff, pytest, las pruebas JavaScript y los recorridos en Chrome en los pull requests dirigidos a `master`. [Guía de contribución](CONTRIBUTING.md) · [Configuración de las comprobaciones](.github/workflows/fiaga.yml)
+Las pruebas automatizadas usan datos temporales y dobles de los proveedores. [GitHub Actions](.github/workflows/fiaga.yml) contempla PR hacia `main` y `master`. Abre los nuevos PR contra `main`. La rama `master` se conserva como referencia histórica de solo lectura. Consulta la [guía para contribuir](CONTRIBUTING.md).
 
 ## Guías del proyecto
 
 | Si necesitas… | Consulta |
 | --- | --- |
-| Instalar FIAGA en otro equipo o separar los datos de dos instancias | [Guía de entrega](docs/ENTREGA.md) |
-| Conectar una cuenta de Gmail para recibir solicitudes | [Recepción por correo](docs/GMAIL.md) |
-| Entender los componentes y sus relaciones | [Guía visual de arquitectura](docs/GUIA_VISUAL_PQRS_CLARO.md) · [Mapa del código](docs/GUIA_PARA_ENTENDER_Y_COLABORAR.md) |
-| Consultar expedientes anteriores y recuperar un expediente de la papelera | [Gestión de expedientes](docs/EXPEDIENTES.md) |
-| Localizar una guía técnica o un informe de validación | [Índice de documentación](docs/README.md) |
+| Entregar el proyecto a un compañero | [Instalación](docs/instalacion/INICIO.md) · [Datos y credenciales](docs/instalacion/ENTREGA.md) · [Práctica de Aula Abierta](docs/desarrollo/AULA_ABIERTA.md) |
+| Seguir un expediente desde el PDF hasta el oficio | [Flujo y estados](docs/flujos/EXPEDIENTE.md) · [Diagramas interactivos](docs/diagramas/README.md) |
+| Investigar una respuesta o una cita | [Agentes de IA](docs/agentes/AGENTES.md) · [Recuperación documental](docs/rag/README.md) · [Evaluaciones](docs/evaluaciones/README.md) |
+| Encontrar un servicio o una tabla | [Arquitectura y módulos](docs/arquitectura/ARQUITECTURA.md) · [Modelo de datos](docs/bases-de-datos/MODELO.md) |
+| Recibir mensajes de Gmail o consultar SECOP II | [Integraciones](docs/integraciones/README.md) |
+| Consultar expedientes o restaurarlos | [Gestión de expedientes](docs/flujos/EXPEDIENTES.md) |
+| Localizar otras guías o informes fechados | [Índice completo](docs/README.md) · [Archivo histórico](docs/historico/README.md) |
