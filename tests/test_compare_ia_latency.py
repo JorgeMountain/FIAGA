@@ -36,6 +36,85 @@ def test_rejects_lost_phase_and_wrong_profile():
         latency.phase(events(), "sources", False)
 
 
+def route(name, status="returned"):
+    return dict(operation="sources.adaptive." + name, seconds=3, status=status)
+
+
+def normal():
+    rows = events()
+    rows[1].update(requested_reasoning_effort=None)
+    return rows
+
+
+def adaptive(rows, count=1):
+    return latency._measured_phase(
+        rows, "sources", {"adaptive_assessment": True},
+        "compact_assessment", "adaptive_assessment", count,
+    )
+
+
+def test_mixed_routes_include_repairs_and_cache_without_billing_or_timing_twice():
+    rows = events() + events() + [route("fast")] + normal() + [route("escalate")]
+    rows += normal() + [route("full")]
+    rows += [normal()[0], route("cache_hit"), normal()[2], route("fast")]
+    for row in rows:
+        if row["operation"] == "sources.assess":
+            row.update(http_attempts=1)
+    rows[1].update(http_attempts=2, http_retries=1)
+    result = adaptive(rows, count=3)
+    assert result["calls"] == 4 and result["repairs"] == 1
+    assert result["low_calls"] == result["normal_calls"] == 2
+    assert result["full"] == result["escalate"] == result["cache_hit"] == 1
+    assert result["fast"] == 2
+    assert result["assess_s"] == 12 and result["prepare_s"] == 0.5
+    assert result["output_tokens"] == 120
+    assert result["http_attempts"] == 5 and result["http_retries"] == 1
+
+
+def test_preanalysis_falls_back_after_a_provider_error_with_unknown_usage():
+    rows = events()[:2]
+    rows[1].update(status="error", input_tokens=None)
+    rows += [route("fast", "raised")] + normal() + [route("escalate")]
+    for row in rows:
+        row["operation"] = row["operation"].replace("sources", "preanalysis")
+    result = latency._measured_phase(
+        rows, "preanalysis", {"adaptive_preanalysis": True},
+        "low_preanalysis", "adaptive_preanalysis", 1,
+    )
+    assert result["calls"] == 2 and result["repairs"] == 0
+    assert result["provider_errors"] == result["escalate"] == 1
+    assert result["input_tokens"] is None and result["assess_s"] == 6
+
+
+@pytest.mark.parametrize("rows", [
+    normal() + [route("fast")],
+    events() + [route("full")],
+    events() + [route("fast", "raised")],
+    events() + [route("fast"), route("escalate")],
+    normal() + [route("escalate")],
+    normal() + [route("full"), route("cache_hit")],
+    [normal()[0], route("cache_hit"), normal()[2], route("full")],
+    [dict(r, request_id="P1") for r in normal()] + [dict(route("full"), request_id="P2")],
+    normal() + [dict(route("full"), seconds=float("nan"))],
+])
+def test_incomplete_or_inconsistent_routing_cannot_demonstrate_an_improvement(rows):
+    with pytest.raises(ValueError):
+        adaptive(rows)
+
+
+def test_fast_invalid_output_can_only_be_replaced_with_a_normal_read():
+    rows = events()
+    rows[1].update(status="incomplete", requested_reasoning_effort="low")
+    rows[2].update(status="raised")
+    rows.append(route("fast", "raised"))
+    result = adaptive(rows + normal() + [route("escalate")])
+    assert result["provider_errors"] == 1
+    with pytest.raises(ValueError):
+        adaptive(rows + events() + [route("escalate")])
+    with pytest.raises(ValueError):
+        adaptive(normal() + [route("full")], count=2)
+
+
 def test_speed_cannot_hide_a_lost_citation(monkeypatch, tmp_path):
     manifest = dict(index="i", model="m", retriever="r", baseline="b", plan="p", snapshot="s")
     left, right = tmp_path / "a", tmp_path / "b"
@@ -56,7 +135,12 @@ def test_speed_cannot_hide_a_lost_citation(monkeypatch, tmp_path):
     monkeypatch.setattr(latency, "measure", measured)
     report = latency.compare(left, right, None)
     assert report["timing_targets_met"] and report["review_required"]
+    assert report["after"]["p50_s"] == report["after"]["p95_s"] == 32
+    assert report["after"]["assessment_p95_s"] == 12
     assert "AR1" not in json.dumps(report)
     assert report["after"]["wait_pct"] == 25
     with pytest.raises(ValueError, match="dos series"):
         latency.compare(left, left, None)
+    manifest["adaptive_assessment"] = True
+    with pytest.raises(ValueError, match="referencia convencional"):
+        latency.compare(left, right, None)

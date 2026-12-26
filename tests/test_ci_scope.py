@@ -43,6 +43,16 @@ def test_scope_for(paths, expected):
     assert scope_for(paths) == expected
 
 
+def test_selective_runs_also_cover_the_isolated_profiles():
+    rag = plan(["src/pqrs_claro/source_assessment.py"])["tests"]
+    reading = plan(["src/pqrs_claro/preanalysis_engine.py"])["tests"]
+    assert "tests/test_assessment_lab.py" in rag
+    assert "tests/test_adaptive_assessment.py" in rag
+    assert "tests/test_assessment_guard.py" in rag
+    assert "tests/test_adaptive_preanalysis.py" in reading
+    assert "tests/test_compare_ia_latency.py" in set(rag) & set(reading)
+
+
 def test_full_includes_every_default_pytest_module_once_across_groups():
     suite = plan([])
     files = sorted(f.as_posix() for f in Path("tests").rglob("*.py")

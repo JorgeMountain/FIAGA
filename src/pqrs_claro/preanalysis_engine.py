@@ -103,39 +103,67 @@ Una marca de agua, un logotipo o una firma no son por sí solos indicios de OCR 
 Usa resúmenes breves en español y referencias a números REALES de página y líneas COMPLETAS
 recibidos. No fabriques citas. Cubre todas las páginas suministradas. No calcules plazos.
 """
+COMPACT_INSTRUCTIONS = INSTRUCTIONS + "\nCada entrada de lines es [número de línea, texto literal]."
+
+
+class _IncompleteReview(DomainError):
+    """Only incomplete model data may be retried with the ordinary profile."""
 
 
 class OpenAIPreanalysisEngine:
     def __init__(self, settings):
         self.model = settings.model
         self.low_preanalysis = getattr(settings, "low_preanalysis", False)
+        self.adaptive_preanalysis = getattr(settings, "adaptive_preanalysis", False)
+        if self.low_preanalysis and self.adaptive_preanalysis:
+            raise ValueError("Elige un solo perfil experimental de preanálisis.")
         self.client = OpenAI(
             api_key=settings.api_key, timeout=120, max_retries=1, http_client=metrics_http_client()
         )
 
     def assess(self, pages):
+        if not self.adaptive_preanalysis:
+            return self._read(pages, low=self.low_preanalysis)
+        sender = _simple_sender(pages)
+        if sender is None:
+            with operation("preanalysis.adaptive.full"):
+                return self._read(pages, low=False)
+        try:
+            with operation("preanalysis.adaptive.fast"):
+                reading = self._read(pages, low=True, compact=True)
+                if _consistent(reading, pages, sender):
+                    return reading
+        except (_IncompleteReview, ValidationError, json.JSONDecodeError):
+            # An incomplete or invalid trial must never become the saved review.
+            pass
+        with operation("preanalysis.adaptive.escalate"):
+            return self._read(pages, low=False)
+
+    def _read(self, pages, *, low, compact=False):
         with operation("preanalysis.prepare"):
             payload = [
                 {
                     "number": p.number,
                     "method": p.method,
                     "lines": [
-                        {"number": i, "text": text}
+                        [i, text] if compact else {"number": i, "text": text}
                         for i, text in enumerate(p.text.splitlines(), 1)
                     ],
                 }
                 for p in pages
             ]
-            prompt = json.dumps(payload, ensure_ascii=False)
+            # Remove repeated keys, never deduplicate the original lines.
+            prompt = json.dumps(payload, ensure_ascii=False,
+                                separators=(",", ":") if compact else None)
         try:
             response = provider_call(
                 "preanalysis.assess",
                 self.client.responses.parse,
                 model=self.model,
-                instructions=INSTRUCTIONS,
+                instructions=COMPACT_INSTRUCTIONS if compact else INSTRUCTIONS,
                 input=prompt,
                 text_format=DocumentReview,
-                **({"reasoning": {"effort": "low"}} if self.low_preanalysis else {}),
+                **({"reasoning": {"effort": "low"}} if low else {}),
                 store=False,
                 truncation="disabled",
                 max_output_tokens=4000,
@@ -147,10 +175,12 @@ class OpenAIPreanalysisEngine:
             ) from None
         with operation("preanalysis.validate"):
             if response.status != "completed" or response.output_parsed is None:
-                raise DomainError(
+                raise _IncompleteReview(
                     "Las verificaciones quedaron incompletas; no se aceptaron resultados parciales."
                 )
             review = response.output_parsed
+            if compact:
+                review = DocumentReview.model_validate(review)
             return PreanalysisAssessment(
                 requester=review.requester,
                 respect=review.respect.finding(),
@@ -177,6 +207,72 @@ _SENDER_LABEL = {
                           r"(?:\s+(?:en|a|al|el|los|siguiente|correo|email|electrónico))*"
                           r"\s*[:;-]?\s*", re.I),
 }
+
+
+_COMPLEX_TEXT = re.compile(
+    r"""[\[\]{}<>“”"«»;:!¡•…\ufffd@]|(?:^|\s)(?:\d+|[a-z])\)|\d{4}"""
+    r"|\b(?:anex\w*|adjunt\w*|firm\w*|remitente|solicitante|destinatari\w*|"
+    r"contacto|correo|tel[eé]fono|celular|notificaciones|c[eé]dula|"
+    r"atentamente|cordialmente|yo|soy|me llamo|mi nombre|"
+    r"denunci\w*|queja|reclam\w*|insult\w*|amenaz\w*|manifest[oó]|dijo|"
+    r"adem[aá]s|tambi[eé]n|asimismo|primero|segundo|finalmente)\b", re.I,
+)
+
+
+def _simple_sender(pages):
+    """Return the explicit sender lines, () for missing fields or None for full review.
+
+    Eligibility is structural. The original pages still go to identification in full.
+    """
+    if len(pages) != 1:
+        return None
+    page = pages[0]
+    if page.number != 1 or page.method != "native" or page.needs_review or len(page.text) > 1000:
+        return None
+    lines = page.text.splitlines()
+    if len(lines) > 12:
+        return None
+    content = [(n, text.strip()) for n, text in enumerate(lines, 1) if text.strip()]
+    sender = ()
+    if len(content) >= 3:
+        (i, name), (j, contact) = content[-2:]
+        label = re.fullmatch(r"(?:solicitante|remitente)\s*:\s*(.+)", name, re.I)
+        channel = _SENDER_LABEL["contact"].match(contact)
+        if label and channel:
+            email = contact[channel.end():]
+            if not (_EMAIL.fullmatch(email) and re.fullmatch(
+                    r"[^\W\d_]+(?:[ -][^\W\d_]+){1,5}", label[1])):
+                return None
+            sender = ((i, label[1]), (j, email))
+            content = content[:-2]
+    body = " ".join(text for _, text in content)
+    if (not re.fullmatch(r"[^.?]{15,}[.?]", body) or _COMPLEX_TEXT.search(body)
+            or len(re.findall(r"\b(?:solicito|pido|requiero|necesito|deseo)\b", body, re.I)) > 1
+            or body.isupper() or body.count("¿") != body.count("?")):
+        return None
+    return sender
+
+
+def _consistent(reading, pages, sender):
+    """An uncertain state, attribution, repaired field or imprecise line needs full review."""
+    if (reading.respect.refs or reading.respect.state != "pass"
+            or reading.integrity.state != "pass"):
+        return False
+    checked = materialize(reading, pages)
+    if any(checked[key]["state"] != "pass" for key in ("respect", "integrity")):
+        return False
+    requester = reading.requester
+    if not sender:
+        # Missing data always require specific acknowledgement by the reviewer.
+        return (requester.state == "attention" and requester.name is None
+                and requester.contact is None and not requester.refs)
+    (i, name), (j, contact) = sender
+    return (
+        requester.state == checked["requester"]["state"] == "pass"
+        and requester.name == name and requester.contact == contact
+        and len(requester.refs) == 2
+        and {(r.page, r.line_start, r.line_end) for r in requester.refs} == {(1, i, i), (1, j, j)}
+    )
 
 
 def _requester_value(field, proposed, refs, pages):

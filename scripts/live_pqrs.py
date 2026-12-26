@@ -20,6 +20,7 @@ from pqrs_claro.config import ROOT, Settings
 from pqrs_claro.corpus_vectors import index_signature
 from pqrs_claro.unified_app import create_unified_app
 from pqrs_claro.unified_retriever import UNIFIED_RETRIEVER_VERSION
+from scripts.assessment_snapshot import capture
 from scripts.live_trace import LiveTrace
 
 NOTE = "Simulación de evaluación aislada sobre un extracto. Sin aprobación ni envío de oficio."
@@ -228,7 +229,7 @@ def exercise(client, app, item, dest):
     return job["status"]
 
 
-def run_one(base, item, dest):
+def run_one(base, item, dest, *, freeze=False):
     dest.mkdir()
     isolated = replace(
         base,
@@ -247,7 +248,7 @@ def run_one(base, item, dest):
             raise RuntimeError("La vía vectorial no está disponible")
         trace = LiveTrace()
         try:
-            with trace:
+            with capture(dest, enabled=freeze), trace:
                 return exercise(client, app, item, dest)
         finally:
             write(dest / "trace.json", trace.summary())
@@ -259,16 +260,28 @@ def main():
     parser.add_argument("--baseline", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--live", action="store_true")
+    parser.add_argument("--freeze-assessments", action="store_true",
+                        help="Guardar entradas y resultados privados del lector de referencia.")
     parser.add_argument("--compact-assessment", action="store_true",
                         help="Ensayo aislado de evaluación compacta con esfuerzo bajo.")
     parser.add_argument("--low-preanalysis", action="store_true",
                         help="Ensayo independiente de preanálisis con esfuerzo bajo.")
+    parser.add_argument("--adaptive-assessment", action="store_true",
+                        help="Enrutar por punto y repetir con el lector habitual ante dudas.")
+    parser.add_argument("--adaptive-preanalysis", action="store_true",
+                        help="Preanálisis adaptativo independiente en la copia aislada.")
     parser.add_argument(
         "--with-evidence",
         action="store_true",
         help="Repetición separada con soportes, excluida de la muestra inicial",
     )
     args = parser.parse_args()
+    if ((args.compact_assessment and args.adaptive_assessment)
+            or (args.low_preanalysis and args.adaptive_preanalysis)):
+        parser.error("Elija un solo perfil por etapa.")
+    if args.freeze_assessments and (args.compact_assessment or args.low_preanalysis
+                                    or args.adaptive_assessment or args.adaptive_preanalysis):
+        parser.error("Solo se congela la referencia convencional.")
     plan = load_plan(args.plan, args.baseline)
     for item in plan:
         if bool(item.get("evidence")) != args.with_evidence:
@@ -278,7 +291,9 @@ def main():
         print("Plan validado. Use --live para consultar los servicios.")
         return
     base = replace(Settings.load(), compact_assessment=args.compact_assessment,
-                   low_preanalysis=args.low_preanalysis)
+                   low_preanalysis=args.low_preanalysis,
+                   adaptive_assessment=args.adaptive_assessment,
+                   adaptive_preanalysis=args.adaptive_preanalysis)
     out = args.output.resolve()
     for protected in (ROOT, base.data_dir, base.resolved_corpus_dir):
         if out.is_relative_to(protected.resolve()):
@@ -301,6 +316,9 @@ def main():
             "model": base.model,
             "compact_assessment": base.compact_assessment,
             "low_preanalysis": base.low_preanalysis,
+            "frozen_assessments": args.freeze_assessments,
+            "adaptive_assessment": base.adaptive_assessment,
+            "adaptive_preanalysis": base.adaptive_preanalysis,
             "source_service_tier": base.source_service_tier,
         },
     )
@@ -310,7 +328,8 @@ def main():
         label = item["id"]
         print(label, "inicio", flush=True)
         try:
-            status[label] = run_one(base, item, out / label)
+            status[label] = run_one(base, item, out / label,
+                                    **({"freeze": True} if args.freeze_assessments else {}))
             job_path = out / label / "job.json"
             if job_path.exists() and read(job_path).get("analysis_error_ids"):
                 print(label, "falló el análisis de al menos un punto", flush=True)

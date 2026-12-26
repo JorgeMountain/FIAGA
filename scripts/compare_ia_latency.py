@@ -2,6 +2,7 @@
 
 import argparse
 import math
+from collections import defaultdict
 from pathlib import Path
 
 from pqrs_claro.config import Settings
@@ -10,47 +11,117 @@ from scripts.audit_live_pqrs import audit
 from scripts.compare_live_pqrs import real_cases
 from scripts.latency_evidence import compare_evidence
 from scripts.live_pqrs import read, write
+from scripts.retrieval_rubric import latency
 
 TOKENS = ("input_tokens", "cached_input_tokens", "output_tokens",
           "reasoning_tokens", "visible_output_tokens")
+ROUTES = ("fast", "full", "escalate", "cache_hit")
 
 
-def phase(events, name, low):
-    """Un intento de reparación cuenta de nuevo. No sumar padres e hijos."""
-    calls = [e for e in events if e["operation"] == name + ".assess"]
-    result = {"calls": len(calls)}
-    for key in ("assess", "prepare", "validate"):
-        rows = [e for e in events if e["operation"] == name + "." + key]
-        if len(rows) != len(calls) or any(
-            e["status"] != ("completed" if key == "assess" else "returned")
-            or not math.isfinite(e["seconds"]) or e["seconds"] < 0 for e in rows
-        ):
-            raise ValueError("Medición incompleta de la fase " + name + "." + key)
-        result[key + "_s"] = round(sum(e["seconds"] for e in rows), 6)
+def _timed(event):
+    value = event["seconds"]
+    return type(value) in (int, float) and math.isfinite(value) and value >= 0
+
+
+def _attempts(events, name, low, adaptive):
+    """Contabiliza por punto. Una reparación o un acierto no justifican otro punto."""
+    grouped = defaultdict(list)
+    for event in events:
+        grouped[event["operation"]].append(event)
+    calls = grouped["assess"]
+    routes = {k: len(grouped["adaptive." + k]) for k in ROUTES}
+    fast, full, escalated, hits = (routes[k] for k in ROUTES)
+    errors = sum(e["status"] != "completed" for e in calls)
+    failed = sum(e["status"] == "error" for e in calls)
+    raised = sum(e["status"] == "raised" for e in grouped["validate"])
+    low_calls = sum(e.get("requested_reasoning_effort") == "low" for e in calls)
+    normal_calls = len(calls) - low_calls
+    if (any(not _timed(e) for e in events)
+            or any(e["status"] != "returned" for e in grouped["prepare"])
+            or len(grouped["prepare"]) != len(calls) + hits
+            or len(grouped["validate"]) != len(calls) + hits - failed
+            or any(e["status"] not in ("raised", "returned") for e in grouped["validate"])
+            or raised < errors - failed or raised + failed > escalated):
+        raise ValueError("Medición incompleta de la fase " + name)
     if any(
         e.get("api_method") != "responses.parse"
-        or e.get("requested_reasoning_effort") != ("low" if low else None)
+        or e.get("requested_reasoning_effort") not in ("low", None)
         for e in calls
     ):
         raise ValueError("Las llamadas no corresponden al perfil declarado.")
-    for key in (*TOKENS, "http_retries"):
+    if not adaptive:
+        if any(routes.values()) or (normal_calls if low else low_calls):
+            raise ValueError("Las llamadas no corresponden al perfil declarado.")
+        return
+    # Si la lectura rápida falló antes de validar, solo el reintento ordinario
+    # puede cerrar el punto. Un acierto evita el proveedor, conserva los controles.
+    limit = 2 if name == "sources" else 1
+    if (low or escalated > fast or hits > fast or (name == "preanalysis" and hits)
+            or any(e["status"] != "returned" for k in ("full", "escalate", "cache_hit")
+                   for e in grouped["adaptive." + k])
+            or any(e["status"] not in ("returned", "raised") for e in grouped["adaptive.fast"])
+            or sum(e["status"] == "raised" for e in grouped["adaptive.fast"]) > escalated
+            or any(e["status"] != "completed" and e.get("requested_reasoning_effort") != "low"
+                   for e in calls)
+            or not fast <= low_calls + hits <= limit * fast
+            or not full + escalated <= normal_calls <= limit * (full + escalated)):
+        raise ValueError("Los intentos no corresponden al perfil adaptativo.")
+
+
+def phase(events, name, low, adaptive=False):
+    """Un intento de reparación cuenta de nuevo. No sumar padres e hijos."""
+    grouped, by_point = defaultdict(list), defaultdict(list)
+    names = {"assess", "prepare", "validate", *("adaptive." + key for key in ROUTES)}
+    for event in events:
+        prefix, _, key = event["operation"].partition(".")
+        if prefix == name and key in names:
+            entry = dict(event, operation=key)
+            grouped[key].append(entry)
+            by_point[event.get("run_id"), event.get("request_id")].append(entry)
+    for point in by_point.values():
+        _attempts(point, name, low, adaptive)
+    calls = grouped["assess"]
+    result = {k: len(grouped["adaptive." + k]) for k in ROUTES}
+    result["calls"] = len(calls)
+    result["low_calls"] = sum(e.get("requested_reasoning_effort") == "low" for e in calls)
+    result["normal_calls"] = len(calls) - result["low_calls"]
+    result["provider_errors"] = sum(e["status"] != "completed" for e in calls)
+    for key in ("assess", "prepare", "validate"):
+        result[key + "_s"] = round(sum(e["seconds"] for e in grouped[key]), 6)
+    for key in (*TOKENS, "http_attempts", "http_retries"):
         values = [e.get(key) for e in calls]
         result[key] = sum(values) if all(type(v) is int and v >= 0 for v in values) else None
     return result
 
 
+def _measured_phase(events, name, manifest, profile, adaptive, count):
+    low = manifest.get(profile, False)
+    routed = manifest.get(adaptive, False)
+    if type(low) is not bool or type(routed) is not bool or (low and routed):
+        raise ValueError("Perfil de medición incoherente.")
+    result = phase(events, name, low, routed)
+    if routed and result["fast"] + result["full"] != count:
+        raise ValueError("Falta la ruta de una evaluación adaptativa.")
+    result["repairs"] = result["calls"] + result["cache_hit"] - count - result["escalate"]
+    maximum = count + result["escalate"] if name == "sources" else 0
+    if not 0 <= result["repairs"] <= maximum:
+        raise ValueError("Faltan intentos o hay reparaciones no justificadas.")
+    return result
+
+
 def measure(folder, row, manifest):
     events = read_metrics(folder / "data", read(folder / "upload.json")["id"])["events"]
-    pre = phase(events, "preanalysis", manifest.get("low_preanalysis"))
-    sources = phase(events, "sources", manifest.get("compact_assessment"))
     trace = read(folder / "trace.json")["stages"].get("assess", {})
     count = trace.get("count", 0)
-    if (pre["calls"] != 1 or not count <= sources["calls"] <= 2 * count
-            or trace.get("errors") or trace.get("pending")):
+    pre = _measured_phase(events, "preanalysis", manifest, "low_preanalysis",
+                          "adaptive_preanalysis", 1)
+    sources = _measured_phase(events, "sources", manifest, "compact_assessment",
+                              "adaptive_assessment", count)
+    if trace.get("errors") or trace.get("pending"):
         raise ValueError("Faltan intentos o hay errores de preanálisis o evaluación.")
     for name in ("document", "ground"):
         rows = [e for e in events if e["operation"] == "preanalysis." + name]
-        if len(rows) != 1 or rows[0]["status"] != "returned":
+        if len(rows) != 1 or rows[0]["status"] != "returned" or not _timed(rows[0]):
             raise ValueError("Falta la verificación local del preanálisis.")
         pre[name + "_s"] = rows[0]["seconds"]
     wait = read(folder / "latency.json")["preanalysis_wait_ms"]
@@ -103,8 +174,13 @@ def compare(before, after, settings):
     if (any(a[k] != b[k] for k in ("index", "model", "retriever", "baseline", "plan", "snapshot"))
             or list(original) != list(trial) or before.resolve() == after.resolve()):
         raise ValueError("Se requieren dos series distintas con el mismo protocolo y muestra.")
-    if a.get("source_service_tier") and a["source_service_tier"] != b.get("source_service_tier"):
+    if a.get("source_service_tier") != b.get("source_service_tier"):
         raise ValueError("Cambió el nivel de servicio solicitado.")
+    if b.get("adaptive_assessment") or b.get("adaptive_preanalysis"):
+        if (any(a.get(k) for k in ("adaptive_assessment", "adaptive_preanalysis",
+                                   "compact_assessment", "low_preanalysis"))
+                or b.get("low_preanalysis") or b.get("compact_assessment")):
+            raise ValueError("El piloto adaptativo requiere una referencia convencional.")
     cases = []
     for pos, key in enumerate(original, 1):
         left, right = before / key, after / key
@@ -119,12 +195,16 @@ def compare(before, after, settings):
         for side, item in times.items():
             if any(item[op][k] is None for op in ("preanalysis", "sources") for k in TOKENS):
                 flags.append(side + ".unknown_usage")
+            if any(item[op].get("provider_errors") for op in ("preanalysis", "sources")):
+                flags.append(side + ".provider_error")
             if item["secop_ok"] != item["secop_requests"]:
                 flags.append(side + ".secop_http")
             if item["openai_ok"] != item["openai_requests"]:
                 flags.append(side + ".openai_http")
         if times["before"]["secop_requests"] and not times["after"]["secop_requests"]:
             flags.append("secop_not_repeated")
+        if times["before"].get("excel_queries") and not times["after"].get("excel_queries"):
+            flags.append("excel_not_repeated")
         cases.append(dict(position=pos, flags=flags, evidence=evidence, **times))
     result = {"cases": cases, "review_required": any(c["flags"] for c in cases)}
     for side in ("before", "after"):
@@ -132,6 +212,10 @@ def compare(before, after, settings):
         total["evidence"] = totals([r["evidence"][side] for r in cases])
         total["mean_s"] = round(total["job_s"] / len(cases), 6)
         total["wait_pct"] = round(100 * total["wait_s"] / total["intake_s"], 2)
+        for name, prefix in (("job_s", ""), ("assessment_s", "assessment_"), ("wait_s", "wait_")):
+            distribution = latency([r[side][name] * 1000 for r in cases])
+            total[prefix + "p50_s"] = round(distribution["median_ms"] / 1000, 6)
+            total[prefix + "p95_s"] = round(distribution["p95_ms"] / 1000, 6)
         result[side] = total
     result["timing_targets_met"] = (
         0 < result["after"]["assessment_s"] <= 45 and result["after"]["mean_s"] <= 40

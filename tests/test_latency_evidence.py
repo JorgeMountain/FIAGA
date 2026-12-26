@@ -154,3 +154,66 @@ def test_changed_original_or_invalid_request_ref_is_not_silently_accepted(tmp_pa
     assert {"document_changed", "request_split_changed", "after.invalid_original"} <= set(
         result["flags"]
     )
+
+
+def test_same_counts_cannot_hide_replaced_requirement_and_source(tmp_path):
+    old = case()
+    old["sources"]["results"][0]["supports"][0]["sha256"] = "a" * 64
+    new = deepcopy(old)
+    description = "Un alcance diferente"
+    new["identified"]["identification"]["requests"][0]["description"] = description
+    finding = new["sources"]["results"][0]
+    finding["sufficiency"]["request_requirements"][0]["text"] = description
+    finding["supports"][0]["sha256"] = "b" * 64
+    result = compare(tmp_path, new, old)
+    assert result["before"] == result["after"]
+    assert {"1.requirements_changed", "1.coverage_citations_changed",
+            "1.draft_citations_changed"} <= set(result["flags"])
+    text = json.dumps(result)
+    assert description not in text and "a" * 64 not in text and "privad" not in text
+
+
+def test_open_fact_confirmation_and_contradiction_are_compared_independently(tmp_path):
+    old = case()
+    finding = old["sources"]["results"][0]
+    finding["checks"][0]["reason_code"] = "fact_confirmation"
+    old["review"]["requests"][0]["pending"][0]["reason_code"] = "fact_confirmation"
+    finding["independent_verifications"] = [
+        dict(requirement_id="R1", hypothesis_index=0, status="contradicted"),
+    ]
+    new = case()
+    new["sources"]["results"][0]["independent_verifications"] = [
+        dict(requirement_id="R1", hypothesis_index=0, status="unsupported"),
+    ]
+    result = compare(tmp_path, new, old)
+    assert result["before"]["approval_blocks"] == result["after"]["approval_blocks"] == 1
+    assert result["before"]["verifications"] == result["after"]["verifications"] == 1
+    assert result["before"]["contradictions"] == result["before"]["fact_confirmations"] == 1
+    assert result["after"]["contradictions"] == result["after"]["fact_confirmations"] == 0
+    assert {"1.contradictions_changed", "1.verifications_changed",
+            "1.fact_confirmations_changed"} <= set(result["flags"])
+    assert result["points"][0]["before"]["contradictions"] == 1
+
+
+def test_preanalysis_same_states_can_hide_a_changed_addressee(tmp_path):
+    new = case()
+    new["preanalysis"]["checks"]["requester"]["name"] = "Nombre privado"
+    result = compare(tmp_path, new)
+    assert result["flags"] == ["preanalysis_changed"]
+    assert "Nombre privado" not in json.dumps(result)
+
+
+def test_same_number_of_lookups_does_not_hide_changed_data(tmp_path):
+    old = case()
+    finding = old["sources"]["results"][0]
+    finding.update(tabular_result={"totals": {"value": 789123}},
+                   secop_lookups=[{"status": "verified"}])
+    new = deepcopy(old)
+    finding = new["sources"]["results"][0]
+    finding["secop_lookups"][0]["status"] = "ambiguous"
+    finding["tabular_result"]["totals"]["value"] = 123789
+    result = compare(tmp_path, new, old)
+    assert {"1.secop_changed", "1.table_changed"} <= set(result["flags"])
+    assert result["before"]["tables"] == result["after"]["tables"] == 1
+    assert result["before"]["verified_secop"] == 1 and not result["after"]["verified_secop"]
+    assert "789" not in json.dumps(result)
