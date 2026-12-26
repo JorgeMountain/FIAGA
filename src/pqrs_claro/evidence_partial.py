@@ -21,6 +21,15 @@ from .source_scope import source_in_scope, tokenize
 from .source_sufficiency import coverage_uses
 from .source_validity import extract_date_intervals, parse_date_text
 
+# Texto controlado, compartido con la comprobación de atribución. Nunca se acepta
+# un indicador del cliente como prueba del origen de una frase.
+COPY_CONDITION = "La solicitud de copia está condicionada a una respuesta afirmativa."
+COPY_PENDING = "Aún falta confirmar ese supuesto e identificar, en su caso, los documentos."
+IDENTITY_CAUTIONS = (
+    "La coincidencia de nombre no confirma la identidad de las partes.",
+    "Antes de entregar una copia debe verificarse si corresponde al instrumento solicitado.",
+)
+
 _ARTICLE = re.compile(r"\bart(?:iculo|\.)\s*(\d+)\b")
 _ACT = re.compile(
     r"\b(resolución|acuerdo|decreto)\s+(?:(?:rectoral|superior|académic[oa])\s+)?"
@@ -130,11 +139,10 @@ def _contract(query, source, text):
         return None
     # Las demás pistas pueden ser alternativas o referirse al objeto. Una sola
     # coincidencia permite mostrar el candidato sin confirmar sus partes.
-    return (
-        f"En la búsqueda de la copia se localizó un documento con el encabezado «{heading}». "
-        "La coincidencia de nombre no confirma la identidad de las partes. "
-        "Antes de entregar una copia debe verificarse si corresponde al instrumento solicitado."
-    )
+    return " ".join((
+        f"En la búsqueda de la copia se localizó un documento con el encabezado «{heading}».",
+        *IDENTITY_CAUTIONS,
+    ))
 
 
 def _possession(source, text, reference_date):
@@ -410,13 +418,9 @@ def evidence_partial(request, finding, pending):
         return None
     # La condición pertenece al escrito, incluso si la tarea pasó a cumplimiento.
     if conditional_copy(request) and any(p.get("kind") == "document" for p in pending):
-        paragraphs[-1]["text"] += (
-            " La solicitud de copia está condicionada a una respuesta afirmativa."
-        )
+        paragraphs[-1]["text"] += " " + COPY_CONDITION
         if awaiting_condition(request, pending):
-            paragraphs[-1]["text"] += (
-                " Aún falta confirmar ese supuesto e identificar, en su caso, los documentos."
-            )
+            paragraphs[-1]["text"] += " " + COPY_PENDING
     return {
         "draft": dict(
             status="needs_evidence", paragraphs=paragraphs, pending=pending, evidence_partial=True

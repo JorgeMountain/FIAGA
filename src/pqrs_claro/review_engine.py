@@ -455,7 +455,7 @@ def validate_review_input(request: dict, review: dict) -> dict:
     }
 
 
-def structural_checks(review: dict) -> tuple[list[dict], list[dict]]:
+def structural_checks(review: dict, *, request=None) -> tuple[list[dict], list[dict]]:
     """Controles estructurales, sin intentar decidir la semántica mediante regex."""
     checks, issues = [], []
     sources = {item["chunk_id"]: item for item in review["available_supports"]}
@@ -524,7 +524,7 @@ def structural_checks(review: dict) -> tuple[list[dict], list[dict]]:
                     f"El pendiente documental «{pending['description']}» requiere citar el archivo "
                     "correspondiente; una regla o un aporte escrito no sustituyen la copia.",
                 )
-    audit = grounding(review, review["paragraphs"])
+    audit = grounding(review, review["paragraphs"], request=request)
     if audit is not None:
         _, problems = audit.validate()
         issues.extend(problems)
@@ -641,7 +641,7 @@ class OpenAIReviewEngine:
 
     def assess(self, request: dict, review: dict) -> dict:
         value = validate_review_input(request, review)
-        local_checks, local_issues = structural_checks(value)
+        local_checks, local_issues = structural_checks(value, request=request)
         # No se manda una respuesta con citas colgantes para que el modelo rellene
         # el hueco utilizando otras fuentes disponibles. El usuario debe corregirlas.
         if not value["paragraphs"] or any(
@@ -656,7 +656,7 @@ class OpenAIReviewEngine:
         # Read the saved prose first, without evidence that could silently repair
         # its referent. The evidence checker must then judge those actual readings.
         context, labels = _context(request, value)
-        audit = grounding(value, value["paragraphs"])
+        audit = grounding(value, value["paragraphs"], request=request)
         if audit is not None:
             context["statement_review"] = audit.prompt
         context["numbered_detail_paragraphs"] = numbered_detail_paragraphs(

@@ -1215,10 +1215,10 @@ class OpenAIDraftEngine:
     def check_partial(self, request, finding, draft):
         """Verify extracted paragraphs independently, without rewriting them."""
         _supports(request, finding)
-        audit = grounding(finding, draft["paragraphs"])
+        audit = grounding(finding, draft["paragraphs"], request=request)
         if not audit or not audit.statements:
             return [], []
-        if audit.validate()[1]:
+        if not audit.needs_model or audit.validate()[1]:
             return audit.validate([])
         try:
             verdict = self._call(
@@ -1257,7 +1257,7 @@ class OpenAIDraftEngine:
             context, aliases = _api_context(request, finding, index)
             context["plan"] = _aliased(plan, "points", aliases)
             context["draft"] = _aliased(value, "paragraphs", aliases)
-            audit = grounding(finding, value["paragraphs"], aliases=aliases)
+            audit = grounding(finding, value["paragraphs"], aliases=aliases, request=request)
             if audit is not None:
                 context["statement_review"] = audit.prompt
             context["numbered_detail_paragraphs"] = numbered_detail_paragraphs(
