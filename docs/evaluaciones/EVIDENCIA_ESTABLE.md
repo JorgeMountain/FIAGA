@@ -65,26 +65,26 @@ Los cuatro párrafos fueron idénticos y en el mismo orden entre las dos repetic
 
 ## Recuperación en 73 consultas
 
-Se ejecutaron dos comparaciones emparejadas en procesos independientes sobre el mismo índice, alternando qué versión responde primero a cada consulta. El banco incluye 51 preguntas reales y 22 controles. No hubo llamadas al modelo remoto ni a servicios externos en este banco.
+Se ejecutaron tres comparaciones emparejadas en procesos independientes sobre el mismo índice, alternando qué versión responde primero a cada consulta. El banco incluye 51 preguntas reales y 22 controles. No hubo llamadas al modelo remoto ni a servicios externos en este banco.
 
-| Medida | Base `5eaf463` | Código verificado `5b6c1f5` |
+| Medida | Base `5eaf463` | Código final `de64de9` |
 | --- | ---: | ---: |
 | Consultas con la misma traza | 73/73 | 73/73 |
 | Pasajes cotejados | 1.704 | 1.704 |
 | Referencias en los primeros cinco resultados | 93/95 | 93/95 |
 | Referencias en los primeros diez resultados | 95/95 | 95/95 |
 | Vínculos falsos en los tres controles negativos | 0 | 0 |
-| Tiempo acumulado (s) | 84,26 | 85,04 |
-| Mediana (ms) | 938,16 | 994,68 |
-| P95 (ms) | 2.277,76 | 2.327,30 |
+| Tiempo acumulado (s) | 84,04 | 85,81 |
+| Mediana (ms) | 970,98 | 1.047,88 |
+| P95 (ms) | 2.355,65 | 2.430,21 |
 
-La comparación final informa +0,78 s en total (+0,9 %), 29 consultas más rápidas y una mediana de diferencias emparejadas de +11,09 ms. En la primera comparación contra `45cb91a` también coincidieron 73/73 trazas. Los tiempos fueron 84,72 y 84,89 s, con mediana emparejada de −2,15 ms. La recuperación preservó los pasajes y su orden. Este banco no mide la selección posterior del modelo ni la calidad de la redacción.
+La comparación final registró +1,77 s en total (+2,1 %), 29 consultas más rápidas y una mediana de diferencias emparejadas de +23,55 ms. En las dos comparaciones anteriores también coincidieron 73/73 trazas. Frente a `45cb91a` los tiempos fueron 84,72 y 84,89 s, con mediana emparejada de −2,15 ms. Frente a `5b6c1f5` fueron 84,26 y 85,04 s, con mediana emparejada de +11,09 ms. La recuperación preservó los pasajes y su orden. Este banco no mide la selección posterior del modelo ni la calidad de la redacción.
 
 ### Comprobación posterior de compatibilidad
 
 Después de las dos series en vivo se unificó la comprobación de parciales por lotes y se ajustó la compatibilidad de lecturas antiguas. La primera CI completa detectó cinco fallos en el trato de esas lecturas y de la versión del lector. Pasaron 66 pruebas focalizadas después de la corrección. La versión 21 mantiene visibles las lecturas compatibles ya terminadas. Las búsquedas nuevas vuelven a evaluar las fuentes con la política vigente.
 
-En `5b6c1f5` se reprodujeron localmente los dos grupos de seis puntos. Se comprobó la igualdad de las instrucciones, esquema de verificación, enunciados, pasajes y enlaces permitidos respecto de cada versión medida. Las tres llamadas de cada serie se simularon para inspeccionar sus entradas. Es una comprobación de equivalencia de las entradas. Los tiempos y veredictos en vivo corresponden a las ejecuciones iniciales y se conservaron íntegros. Para calcular el tiempo del verificador se sumaron los eventos del proveedor con operación `draft.claimreview` por expediente. Los tiempos del banco proceden de `groups.serie` en las salidas emparejadas.
+En `5b6c1f5` y en `de64de9` se reprodujeron localmente los dos grupos de seis puntos. Se comprobó la igualdad de las instrucciones, esquema de verificación, enunciados, pasajes y enlaces permitidos respecto de cada versión medida. Las tres llamadas de cada serie se simularon para inspeccionar sus entradas. Es una comprobación de equivalencia de las entradas. Los tiempos y veredictos en vivo corresponden a las ejecuciones iniciales y se conservaron íntegros. Para calcular el tiempo del verificador se sumaron los eventos del proveedor con operación `draft.claimreview` por expediente. Los tiempos del banco proceden de `groups.serie` en las salidas emparejadas.
 
 La CI posterior detectó que la preparación por lotes intentaba abrir un inventario de SECOP II antes de publicarlo en la biblioteca. Se corrigió la reproducción de la consulta para comprobar el inventario temporal del mismo expediente, su categoría, resumen y huella. Las cinco PQRS no ejercitaron ese cruce. En local pasaron 22 pruebas de integración de tablas, anexos y SECOP II y cinco controles de rechazo del inventario provisional.
 
@@ -97,6 +97,10 @@ La CI posterior detectó que la preparación por lotes intentaba abrir un invent
 5. **SECOP II y Excel.** Los parciales externos usan el mismo control en la bandeja y en la preparación por lotes. Para una matriz se reproduce la consulta y se cotejan el informe y el resumen con sus huellas antes de presentar el parcial. Un agregado no se acredita con la fila de ejemplo. Si falta una ubicación pertinente para la prosa, queda para revisión.
 
 El control literal admite normalización de espacios y omisiones señaladas en el mismo pasaje. La comprobación semántica depende del modelo y puede objetar datos procedimentales o de la propia petición que la fuente externa no menciona. Una cautela reconocida no cuenta como un hecho probado. Los lectores heredados sin diagnóstico, comprobaciones de incisos ni localizaciones conservan compatibilidad. Para obtener el cotejo por línea en expedientes antiguos se requiere una preparación vigente. No se han reescrito oficios aprobados.
+
+## Pruebas del código final
+
+La [verificación del código de este PR en GitHub](https://github.com/JorgeMountain/FIAGA/actions/runs/51904901124) completó 5.053 pruebas de Python en cuatro grupos (1.037, 1.168, 1.466 y 1.382), 332 de JavaScript y 17 recorridos de Chrome. También pasaron el arranque y Ruff. La evaluación de calidad por PQRS se presenta por separado porque estas pruebas de software no miden la precisión del modelo.
 
 ## Reproducción
 
