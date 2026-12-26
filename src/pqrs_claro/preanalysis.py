@@ -3,6 +3,7 @@
 import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 
 import pymupdf
 from fastapi import APIRouter
@@ -11,7 +12,13 @@ from pydantic import Field, StrictBool
 from .management import ManagementAction
 from .models import Page, StrictModel, validate_pages
 from .performance_metrics import operation, track_case
-from .preanalysis_engine import CHECK_VERSION, CheckKey, OpenAIPreanalysisEngine, materialize
+from .preanalysis_engine import (
+    CHECK_VERSION,
+    COMPACT_INSTRUCTIONS,
+    CheckKey,
+    OpenAIPreanalysisEngine,
+    materialize,
+)
 from .storage import Conflict, now
 
 KEYS = ("requester", "respect", "integrity")
@@ -59,6 +66,8 @@ class PreanalysisService:
         # Admission, ownership changes and the final start share the same lock.
         self.lock = identification.lock
         self.engine = engine
+        self.adaptive = getattr(settings, "adaptive_preanalysis", False)
+        self._shared_engine = None
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="preanalysis")
         self.active = set()
         with store.connect() as db:
@@ -89,6 +98,31 @@ class PreanalysisService:
             )
         )
 
+    def _signature(self, case_id, record):
+        if not self.adaptive:
+            return None
+        reader = type(self.engine) if self.engine is not None else OpenAIPreanalysisEngine
+        extractor = type(self.identification.extractor)
+        key = [
+            "adaptive-preanalysis-v1", case_id, record["sha256"], CHECK_VERSION,
+            self.settings.model, COMPACT_INSTRUCTIONS, reader.__module__, reader.__qualname__,
+            extractor.__module__, extractor.__qualname__, record["pages"], record["checks"],
+        ]
+        return hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()
+
+    def _pages(self, case_id, record):
+        if record.get("_adaptive_signature") != self._signature(case_id, record):
+            return []
+        return _current_pages(record)
+
+    def _save_reading(self, case_id, previous, **changes):
+        # Only this service's own reading may be reused under the experimental policy.
+        record = {**previous, **changes}
+        record.pop("_adaptive_signature", None)
+        if self.adaptive:
+            record["_adaptive_signature"] = self._signature(case_id, record)
+        return self.save(case_id, record)
+
     def save(self, case_id, record, **changes):
         record = {**record, **changes, "revision": record["revision"] + 1, "updated_at": now()}
         with self.store.connect() as db:
@@ -100,7 +134,7 @@ class PreanalysisService:
 
     def view(self, case_id):
         record = self.saved(case_id)
-        return {k: v for k, v in record.items() if k != "pages"}
+        return {k: v for k, v in record.items() if k not in ("pages", "_adaptive_signature")}
 
     def owner(self, case_id, actor):
         self.store.assert_open(case_id)
@@ -123,7 +157,7 @@ class PreanalysisService:
                 raise Conflict("Este expediente ya inició su identificación. Abre su seguimiento.")
             record = self.saved(case_id)
             self.original_matches(case_id, case["sha256"])
-            current = bool(_current_pages(record))
+            current = bool(self._pages(case_id, record))
             # Older failures discarded all three findings. Reassess them on the next
             # authorized visit, while keeping ordinary retries explicit afterwards.
             legacy_failure = bool(record.get("error") and "retained_checks" not in record)
@@ -149,7 +183,7 @@ class PreanalysisService:
             except Exception:
                 self.active.discard(case_id)
                 raise
-            return {k: v for k, v in record.items() if k != "pages"}
+            return {k: v for k, v in record.items() if k not in ("pages", "_adaptive_signature")}
 
     @track_case("preanalysis", "case_id")
     def run(self, case_id):
@@ -159,7 +193,9 @@ class PreanalysisService:
             with operation("preanalysis.document"):
                 record = self.saved(case_id)
                 self.original_matches(case_id, record["sha256"])
-                pages = _current_pages(record)
+                cached = self.adaptive and record.get("pages")
+                with operation("preanalysis.document.recheck") if cached else nullcontext():
+                    pages = self._pages(case_id, record)
                 if not pages:
                     fresh = self.identification.extractor.extract(str(self.store.original(case_id)))
                     validate_pages(fresh)
@@ -170,7 +206,14 @@ class PreanalysisService:
                     "Revisa los tres puntos en el documento y confirma cada verificación."
                 )
             engine = self.engine
-            if engine is None:
+            if engine is None and self.adaptive:
+                # Only the single worker uses this client. Neither messages nor prior
+                # model responses are retained or supplied to subsequent documents.
+                with operation("preanalysis.client"):
+                    if self._shared_engine is None:
+                        self._shared_engine = OpenAIPreanalysisEngine(self.settings)
+                    engine = self._shared_engine
+            elif engine is None:
                 owned_engine = engine = OpenAIPreanalysisEngine(self.settings)
             assessment = engine.assess(pages)
             with operation("preanalysis.ground"):
@@ -185,7 +228,7 @@ class PreanalysisService:
                         key for key in draft["acknowledged"]
                         if previous["checks"].get(key) == checks[key]
                     ]}
-                self.save(
+                self._save_reading(
                     case_id,
                     previous,
                     status="ready",
@@ -224,7 +267,7 @@ class PreanalysisService:
                         # does not erase its findings or the administrator's notes.
                         self.save(case_id, previous, status="ready", error=error)
                         return
-                self.save(
+                self._save_reading(
                     case_id,
                     previous,
                     status="ready" if pages else "error",
@@ -304,7 +347,7 @@ class PreanalysisService:
                 raise Conflict("El expediente cambió. Vuelve a abrir el preanálisis y revísalo.")
             if record["status"] != "ready" or not record["pages"]:
                 raise Conflict("Primero completa la lectura y las verificaciones del documento.")
-            if not _current_pages(record):
+            if not self._pages(case_id, record):
                 raise Conflict("Actualiza el preanálisis y revisa las verificaciones vigentes.")
             if not body.confirmed:
                 raise ValueError("Confirma que revisaste el documento antes de iniciar.")
@@ -414,6 +457,9 @@ class PreanalysisService:
 
     def close(self):
         self.pool.shutdown(wait=True, cancel_futures=True)
+        if self._shared_engine is not None:
+            self._shared_engine.close()
+            self._shared_engine = None
 
 
 def preanalysis_router(service):

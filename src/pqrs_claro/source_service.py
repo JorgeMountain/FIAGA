@@ -585,6 +585,8 @@ class SourceService:
                   "passage_version": PASSAGE_SELECTION_VERSION}
         if self.assessor is None and getattr(self.settings, "compact_assessment", False):
             policy["assessment_profile"] = "compact-low-v1"
+        if self.assessor is None and getattr(self.settings, "adaptive_assessment", False):
+            policy["assessment_profile"] = "adaptive-v1"
         if getattr(self.settings, "ocr_vision_verify", False) or self.ocr_verifier is not None:
             policy["ocr_vision_verify"] = True
         return policy
@@ -1313,6 +1315,7 @@ class SourceService:
                     service_tier=self.settings.source_service_tier,
                     provenance_checker=getattr(self.library, "provenance_receipt", None),
                     compact_assessment=getattr(self.settings, "compact_assessment", False),
+                    adaptive_assessment=getattr(self.settings, "adaptive_assessment", False),
                 )
             ocr_verifier = self.ocr_verifier
             if (

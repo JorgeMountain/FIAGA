@@ -183,8 +183,12 @@ class PoolDrafts:
                     if checker is None:
                         checker = OpenAIPreanalysisEngine(settings)
                         stack.callback(checker.close)
+                    profile = (
+                        ":adaptive-v1" if getattr(settings, "adaptive_preanalysis", False)
+                        else ":low-v1" if getattr(settings, "low_preanalysis", False) else ""
+                    )
                     checks = _cached_result(
-                        saver, thread + ":checks:" + digest(type(checker).__qualname__),
+                        saver, thread + ":checks:" + digest(type(checker).__qualname__) + profile,
                         lambda: materialize(checker.assess(pages), pages),
                     )
                     output.update(checks)

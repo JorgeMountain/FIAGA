@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import unicodedata
 from contextlib import ExitStack
+from threading import Lock
 from typing import Any, Literal
 
 from openai import OpenAI, OpenAIError
@@ -706,15 +708,25 @@ class OpenAISourceAssessor:
     def __init__(
         self, api_key: str, model: str, *, service_tier: str = DEFAULT_SOURCE_SERVICE_TIER,
         provenance_checker=None, compact_assessment=False,
+        low_reasoning: bool | None = None, adaptive_assessment=False,
     ) -> None:
+        if adaptive_assessment and (compact_assessment or low_reasoning is not None):
+            raise ValueError("El perfil adaptativo decide esquema y esfuerzo por punto.")
         self.model = model
         self.service_tier = service_tier
         self.provenance_checker = provenance_checker
         self.compact_assessment = compact_assessment
+        self.low_reasoning = low_reasoning
+        self.adaptive_assessment = adaptive_assessment
+        # Per preparation, never across clients. Only validated remote selections.
+        self._cache: dict[str, _CompactLocatedSelection] = {}
+        self._cache_lock = Lock()
         self.client = OpenAI(api_key=api_key, timeout=80.0, max_retries=2,
                              http_client=metrics_http_client())
 
     def close(self) -> None:
+        with self._cache_lock:
+            self._cache.clear()
         close = getattr(self.client, "close", None)
         if callable(close):
             close()
@@ -725,11 +737,45 @@ class OpenAISourceAssessor:
         return model_batch(self, payload)
 
     def assess(self, request: dict[str, Any], candidates: list[dict[str, Any]]) -> dict:
+        if not self.adaptive_assessment:
+            # The original pilot requested both options with one flag.
+            low = self.compact_assessment if self.low_reasoning is None else self.low_reasoning
+            return self._read(request, candidates, compact=self.compact_assessment, low=low)
+
+        from .assessment_guard import risk_flags, route
+
+        reasons = route(request, candidates)
+        if reasons:
+            with operation("sources.adaptive.full"), operation("sources.route." + reasons[0]):
+                return self._read(request, candidates)
+        pending = {}
+        try:
+            with operation("sources.adaptive.fast"):
+                result = self._read(request, candidates, compact=True, low=True, pending=pending)
+                reasons = risk_flags(request, candidates, result)
+                if not reasons:
+                    with self._cache_lock:
+                        if len(self._cache) < 32:
+                            self._cache.update(pending)
+                    return result
+        except SourceAnalysisError as exc:
+            # Authentication, rate limits and transport have their own retry policy.
+            if exc.diagnostic.get("code") not in {
+                "invalid_response_schema", "incomplete_response", "citation_validation_failed",
+            }:
+                raise
+            reasons = [exc.diagnostic["code"]]
+        # Never mix an unverified draft with the authoritative reading. The graph
+        # still runs its ordinary sufficiency checks and directed rounds afterwards.
+        with operation("sources.adaptive.escalate"), operation("sources.route." + reasons[0]):
+            return self._read(request, candidates)
+
+    def _read(self, request, candidates, *, compact=False, low=False, pending=None):
         # Close the active phase even on early rejection, repair or provider error.
         with ExitStack() as phase:
-            return self._assess(request, candidates, phase)
+            return self._assess(request, candidates, phase, compact, low, pending)
 
-    def _assess(self, request, candidates, phase: ExitStack):
+    def _assess(self, request, candidates, phase: ExitStack, compact, low, pending):
         phase.enter_context(operation("sources.prepare"))
         # Defensa previa a la llamada: una falla del filtro de recuperación no debe
         # enviar al proveedor texto de una colección que este caso no puede consultar.
@@ -866,11 +912,12 @@ class OpenAISourceAssessor:
         response_format = (
             _IndependentLocatedSourceSelection if hypotheses else _LocatedSourceSelection
         )
-        if self.compact_assessment:
+        if low:
+            api_options["reasoning"] = {"effort": "low"}
+        if compact:
             response_format = (
                 _CompactIndependentSelection if hypotheses else _CompactLocatedSelection
             )
-            api_options["reasoning"] = {"effort": "low"}
             instructions += (
                 "\nEn el formato compacto justifica cada inciso directamente en las entradas "
                 "enlazadas de coverage.explanation, missing.why_unresolved o "
@@ -881,18 +928,36 @@ class OpenAISourceAssessor:
             )
         for attempt in range(2):
             serialized = _compact_json(payload)
+            key = cached = None
+            if pending is not None and not attempt and request.get("case_id") and request.get("id"):
+                try:
+                    key = hashlib.sha256(_compact_json([
+                        "adaptive-v1", self.model, api_options, response_format.__name__,
+                        instructions, serialized, request, candidates,
+                    ]).encode()).hexdigest()
+                except TypeError:
+                    # A non-serializable local permission set disables reuse.
+                    pass
+                if key is not None:
+                    with self._cache_lock:
+                        cached = self._cache.get(key)
             phase.close()
             try:
-                response = provider_call("sources.assess", self.client.responses.parse,
-                    model=self.model,
-                    **api_options,
-                    instructions=instructions,
-                    input=serialized,
-                    text_format=response_format,
-                    store=False,
-                    truncation="disabled",
-                    max_output_tokens=11000,
-                )
+                if cached is not None:
+                    with operation("sources.adaptive.cache_hit"):
+                        parsed = cached.model_copy(deep=True)
+                else:
+                    response = provider_call("sources.assess", self.client.responses.parse,
+                        model=self.model,
+                        **api_options,
+                        instructions=instructions,
+                        input=serialized,
+                        text_format=response_format,
+                        store=False,
+                        truncation="disabled",
+                        max_output_tokens=11000,
+                    )
+                    parsed = response.output_parsed if response.status == "completed" else None
             except OpenAIError as exc:
                 code = {
                     "AuthenticationError": "provider_authentication",
@@ -911,12 +976,13 @@ class OpenAISourceAssessor:
                     diagnostic("invalid_response_schema", attempts=attempt + 1, history=history),
                 ) from None
             phase.enter_context(operation("sources.validate"))
-            if response.status != "completed" or response.output_parsed is None:
+            if parsed is None:
                 raise SourceAnalysisError(
                     "La evaluación de fuentes no terminó; no se aceptó un resultado parcial.",
                     diagnostic("incomplete_response", attempts=attempt + 1, history=history),
                 )
-            parsed = response.output_parsed
+            if key is not None and cached is None:
+                pending[key] = parsed.model_copy(deep=True)
             remote_selection = parsed.model_dump()
             locations, location_errors = [], []
             verifications = None
@@ -993,7 +1059,7 @@ class OpenAISourceAssessor:
                     {"reason": "invalid_evidence_contract", "message": str(exc)}
                 ]
                 history.append({"attempt": attempt + 1, "errors": current_errors})
-                if attempt:
+                if attempt or pending is not None:
                     raise SourceAnalysisError(
                         str(exc),
                         diagnostic(
