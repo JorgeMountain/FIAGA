@@ -24,6 +24,8 @@ def capture(dest, *, enabled):
     original = OpenAISourceAssessor.assess
 
     def record(self, request, candidates):
+        if self.compact_assessment or self.low_reasoning or self.adaptive_assessment:
+            raise ValueError("Solo se congela la referencia convencional.")
         inputs = encoded({"request": request, "candidates": candidates})
         start = perf_counter()
         finding = original(self, request, candidates)

@@ -25,7 +25,7 @@ from .secop_preparation import (
     request_text,
 )
 from .service import user_error
-from .source_assessment import OpenAISourceAssessor
+from .source_assessment import OpenAISourceAssessor, assessment_options, assessment_profile
 from .source_compiled_cache import load_compiled, save_compiled, touch_compiled
 from .source_context import CONTEXT_VERSION, build_source_requests
 from .source_graph import build_source_graph
@@ -583,10 +583,10 @@ class SourceService:
                   "independent_ocr_read": getattr(self.settings, "independent_ocr_read",
                                                   Settings.independent_ocr_read),
                   "passage_version": PASSAGE_SELECTION_VERSION}
-        if self.assessor is None and getattr(self.settings, "compact_assessment", False):
-            policy["assessment_profile"] = "compact-low-v1"
-        if self.assessor is None and getattr(self.settings, "adaptive_assessment", False):
-            policy["assessment_profile"] = "adaptive-v1"
+        if self.assessor is None:
+            profile = assessment_profile(**assessment_options(self.settings))
+            if profile:
+                policy["assessment_profile"] = profile
         if getattr(self.settings, "ocr_vision_verify", False) or self.ocr_verifier is not None:
             policy["ocr_vision_verify"] = True
         return policy
@@ -1314,8 +1314,7 @@ class SourceService:
                     self.settings.api_key, self.settings.model,
                     service_tier=self.settings.source_service_tier,
                     provenance_checker=getattr(self.library, "provenance_receipt", None),
-                    compact_assessment=getattr(self.settings, "compact_assessment", False),
-                    adaptive_assessment=getattr(self.settings, "adaptive_assessment", False),
+                    **assessment_options(self.settings),
                 )
             ocr_verifier = self.ocr_verifier
             if (

@@ -83,7 +83,7 @@ def test_frozen_plan_keeps_key_separate_and_checks_series(inputs, tmp_path):
     manifest = dict(read(out / "freeze.json"), compact_assessment=False, low_preanalysis=False)
     write(series / "manifest.json", manifest)
     freeze(*args, series=series)
-    for key in ("compact_assessment", "low_preanalysis", "adaptive_assessment",
+    for key in ("compact_assessment", "low_assessment", "low_preanalysis", "adaptive_assessment",
                 "adaptive_preanalysis", "frozen_assessments"):
         (series / "manifest.json").write_text(json.dumps({**manifest, key: True}))
         with pytest.raises(ValueError, match="ejecución"):

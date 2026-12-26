@@ -710,16 +710,38 @@ def _reader_candidates(api_candidates):
     return {**({"shared_fields": shared_fields} if shared_fields else {}), "candidates": rows}
 
 
+def assessment_options(settings):
+    """Compartir la configuración aislada entre la bandeja, los lotes y sus claves."""
+    return dict(
+        compact_assessment=getattr(settings, "compact_assessment", False),
+        low_reasoning=getattr(settings, "low_assessment", False),
+        adaptive_assessment=getattr(settings, "adaptive_assessment", False),
+    )
+
+
+def assessment_profile(*, compact_assessment=False, low_reasoning=False, adaptive_assessment=False):
+    if not all(type(v) is bool for v in (compact_assessment, low_reasoning, adaptive_assessment)):
+        raise ValueError("Las opciones de evaluación deben ser booleanas.")
+    if adaptive_assessment:
+        if compact_assessment or low_reasoning:
+            raise ValueError("El perfil adaptativo decide esquema y esfuerzo por punto.")
+        return "adaptive-v1"
+    if compact_assessment:
+        # El piloto histórico combinaba ambos ajustes. Solo esa combinación es equivalente.
+        return "compact-low-v1" if low_reasoning else "compact-normal-v1"
+    return "full-low-v1" if low_reasoning else None
+
+
 class OpenAISourceAssessor:
     """Responses API estructurada, sin almacenar respuestas ni reintentos ilimitados."""
 
     def __init__(
         self, api_key: str, model: str, *, service_tier: str = DEFAULT_SOURCE_SERVICE_TIER,
         provenance_checker=None, compact_assessment=False,
-        low_reasoning: bool | None = None, adaptive_assessment=False,
+        low_reasoning: bool = False, adaptive_assessment=False,
     ) -> None:
-        if adaptive_assessment and (compact_assessment or low_reasoning is not None):
-            raise ValueError("El perfil adaptativo decide esquema y esfuerzo por punto.")
+        assessment_profile(compact_assessment=compact_assessment, low_reasoning=low_reasoning,
+                           adaptive_assessment=adaptive_assessment)
         self.model = model
         self.service_tier = service_tier
         self.provenance_checker = provenance_checker
@@ -746,9 +768,8 @@ class OpenAISourceAssessor:
 
     def assess(self, request: dict[str, Any], candidates: list[dict[str, Any]]) -> dict:
         if not self.adaptive_assessment:
-            # The original pilot requested both options with one flag.
-            low = self.compact_assessment if self.low_reasoning is None else self.low_reasoning
-            return self._read(request, candidates, compact=self.compact_assessment, low=low)
+            return self._read(request, candidates, compact=self.compact_assessment,
+                              low=self.low_reasoning)
 
         from .assessment_guard import risk_flags, route
 
@@ -944,6 +965,9 @@ class OpenAISourceAssessor:
                         parsed = cached.model_copy(deep=True)
                 else:
                     response = provider_call("sources.assess", self.client.responses.parse,
+                        requested_compact_assessment=issubclass(
+                            response_format, _CompactLocatedSelection
+                        ),
                         model=self.model,
                         **api_options,
                         instructions=instructions,

@@ -263,7 +263,9 @@ def main():
     parser.add_argument("--freeze-assessments", action="store_true",
                         help="Guardar entradas y resultados privados del lector de referencia.")
     parser.add_argument("--compact-assessment", action="store_true",
-                        help="Ensayo aislado de evaluación compacta con esfuerzo bajo.")
+                        help="Usar solo el esquema compacto del lector en este piloto.")
+    parser.add_argument("--low-assessment", action="store_true",
+                        help="Solicitar esfuerzo bajo al lector, con cualquier esquema fijo.")
     parser.add_argument("--low-preanalysis", action="store_true",
                         help="Ensayo independiente de preanálisis con esfuerzo bajo.")
     parser.add_argument("--adaptive-assessment", action="store_true",
@@ -276,10 +278,11 @@ def main():
         help="Repetición separada con soportes, excluida de la muestra inicial",
     )
     args = parser.parse_args()
-    if ((args.compact_assessment and args.adaptive_assessment)
+    if (((args.compact_assessment or args.low_assessment) and args.adaptive_assessment)
             or (args.low_preanalysis and args.adaptive_preanalysis)):
         parser.error("Elija un solo perfil por etapa.")
-    if args.freeze_assessments and (args.compact_assessment or args.low_preanalysis
+    if args.freeze_assessments and (args.compact_assessment or args.low_assessment
+                                    or args.low_preanalysis
                                     or args.adaptive_assessment or args.adaptive_preanalysis):
         parser.error("Solo se congela la referencia convencional.")
     plan = load_plan(args.plan, args.baseline)
@@ -291,6 +294,7 @@ def main():
         print("Plan validado. Use --live para consultar los servicios.")
         return
     base = replace(Settings.load(), compact_assessment=args.compact_assessment,
+                   low_assessment=args.low_assessment,
                    low_preanalysis=args.low_preanalysis,
                    adaptive_assessment=args.adaptive_assessment,
                    adaptive_preanalysis=args.adaptive_preanalysis)
@@ -315,6 +319,7 @@ def main():
             "retriever": UNIFIED_RETRIEVER_VERSION,
             "model": base.model,
             "compact_assessment": base.compact_assessment,
+            "low_assessment": base.low_assessment,
             "low_preanalysis": base.low_preanalysis,
             "frozen_assessments": args.freeze_assessments,
             "adaptive_assessment": base.adaptive_assessment,

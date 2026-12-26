@@ -136,7 +136,7 @@ def _count(value):
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
 
 
-def provider_call(name, function, **kwargs):
+def provider_call(name, function, *, requested_compact_assessment=None, **kwargs):
     scope = _scope.get()
     if scope is None:
         return function(**kwargs)
@@ -160,6 +160,8 @@ def provider_call(name, function, **kwargs):
         _save(scope, {
             "kind": "provider", "provider": "openai", "operation": name,
             "api_method": "responses.parse" if "text_format" in kwargs else None,
+            **({"requested_compact_assessment": requested_compact_assessment}
+               if type(requested_compact_assessment) is bool else {}),
             "requested_reasoning_effort": effort if effort in (
                 "none", "minimal", "low", "medium", "high", "xhigh", "max") else None,
             "model": _get(response, "model") or kwargs.get("model"),

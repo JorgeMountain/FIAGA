@@ -94,11 +94,34 @@ def phase(events, name, low, adaptive=False):
     return result
 
 
+def _profile(manifest):
+    # Antes del desacoplamiento, --compact-assessment solicitaba los dos ajustes.
+    compact = manifest.get("compact_assessment", False)
+    return dict(compact_assessment=compact, low_assessment=manifest.get("low_assessment", compact),
+                low_preanalysis=manifest.get("low_preanalysis", False),
+                adaptive_assessment=manifest.get("adaptive_assessment", False),
+                adaptive_preanalysis=manifest.get("adaptive_preanalysis", False))
+
+
 def _measured_phase(events, name, manifest, profile, adaptive, count):
-    low = manifest.get(profile, False)
+    options = _profile(manifest)
+    low = options[profile]
     routed = manifest.get(adaptive, False)
     if type(low) is not bool or type(routed) is not bool or (low and routed):
         raise ValueError("Perfil de medición incoherente.")
+    if name == "sources":
+        compact = options["compact_assessment"]
+        if type(compact) is not bool or (compact and routed):
+            raise ValueError("Perfil de medición incoherente.")
+        for event in events:
+            if event["operation"] != "sources.assess":
+                continue
+            if ("low_assessment" not in manifest and "requested_compact_assessment" not in event):
+                continue  # Trazas antiguas sin medición del esquema.
+            expected = event.get("requested_reasoning_effort") == "low" if routed else compact
+            if ("requested_reasoning_effort" not in event
+                    or event.get("requested_compact_assessment") is not expected):
+                raise ValueError("El esquema no corresponde al perfil declarado.")
     result = phase(events, name, low, routed)
     if routed and result["fast"] + result["full"] != count:
         raise ValueError("Falta la ruta de una evaluación adaptativa.")
@@ -115,7 +138,7 @@ def measure(folder, row, manifest):
     count = trace.get("count", 0)
     pre = _measured_phase(events, "preanalysis", manifest, "low_preanalysis",
                           "adaptive_preanalysis", 1)
-    sources = _measured_phase(events, "sources", manifest, "compact_assessment",
+    sources = _measured_phase(events, "sources", manifest, "low_assessment",
                               "adaptive_assessment", count)
     if trace.get("errors") or trace.get("pending"):
         raise ValueError("Faltan intentos o hay errores de preanálisis o evaluación.")
@@ -177,9 +200,8 @@ def compare(before, after, settings):
     if a.get("source_service_tier") != b.get("source_service_tier"):
         raise ValueError("Cambió el nivel de servicio solicitado.")
     if b.get("adaptive_assessment") or b.get("adaptive_preanalysis"):
-        if (any(a.get(k) for k in ("adaptive_assessment", "adaptive_preanalysis",
-                                   "compact_assessment", "low_preanalysis"))
-                or b.get("low_preanalysis") or b.get("compact_assessment")):
+        if (any(_profile(a).values()) or b.get("low_preanalysis") or b.get("compact_assessment")
+                or b.get("low_assessment")):
             raise ValueError("El piloto adaptativo requiere una referencia convencional.")
     cases = []
     for pos, key in enumerate(original, 1):
@@ -206,7 +228,8 @@ def compare(before, after, settings):
         if times["before"].get("excel_queries") and not times["after"].get("excel_queries"):
             flags.append("excel_not_repeated")
         cases.append(dict(position=pos, flags=flags, evidence=evidence, **times))
-    result = {"cases": cases, "review_required": any(c["flags"] for c in cases)}
+    result = {"cases": cases, "review_required": any(c["flags"] for c in cases),
+              "profiles": {"before": _profile(a), "after": _profile(b)}}
     for side in ("before", "after"):
         total = totals([r[side] for r in cases])
         total["evidence"] = totals([r["evidence"][side] for r in cases])

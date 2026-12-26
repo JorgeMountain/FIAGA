@@ -100,3 +100,54 @@ def test_disabled_capture_has_no_disk_effects(tmp_path):
     with capture(tmp_path, enabled=False):
         pass
     assert not tmp_path.joinpath("frozen").exists()
+
+
+@pytest.mark.parametrize("flag", ["compact_assessment", "low_reasoning", "adaptive_assessment"])
+def test_experimental_reader_cannot_freeze_a_reference(tmp_path, flag):
+    reader, calls = assessor_with()
+    setattr(reader, flag, True)
+    with capture(tmp_path, enabled=True), pytest.raises(ValueError, match="convencional"):
+        reader.assess(point(), [source()])
+    assert not calls and not list((tmp_path / "frozen").iterdir())
+
+
+def test_ab_pilot_alternates_only_the_schema_and_reports_concurrent_control(tmp_path, monkeypatch):
+    file, library, _ = snapshot(tmp_path)
+    entry = lab.load_snapshot(file, library, "exp", {"p"}, set())
+    library.provenance_receipt = None
+    seen = []
+
+    def reader_factory(*args, compact_assessment, low_reasoning, **kwargs):
+        assert low_reasoning is False
+        reader, calls = assessor_with(selection(compact_assessment))
+        reader.compact_assessment = compact_assessment
+        seen.append((compact_assessment, calls))
+        return reader
+
+    monkeypatch.setattr(lab, "OpenAISourceAssessor", reader_factory)
+    settings = SimpleNamespace(api_key="fake", model="fake", source_service_tier="default")
+    report = lab.run_lab(settings, tmp_path, [(entry, library)] * 2, ["A", "B"])
+    assert [r["order"] for r in report["rows"]] == ["AB", "BA"]
+    assert [compact for compact, _ in seen] == [False, True, True, False]
+    assert all("reasoning" not in calls[0] for _, calls in seen)
+    assert set(report["profiles"]) == {"A", "B"}
+    assert report["profiles"]["B"]["compact_assessment"]
+    assert not report["profiles"]["B"]["low_assessment"]
+    assert not report["profiles"]["B"]["alerts_vs_A"]
+    assert not report["review_required"]
+
+
+@pytest.mark.parametrize("selection", [[], ["A", "A"], ["X"]])
+def test_bad_profile_selection_cannot_trigger_replays(selection):
+    with pytest.raises(ValueError, match="perfiles"):
+        lab.profile_orders(selection)
+
+
+def test_low_reference_not_allowed_even_when_schema_is_full(monkeypatch):
+    settings = SimpleNamespace(model="m", source_service_tier="default")
+    manifest = dict(frozen_assessments=True, model="m", source_service_tier="default",
+                    compact_assessment=False, low_assessment=True)
+    monkeypatch.setattr(lab, "audit", lambda *_: [])
+    monkeypatch.setattr(lab, "real_cases", lambda *_: (manifest, {}))
+    with pytest.raises(ValueError, match="habitual"):
+        lab.inputs(None, settings)

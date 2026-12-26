@@ -124,9 +124,12 @@ def test_complex_route_goes_directly_to_full():
 
 
 def test_profiles_cannot_share_checkpoints_or_activate_from_environment(monkeypatch):
+    monkeypatch.setenv("PQRS_CLARO_COMPACT_ASSESSMENT", "true")
+    monkeypatch.setenv("PQRS_CLARO_LOW_ASSESSMENT", "true")
     monkeypatch.setenv("PQRS_CLARO_ADAPTIVE_ASSESSMENT", "true")
     monkeypatch.setenv("PQRS_CLARO_ADAPTIVE_PREANALYSIS", "true")
     settings = Settings.load()
+    assert not settings.compact_assessment and not settings.low_assessment
     assert not settings.adaptive_assessment and not settings.adaptive_preanalysis
     service = object.__new__(SourceService)
     service.assessor = service.ocr_verifier = None

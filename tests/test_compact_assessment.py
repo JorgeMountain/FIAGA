@@ -36,10 +36,13 @@ def inquiry():
     return request(request_requirements=[dict(id="R1", text=request()["description"])])
 
 
-def test_compact_repair_repeats_phases_keeps_locations_and_validates_every_link(tmp_path):
+@pytest.mark.parametrize("low", [False, True])
+def test_compact_repair_repeats_phases_keeps_locations_and_validates_every_link(tmp_path, low):
     source = chunk()
     assessor, calls = assessor_with(compact(source, start=44), compact(source))
     assessor.compact_assessment = True
+    if low:
+        assessor.low_reasoning = True
     (tmp_path / "files" / "example").mkdir(parents=True)
     with operation("sources", root=tmp_path, case_id="example", request_id="P1"):
         result = assessor.assess(inquiry(), [source])
@@ -50,10 +53,12 @@ def test_compact_repair_repeats_phases_keeps_locations_and_validates_every_link(
     assert all(e["request_id"] == "P1" and e["seconds"] >= 0 for e in events)
     for event in (events[1], events[4]):
         assert event["api_method"] == "responses.parse"
-        assert event["requested_reasoning_effort"] == "low"
+        assert event["requested_reasoning_effort"] == ("low" if low else None)
+        assert event["requested_compact_assessment"] is True
         assert event["visible_output_tokens"] is None
     assert all(c["text_format"] is _CompactLocatedSelection for c in calls)
-    assert all(c["reasoning"] == {"effort": "low"} for c in calls)
+    assert all("requested_compact_assessment" not in c for c in calls)
+    assert all(c.get("reasoning") == ({"effort": "low"} if low else None) for c in calls)
     previous = json.loads(calls[1]["input"])["citation_repair"]["previous_selection"]
     assert "explanation" not in previous["requirement_checks"][0]
     assert result["analysis_diagnostic"]["attempts"] == 2
@@ -97,15 +102,23 @@ def test_compact_preserves_contradiction_and_independent_checks():
         validate_requirement_checks(inquiry(), expanded)
 
 
-def test_isolated_profile_cannot_reuse_normal_reader_results():
-    def policy(compact):
+def test_independent_profiles_cannot_reuse_other_reader_results():
+    def policy(compact=False, low=False, adaptive=False):
         service = object.__new__(SourceService)
-        service.settings = Settings(compact_assessment=compact)
+        service.settings = Settings(compact_assessment=compact, low_assessment=low,
+                                    adaptive_assessment=adaptive)
         service.assessor = service.ocr_verifier = None
         return service.reader_policy()
 
-    standard, trial = policy(False), policy(True)
-    assert "assessment_profile" not in standard
-    assert trial["assessment_profile"] == "compact-low-v1"
-    assert not _matches_reader({"reader_policy": trial}, standard)
-    assert not _matches_reader({"reader_policy": standard}, trial)
+    profiles = [policy(), policy(True), policy(low=True), policy(True, True), policy(adaptive=True)]
+    assert "assessment_profile" not in profiles[0]
+    assert profiles[3]["assessment_profile"] == "compact-low-v1"
+    for i, current in enumerate(profiles):
+        for j, previous in enumerate(profiles):
+            saved = {"reader_policy": previous, "status": "ready"}
+            assert _matches_reader(saved, current) == (i == j)
+            assert _matches_reader(saved, current, viewing_saved=True) == (i == j)
+    with pytest.raises(ValueError):
+        policy(low=True, adaptive=True)
+    with pytest.raises(ValueError):
+        policy(compact=True, adaptive=True)
