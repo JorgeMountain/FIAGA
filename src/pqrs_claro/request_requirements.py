@@ -54,11 +54,14 @@ def build_requirements(request):
     ]
 
 
-class RequirementCheck(StrictModel):
+class RequirementLinks(StrictModel):
     requirement_id: str = Field(min_length=1, max_length=40)
     status: Literal["supported", "pending"]
     coverage_indexes: list[StrictInt] = Field(default_factory=list, max_length=20)
     missing_indexes: list[StrictInt] = Field(default_factory=list, max_length=30)
+
+
+class RequirementCheck(RequirementLinks):
     explanation: str = Field(min_length=1, max_length=2000)
 
 

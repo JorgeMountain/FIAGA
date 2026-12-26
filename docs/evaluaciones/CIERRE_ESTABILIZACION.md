@@ -38,6 +38,8 @@ No añadir expresiones regulares o plantillas por petición. Las ampliaciones de
 
 ## Dónde se emplean los 61,71 segundos
 
+Este apartado conserva la medición original. La [comparación posterior de latencia](LATENCIA_IA.md) separa las fases y explica por qué el perfil compacto sigue en pruebas.
+
 La comparación usa las trazas de la misma serie de cinco PQRS y los eventos `sources.assess` de `performance.sqlite`. La duración de `responses.parse` está incluida en la de evaluación. El total acumulado puede incluir trabajo simultáneo con otras fases.
 
 | Caso | Llamadas | Tokens de entrada | Tokens de salida | De ellos, razonamiento | Llamada al modelo (s) | Evaluación (s) |

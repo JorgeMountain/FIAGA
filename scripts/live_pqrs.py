@@ -179,10 +179,14 @@ def exercise(client, app, item, dest):
         record(f"evidence-{n}", origin)
     prefix = f"/api/cases/{cid}"
     record("upload", case)
+    waiting = time.monotonic()
     call("/preanalysis/check", "POST", json={"actor_id": "admin"})
     wait_until(lambda: cid not in app.state.preanalysis.active)
     pre = call("/preanalysis")
+    # Sequential dependency until /start. Includes HTTP and polling, excludes the upload log.
+    wait_ms = round(1000 * (time.monotonic() - waiting), 2)
     record("preanalysis", pre)
+    write(dest / "latency.json", {"preanalysis_wait_ms": wait_ms})
     if pre["status"] != "ready":
         raise RuntimeError("Lectura incompleta")
     keys = ["requester", "respect", "integrity"]
@@ -255,6 +259,10 @@ def main():
     parser.add_argument("--baseline", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--live", action="store_true")
+    parser.add_argument("--compact-assessment", action="store_true",
+                        help="Ensayo aislado de evaluación compacta con esfuerzo bajo.")
+    parser.add_argument("--low-preanalysis", action="store_true",
+                        help="Ensayo independiente de preanálisis con esfuerzo bajo.")
     parser.add_argument(
         "--with-evidence",
         action="store_true",
@@ -269,7 +277,8 @@ def main():
     if not args.live:
         print("Plan validado. Use --live para consultar los servicios.")
         return
-    base = Settings.load()
+    base = replace(Settings.load(), compact_assessment=args.compact_assessment,
+                   low_preanalysis=args.low_preanalysis)
     out = args.output.resolve()
     for protected in (ROOT, base.data_dir, base.resolved_corpus_dir):
         if out.is_relative_to(protected.resolve()):
@@ -290,6 +299,9 @@ def main():
             "index": signature,
             "retriever": UNIFIED_RETRIEVER_VERSION,
             "model": base.model,
+            "compact_assessment": base.compact_assessment,
+            "low_preanalysis": base.low_preanalysis,
+            "source_service_tier": base.source_service_tier,
         },
     )
     status = {}

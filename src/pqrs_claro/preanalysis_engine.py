@@ -8,7 +8,7 @@ from openai import OpenAI, OpenAIError
 from pydantic import Field, ValidationError
 
 from .models import DomainError, Page, StrictModel, source_quote
-from .performance_metrics import metrics_http_client, provider_call
+from .performance_metrics import metrics_http_client, operation, provider_call
 
 CheckKey = Literal["requester", "respect", "integrity"]
 # Both the PDF reading policy and the checks depend on the same numbered lines.
@@ -108,29 +108,34 @@ recibidos. No fabriques citas. Cubre todas las páginas suministradas. No calcul
 class OpenAIPreanalysisEngine:
     def __init__(self, settings):
         self.model = settings.model
+        self.low_preanalysis = getattr(settings, "low_preanalysis", False)
         self.client = OpenAI(
             api_key=settings.api_key, timeout=120, max_retries=1, http_client=metrics_http_client()
         )
 
     def assess(self, pages):
-        payload = [
-            {
-                "number": p.number,
-                "method": p.method,
-                "lines": [
-                    {"number": i, "text": text} for i, text in enumerate(p.text.splitlines(), 1)
-                ],
-            }
-            for p in pages
-        ]
+        with operation("preanalysis.prepare"):
+            payload = [
+                {
+                    "number": p.number,
+                    "method": p.method,
+                    "lines": [
+                        {"number": i, "text": text}
+                        for i, text in enumerate(p.text.splitlines(), 1)
+                    ],
+                }
+                for p in pages
+            ]
+            prompt = json.dumps(payload, ensure_ascii=False)
         try:
             response = provider_call(
                 "preanalysis.assess",
                 self.client.responses.parse,
                 model=self.model,
                 instructions=INSTRUCTIONS,
-                input=json.dumps(payload, ensure_ascii=False),
+                input=prompt,
                 text_format=DocumentReview,
+                **({"reasoning": {"effort": "low"}} if self.low_preanalysis else {}),
                 store=False,
                 truncation="disabled",
                 max_output_tokens=4000,
@@ -140,14 +145,17 @@ class OpenAIPreanalysisEngine:
                 "No se pudieron completar las verificaciones automáticas. "
                 "Puedes reintentar o registrar tu revisión del original."
             ) from None
-        if response.status != "completed" or response.output_parsed is None:
-            raise DomainError(
-                "Las verificaciones quedaron incompletas; no se aceptaron resultados parciales."
+        with operation("preanalysis.validate"):
+            if response.status != "completed" or response.output_parsed is None:
+                raise DomainError(
+                    "Las verificaciones quedaron incompletas; no se aceptaron resultados parciales."
+                )
+            review = response.output_parsed
+            return PreanalysisAssessment(
+                requester=review.requester,
+                respect=review.respect.finding(),
+                integrity=review.integrity,
             )
-        review = response.output_parsed
-        return PreanalysisAssessment(
-            requester=review.requester, respect=review.respect.finding(), integrity=review.integrity
-        )
 
     def close(self):
         self.client.close()

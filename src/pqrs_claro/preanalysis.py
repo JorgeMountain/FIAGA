@@ -10,7 +10,7 @@ from pydantic import Field, StrictBool
 
 from .management import ManagementAction
 from .models import Page, StrictModel, validate_pages
-from .performance_metrics import track_case
+from .performance_metrics import operation, track_case
 from .preanalysis_engine import CHECK_VERSION, CheckKey, OpenAIPreanalysisEngine, materialize
 from .storage import Conflict, now
 
@@ -156,13 +156,14 @@ class PreanalysisService:
         pages = []
         owned_engine = None
         try:
-            record = self.saved(case_id)
-            self.original_matches(case_id, record["sha256"])
-            pages = _current_pages(record)
-            if not pages:
-                fresh = self.identification.extractor.extract(str(self.store.original(case_id)))
-                validate_pages(fresh)
-                pages = fresh
+            with operation("preanalysis.document"):
+                record = self.saved(case_id)
+                self.original_matches(case_id, record["sha256"])
+                pages = _current_pages(record)
+                if not pages:
+                    fresh = self.identification.extractor.extract(str(self.store.original(case_id)))
+                    validate_pages(fresh)
+                    pages = fresh
             if self.engine is None and not self.settings.api_key:
                 raise ValueError(
                     "La revisión automática no está disponible. "
@@ -171,8 +172,10 @@ class PreanalysisService:
             engine = self.engine
             if engine is None:
                 owned_engine = engine = OpenAIPreanalysisEngine(self.settings)
-            checks = materialize(engine.assess(pages), pages)
-            self.original_matches(case_id, record["sha256"])
+            assessment = engine.assess(pages)
+            with operation("preanalysis.ground"):
+                checks = materialize(assessment, pages)
+                self.original_matches(case_id, record["sha256"])
             with self.lock:
                 previous = self.saved(case_id)
                 draft = previous.get("draft")

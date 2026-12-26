@@ -152,23 +152,31 @@ def provider_call(name, function, **kwargs):
         error_type = type(exc).__name__
         raise
     finally:
+        seconds = round(perf_counter() - started, 6)
         usage = _get(response, "usage")
+        output = _count(_get(usage, "output_tokens"))
+        reasoning = _count(_get(_get(usage, "output_tokens_details"), "reasoning_tokens"))
+        effort = _get(kwargs.get("reasoning"), "effort")
         _save(scope, {
             "kind": "provider", "provider": "openai", "operation": name,
+            "api_method": "responses.parse" if "text_format" in kwargs else None,
+            "requested_reasoning_effort": effort if effort in (
+                "none", "minimal", "low", "medium", "high", "xhigh", "max") else None,
             "model": _get(response, "model") or kwargs.get("model"),
             "requested_service_tier": kwargs.get("service_tier"),
             "service_tier": _get(response, "service_tier"),
             "status": "error" if error_type else (_get(response, "status") or "returned"),
             "error_type": error_type,
-            "seconds": round(perf_counter() - started, 6),
+            "seconds": seconds,
             "http_attempts": counter["count"] or None,
             "http_retries": counter["retries"],
             "input_tokens": _count(_get(usage, "input_tokens")),
-            "output_tokens": _count(_get(usage, "output_tokens")),
+            "output_tokens": output,
+            "visible_output_tokens": (output - reasoning if output is not None
+                                      and reasoning is not None and reasoning <= output else None),
             "cached_input_tokens": _count(_get(
                 _get(usage, "input_tokens_details"), "cached_tokens")),
-            "reasoning_tokens": _count(_get(
-                _get(usage, "output_tokens_details"), "reasoning_tokens")),
+            "reasoning_tokens": reasoning,
         })
         _attempts.reset(token)
 

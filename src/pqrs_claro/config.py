@@ -36,6 +36,9 @@ class Settings:
     unified_ai_reranker: bool = True
     ocr_vision_verify: bool = False
     draft_with_advisory_checks: bool = False
+    # Opt-in for isolated live_pqrs comparisons only. Never loaded from the environment.
+    compact_assessment: bool = False
+    low_preanalysis: bool = False
 
     @property
     def resolved_corpus_dir(self) -> Path:

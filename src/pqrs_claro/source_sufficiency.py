@@ -417,8 +417,8 @@ def validated_coverage(selection, request, supports):
             selection, request, coverage, supports, requirement_checks),
         "request_requirements": request.get("request_requirements", []),
         "requirement_checks": requirement_checks,
-        # Indices in requirement_checks refer to this original model evaluation,
-        # not the later normalized/grouped list of operational checks.
+        # Indexes refer to this list. Local safeguards may append a gap without
+        # moving any model row. Operational checks are normalized separately.
         "evaluated_gaps": [item.model_dump() for item in selection.missing],
         "source_uses": {sid: sorted(uses) for sid, uses in source_uses.items()},
         "source_applications": {sid: sorted(states) for sid, states in source_applications.items()},
