@@ -3,39 +3,73 @@ name: Verificación de FIAGA
 on:
   pull_request:
     branches: [main, master]
+  schedule:
+    - cron: '17 7 * * *' # 02:17 de Colombia, sobre la rama predeterminada.
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: fiaga-pr-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  # Dejar terminar el código en validación si llega una corrección documental.
+  group: fiaga-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
 
 jobs:
   changes:
     name: Selección de pruebas y documentación
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
     outputs:
-      scope: ${{ steps.classify.outputs.scope }}
+      matrix: ${{ steps.classify.outputs.matrix }}
+      python: ${{ steps.classify.outputs.python }}
+      frontend: ${{ steps.classify.outputs.frontend }}
+      diagrams: ${{ steps.classify.outputs.diagrams }}
+      fingerprint: ${{ steps.prior.outputs.fingerprint }}
+      reused: ${{ steps.prior.outputs.reused }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Clasificar todos los archivos del PR
+      - name: Seleccionar grupos para todo el PR o la verificación completa
         id: classify
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: python3 scripts/ci_scope.py "$BASE_SHA" "$HEAD_SHA" >> "$GITHUB_OUTPUT"
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            python3 -m scripts.ci_scope "$BASE_SHA" "$HEAD_SHA" --outputs >> "$GITHUB_OUTPUT"
+          else
+            python3 -m scripts.ci_scope --full --outputs >> "$GITHUB_OUTPUT"
+          fi
       - name: Comprobar documentos y enlaces locales
         run: python3 scripts/check_docs.py
+      - name: Comprobar si ya se validó el mismo código
+        id: prior
+        if: >-
+          github.event_name == 'pull_request' && steps.classify.outputs.python == 'true' &&
+          github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -m scripts.ci_reuse >> "$GITHUB_OUTPUT"
+      - name: Resumir la selección
+        env:
+          SCOPE: ${{ steps.classify.outputs.scope }}
+          REUSED: ${{ steps.prior.outputs.reused }}
+        run: |
+          echo "Plan de FIAGA · $SCOPE" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$REUSED" == true ]]; then
+            echo "Código ya verificado en este PR. Se repitió la revisión documental." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   diagrams:
     name: Diagramas y pseudocódigo en Chrome
     needs: changes
-    if: needs.changes.outputs.scope == 'diagrams'
+    if: needs.changes.outputs.diagrams == 'true' && needs.changes.outputs.reused != 'true'
     runs-on: windows-2022
     timeout-minutes: 10
     env:
@@ -52,10 +86,14 @@ jobs:
       - name: Probar los diagramas sin iniciar FIAGA
         run: uv run --no-sync python -m pytest -q -ra -o 'python_files=check_*diagram*_browser.py' tests
 
-  backend:
-    name: Arranque de FIAGA y pruebas Python
+  python:
+    name: Python · grupo ${{ matrix.id }}
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.scope != 'docs' && needs.changes.outputs.scope != 'diagrams' }}
+    if: needs.changes.outputs.python == 'true' && needs.changes.outputs.reused != 'true'
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}
     runs-on: windows-2022
     timeout-minutes: 60
     env:
@@ -70,22 +108,44 @@ jobs:
       - name: Instalar las dependencias de Python 3.12
         run: uv sync --locked --python 3.12
       - name: Comprobar que el servidor abre la recepción y la bandeja
+        if: matrix.id == 1
         run: uv run --no-sync python scripts/check-fiaga-startup.py
       - name: Comprobar el código con Ruff
+        if: matrix.id == 1
         run: uv run --no-sync ruff check src tests scripts
       - name: Descargar el modelo público de la prueba semántica
+        if: matrix.semantic
         run: uv run --no-sync python -m pqrs_claro.source_semantic --download
       - name: Preparar Indra Tiny para las pruebas locales de OCR
+        if: matrix.ocr
         run: uv run --no-sync python -m pqrs_claro.ocr_models --download
-      - name: Ejecutar toda la suite de Python
+      - name: Ejecutar los módulos de Python del grupo
         env:
           HF_HUB_OFFLINE: '1'
-        run: uv run --no-sync python -m pytest -q -ra
+          TEST_FILES: ${{ toJSON(matrix.files) }}
+        run: |
+          $files = @($env:TEST_FILES | ConvertFrom-Json)
+          if (!$files.Count) { throw "Grupo de pruebas vacío" }
+          Write-Output "Módulos en este grupo: $($files.Count)"
+          uv run --no-sync python -m pytest -q -ra --durations=10 @files
+
+  # Nombre estable para las comprobaciones de protección de main.
+  backend:
+    name: Arranque de FIAGA y pruebas Python
+    needs: [changes, python]
+    if: >-
+      !cancelled() && (needs.changes.result != 'success' ||
+      (needs.changes.outputs.python == 'true' && needs.changes.outputs.reused != 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Exigir todos los grupos de Python
+        run: test "${{ needs.python.result }}" = success
 
   frontend:
     name: JavaScript y recorridos en Chrome
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.scope != 'docs' && needs.changes.outputs.scope != 'diagrams' }}
+    if: needs.changes.outputs.frontend == 'true' && needs.changes.outputs.reused != 'true'
     runs-on: windows-2022
     timeout-minutes: 35
     env:
@@ -109,3 +169,17 @@ jobs:
         run: uv sync --locked --python 3.12 --group browser
       - name: Ejecutar todos los recorridos de navegador con Chrome
         run: uv run --no-sync python -m pytest -q -ra -o 'python_files=check_*_browser.py' tests
+
+  verified:
+    name: FIAGA verificada ${{ needs.changes.outputs.fingerprint }}
+    needs: [changes, backend, frontend, diagrams]
+    if: >-
+      !cancelled() && needs.changes.result == 'success' &&
+      needs.changes.outputs.fingerprint != '' && needs.changes.outputs.reused != 'true' &&
+      needs.backend.result == 'success' &&
+      (needs.changes.outputs.frontend != 'true' || needs.frontend.result == 'success') &&
+      (needs.changes.outputs.diagrams != 'true' || needs.diagrams.result == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo "Se completaron las pruebas seleccionadas para el código de este PR."
