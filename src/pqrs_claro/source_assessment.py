@@ -1078,7 +1078,9 @@ class OpenAISourceAssessor:
                     parsed = _expand_checks(parsed)
                 except DomainError as exc:
                     location_errors = [{"reason": "missing_requirement_basis", "message": str(exc)}]
+            located = None
             if isinstance(parsed, _LocatedSourceSelection) and not location_errors:
+                located = parsed
                 values, locations, location_errors = resolve_passages(parsed, candidates_by_alias)
                 if hypotheses:
                     verifications = values.pop("hypothesis_verifications", [])
@@ -1191,6 +1193,12 @@ class OpenAISourceAssessor:
                     },
                 }
                 continue
+            if (located is not None and not errors and not hypotheses
+                    and result.get("missing") and not result["sufficiency"]["coverage_complete"]):
+                result, locations = self._check_act_field(
+                    located, request, candidates, candidates_by_alias, api_candidates,
+                    result, locations,
+                )
             if repair_errors:
                 result["citation_validation"] = {
                     "repair_attempts": 1,
@@ -1211,6 +1219,40 @@ class OpenAISourceAssessor:
             if verifications is not None:
                 result["independent_verifications"] = verifications
             return result
+
+    def _check_act_field(self, located, request, candidates, aliases, api_candidates,
+                         result, locations):
+        """Solo después de validar la lectura original. Una abstención nunca genera reintentos."""
+        from .act_citations import omitted_act_field, preserves_reading
+
+        try:
+            proposal = omitted_act_field(request, result, aliases)
+            if not proposal:
+                return result, locations
+            index, passage = proposal
+            trial = located.model_copy(deep=True)
+            trial.supports.append(_SupportSelection(
+                chunk_id=passage.chunk_id, role="historical_evidence",
+                reason="Cotejo local del campo de fecha de suscripción en el acta citada.",
+            ))
+            trial.coverage[index].citations.append(passage)
+            values, revised_locations, errors = resolve_passages(trial, aliases)
+            if errors:
+                return result, locations
+            parsed = _SourceSelection.model_validate(values)
+            if (coverage_citation_errors(parsed, api_candidates)
+                    or declaration_citation_errors(parsed, api_candidates)):
+                return result, locations
+            revised = self._materialize_response(parsed, request, candidates, aliases)
+            if preserves_reading(result, revised, index):
+                cid = aliases[passage.chunk_id]["chunk_id"]
+                for location in revised_locations:
+                    if location["chunk_id"] == cid:
+                        location["selection"] = "local_act_date_field"
+                return revised, revised_locations
+        except (DomainError, ValueError, TypeError, KeyError, IndexError, StopIteration):
+            pass
+        return result, locations
 
     def _materialize_response(self, parsed, request, candidates, candidates_by_alias):
         try:

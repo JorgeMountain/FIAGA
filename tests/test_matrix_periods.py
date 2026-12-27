@@ -159,6 +159,22 @@ def test_only_authorized_originals_in_scope(tmp_path, change):
     assert check_periods(lib, request, finding, "input") is finding
 
 
+def test_full_reader_reports_the_unchecked_row_without_claiming_a_conflict(tmp_path):
+    request, finding = _input()
+    anchor = finding["supports"][0]
+    lib = _library(tmp_path, anchor)
+    finding["supports"] = [anchor, *[dict(anchor, chunk_id=f"extra-{i}") for i in range(7)]]
+    before = deepcopy(finding)
+    checked = check_periods(lib, request, finding, "input")
+    assert finding == before
+    assert checked["supports"] == before["supports"]
+    assert checked["checks"] == before["checks"]
+    assert not matrix_conflicts(checked)
+    assert "fila 12" in checked["warnings"][-1]
+    assert "límite de soportes" in checked["warnings"][-1]
+    assert check_periods(lib, request, checked, "input") == checked
+
+
 def test_missing_scope_revocation_provenance_and_limits(tmp_path):
     request, finding = _input()
     lib = _library(tmp_path, finding["supports"][0])

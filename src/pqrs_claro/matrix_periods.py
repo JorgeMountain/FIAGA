@@ -138,7 +138,7 @@ def _check_row(library, request, finding, row, candidates, allowed):
     rid = f"{anchor['source_id']}:s{anchor['page']}:r{number}"
     for sid, cid in candidates:
         if len(set(supports) | {rid, cid}) > 8:
-            return _incomplete(finding)
+            return _incomplete(finding, row_number=number)
         source = _materialize(library, request, allowed, sid, cid)
         if not source or not (years := _difference(source["quote"], row, cols)):
             continue
@@ -177,8 +177,13 @@ def _check_row(library, request, finding, row, candidates, allowed):
     return finding
 
 
-def _incomplete(finding):
+def _incomplete(finding, *, row_number=None):
     notice = "El cotejo documental de periodos fue limitado. Verificar la cobertura de la matriz."
+    if row_number is not None:
+        # Aún no se ha validado el candidato. Señalar la fila sin afirmar que
+        # exista una discrepancia ni descartar las referencias seleccionadas.
+        notice = (f"No se pudo cotejar el periodo de la fila {row_number} por el límite de "
+                  "soportes. Verificar esa fila antes de usar la matriz.")
     return {**finding, "warnings": list(dict.fromkeys([*finding.get("warnings", []), notice]))}
 
 
