@@ -563,7 +563,7 @@ class PoolDrafts:
                     for row in affected[offset:offset + limit]:
                         self._require_scope(case_id, collections)
                         inputs = by_request[row["id"]]
-                        key = digest(["per-gap-citations-v4", received, self.settings.model,
+                        key = digest(["per-gap-citations-v5", received, self.settings.model,
                                       type(engine).__qualname__, collections, row, inputs])
                         thread = f"{case_id}:pool:integration:{key}"
                         if limit == 1:

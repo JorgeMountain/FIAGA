@@ -1,0 +1,142 @@
+"""Un periodo discrepante requiere dos objetos literales del mismo instrumento."""
+
+import sqlite3
+from contextlib import closing
+from copy import deepcopy
+from types import SimpleNamespace
+
+import pytest
+from test_contrast_records import _row_dispute
+
+from pqrs_claro.annexes import _disputed_rows
+from pqrs_claro.contrast_records import matrix_conflicts
+from pqrs_claro.draft_engine import normalize_pending
+from pqrs_claro.evidence_partial import evidence_partial
+from pqrs_claro.matrix_periods import _difference, _passage, check_periods
+from pqrs_claro.tabular_answers import _hash
+
+OBJECT = "Coordinar las jornadas formativas y ambientales durante 2022."
+TEXT = (
+    "Contrato interadministrativo N° 812 – 2022, Objeto: Coordinar las jornadas formativas\n"
+    "y ambientales con la Agencia Ambiental en la vigencia 2021."
+)
+
+
+def _input():
+    view, finding = _row_dispute()
+    anchor = finding["supports"][0]
+    trace = anchor["tabular_query"]
+    trace["summary"]["records"][0]["data"]["Objeto"] = OBJECT
+    trace["summary_hash"] = _hash(trace["summary"])
+    anchor["quote"] += " | Objeto: " + OBJECT
+    finding["checks"] = finding["missing"] = []
+    finding["sufficiency"]["coverage"][0]["citations"][0]["quote"] = anchor["quote"]
+    return view["request_snapshot"], finding
+
+
+def _library(tmp_path, anchor):
+    text, master = tmp_path / "text.sqlite", tmp_path / "catalog.sqlite"
+    with closing(sqlite3.connect(text)) as db, db:
+        db.executescript("""
+            CREATE VIRTUAL TABLE blocks_fts USING fts5(doc_id UNINDEXED, page_no UNINDEXED, text);
+            CREATE TABLE document_pages(doc_id, page_no, literal_text, method, needs_review);
+        """)
+        db.execute("INSERT INTO blocks_fts VALUES ('doc_a',2,?)", (TEXT,))
+        db.execute("INSERT INTO document_pages VALUES ('doc_a',2,?,'native',0)",
+                   ("Antecedentes\n" + TEXT + "\nAnexo",))
+    with closing(sqlite3.connect(master)) as db, db:
+        db.executescript("""
+            CREATE TABLE documents(doc_id, lane, case_id, sensitivity, is_latest,
+                                    catalog_validity, extract_status, needs_review, sha256,
+                                    doc_date);
+            INSERT INTO documents VALUES ('doc_a','documental',NULL,'contractual_general',1,
+                                          'current','ready',0,'sha-doc','2024-01-01');
+            CREATE TABLE document_locations(doc_id, is_active, sensitivity_override, collection_id);
+            INSERT INTO document_locations VALUES ('doc_a',1,'unknown','public');
+        """)
+    document = dict(anchor, source_id="doc_a", chunk_id="doc_a:2:2:3", sha256="sha-doc",
+                    lane="documental", page=2, line_start=2, line_end=3, quote=TEXT,
+                    document_id="doc_a", retrieval_metadata={})
+    document.pop("tabular_query")
+
+    def resolve(ids, case, allowed, *, chunk_ids, verify_sha):
+        assert case == "test" and allowed == ["public"] and verify_sha
+        return [], [s for s in [anchor, document] if s["chunk_id"] in chunk_ids]
+
+    return SimpleNamespace(
+        corpus=SimpleNamespace(text_db=text, master_db=master, resolve_selected=resolve),
+        linked_collections=lambda _: ["public"], scope_revoked=lambda *_: False,
+        provenance_receipt=lambda *_: {"method": "native-v1", "digest": "verified"},
+    )
+
+
+def test_period_check_adds_a_blocking_pair_without_claiming_ai_coverage(tmp_path):
+    request, finding = _input()
+    lib = _library(tmp_path, finding["supports"][0])
+    before = deepcopy(finding)
+    checked = check_periods(lib, request, finding, "input")
+    assert finding == before
+    assert checked["sufficiency"] == before["sufficiency"]
+    assert checked["citation_locations"] == before["citation_locations"]
+    assert set(matrix_conflicts(checked)) == {12}
+    assert check_periods(lib, request, checked, "input") == checked
+    gap, = checked["checks"]
+    assert gap["basis"] == "contradiction" and gap["blocks_approval"]
+    assert gap["linked_chunk_ids"] == ["s:s1:r12", "doc_a:2:2:3"]
+    pending = normalize_pending(request, checked, [])
+    row = dict(available_supports=checked["supports"], pending=pending)
+    assert _disputed_rows(row, checked["supports"][0]) == (12,)
+    draft = evidence_partial(request, checked, pending)["draft"]
+    assert "837 de 2022" in draft["paragraphs"][2]["text"]
+    assert "discrepancia" in draft["paragraphs"][1]["text"]
+    assert "2021" not in str(draft["paragraphs"])
+    assert set(draft["paragraphs"][-1]["cited_chunk_ids"]) == set(gap["linked_chunk_ids"])
+    checked["supports"][-1]["quote"] = TEXT.replace("2021", "2022")
+    assert not evidence_partial(request, checked, pending)
+
+
+@pytest.mark.parametrize("old,new", [
+    ("812", "821"), ("2022", "2023"), ("2021", "2022"),
+    ("2021", "2021 y 2022"), ("vigencia", "Resolución"),
+    ("Agencia Ambiental", "Agencia Distrital"),
+    ("jornadas formativas", "reuniones educativas"),
+    ("Objeto:", "Observaciones:"),
+    ("2021.", "2021, suscrito con el Ministerio de Educación."),
+])
+def test_require_explicit_matching_contract_party_and_purpose(old, new):
+    report = _input()[1]["tabular_result"]
+    row, cols = report["records"][0], report["columns"]
+    assert not _difference(TEXT.replace(old, new), row, cols)
+    assert not _passage(TEXT.replace("2021.", "2021\ny 2022.").splitlines(), row, cols)
+
+
+@pytest.mark.parametrize("change", [
+    "case_id='privado'", "sensitivity='restricted_pii'", "is_latest=0",
+    "catalog_validity='superseded'", "sha256='input'", "doc_date='2025-01-01'",
+    "needs_review=1", "extract_status='partial'",
+])
+def test_only_authorized_originals_in_scope(tmp_path, change):
+    request, finding = _input()
+    lib = _library(tmp_path, finding["supports"][0])
+    with closing(sqlite3.connect(lib.corpus.master_db)) as db, db:
+        db.execute("UPDATE documents SET " + change)
+    assert check_periods(lib, request, finding, "input") is finding
+
+
+def test_missing_scope_revocation_provenance_and_limits(tmp_path):
+    request, finding = _input()
+    lib = _library(tmp_path, finding["supports"][0])
+    for key in ("case_id", "allowed_collection_ids"):
+        assert check_periods(lib, dict(request, **{key: None}), finding, "") is finding
+    assert check_periods(None, request, finding, "") is finding
+    lib.scope_revoked = lambda *_: True
+    assert check_periods(lib, request, finding, "") is finding
+    lib.scope_revoked = lambda *_: False
+    lib.provenance_receipt = lambda *_: None
+    assert check_periods(lib, request, finding, "") is finding
+    records = finding["tabular_result"]["records"]
+    for i in range(8):
+        records.append(dict(excel_row_num=30 + i,
+                            data={**records[0]["data"], "Contrato": f"{900+i} de 2022"}))
+    checked = check_periods(lib, request, finding, "")
+    assert "limitado" in checked["warnings"][-1]

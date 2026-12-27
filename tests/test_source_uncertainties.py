@@ -8,7 +8,12 @@ import pytest
 from pydantic import ValidationError
 
 from pqrs_claro.models import DomainError
-from pqrs_claro.source_assessment import OpenAISourceAssessor, _SourceSelection
+from pqrs_claro.source_assessment import (
+    OpenAISourceAssessor,
+    _LocatedSourceSelection,
+    _SourceSelection,
+)
+from pqrs_claro.source_passages import SourceAnalysisError
 
 
 def fixture():
@@ -258,3 +263,66 @@ def test_bounded_existing_retry_repairs_cross_contract_and_materializes_aliases(
     assert "C1" not in control["why_unresolved"]
     assert "reglamento_1.pdf" in control["why_unresolved"]
     assert control["linked_source_ids"] == ["s1", "s2"]
+
+
+def located_controls():
+    request, sources, data = fixture()
+    data["coverage_complete"] = False
+    data["requirement_checks"][0]["status"] = "pending"
+    for i, row in enumerate(data["coverage"], 1):
+        data["supports"][i - 1]["chunk_id"] = f"C{i}"
+        row["citations"] = [dict(chunk_id=f"C{i}", line_start=2, line_end=2)]
+        del row["application"]["uncertainty_indexes"]
+    return request, sources, data
+
+
+@pytest.mark.parametrize("descriptive", [False, True])
+def test_reader_declares_control_once_and_retains_literal_passages(descriptive):
+    from test_source_passages import assessor_with
+
+    request, sources, data = located_controls()
+    if descriptive:
+        data["coverage_complete"] = True
+        data["requirement_checks"][0]["status"] = "supported"
+    selection = _LocatedSourceSelection.model_validate(data)
+    before = selection.model_dump()
+    assessor, calls = assessor_with(selection)
+    result = assessor.assess(request, sources)
+    assert len(calls) == 1 and result["analysis_diagnostic"]["attempts"] == 1
+    assert "uncertainty_indexes" not in json.dumps(calls[0]["text_format"].model_json_schema())
+    assert selection.model_dump() == before
+    suff = result["sufficiency"]
+    assert suff["requirement_checks"][0]["uncertainty_indexes"] == ([] if descriptive else [0])
+    assert [row["application"]["uncertainty_indexes"] for row in suff["coverage"]] == [[0], [0]]
+    assert [p["quote"] for p in suff["uncertainties"][0]["passages"]] == [
+        s["quote"].splitlines()[1] for s in sources]
+    assert result["missing"][0]["blocks_approval"] and result["status"] == "needs_evidence"
+
+
+@pytest.mark.parametrize("change", ["missing", "bad_aspect", "wrong_requirement",
+                                    "resolved", "duplicate", "explicit_mismatch"])
+def test_reader_does_not_invent_or_move_control_on_bad_links(change):
+    from test_source_passages import assessor_with
+
+    request, sources, data = located_controls()
+    if change == "missing":
+        data["uncertainties"] = []
+    elif change == "bad_aspect":
+        data["uncertainties"][0]["coverage_indexes"] = [0, 4]
+    elif change == "wrong_requirement":
+        data["uncertainties"][0]["requirement_ids"] = ["R2"]
+    elif change == "resolved":
+        data["coverage"][1]["application"]["status"] = "supported"
+    elif change == "duplicate":
+        data["uncertainties"][0]["coverage_indexes"] = [0, 1, 1]
+    else:
+        data["coverage"][1]["application"]["uncertainty_indexes"] = [8]
+    invalid = _LocatedSourceSelection.model_validate(data)
+    assessor, calls = assessor_with(invalid, invalid)
+    with pytest.raises(SourceAnalysisError):
+        assessor.assess(request, sources)
+    assert len(calls) == 2
+    if change == "missing":
+        repair = json.loads(calls[1]["input"])["citation_repair"]
+        assert [e["aspect_index"] for e in repair["errors"]] == [0, 1]
+        assert all(e["reason"] == "missing_application_control" for e in repair["errors"])

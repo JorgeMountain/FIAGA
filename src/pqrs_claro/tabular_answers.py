@@ -461,6 +461,11 @@ def attach_tables(
         return finding
     try:
         result = _attach(library, request, finding, input_sha, staged, purpose, reports, sap_cache)
+        if (purpose == "records" and "tabular_result" not in finding
+                and result.get("tabular_result")):
+            from .matrix_periods import check_periods
+
+            return check_periods(library, request, result, input_sha)
         if (purpose == "grouped" and "tabular_result" not in finding
                 and result.get("tabular_result")):
             from .matrix_checks import reconcile_grouping

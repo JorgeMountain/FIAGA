@@ -12,6 +12,7 @@ from typing import Any, Literal
 
 from openai import OpenAI, OpenAIError
 from pydantic import Field, StrictInt, ValidationError
+from pydantic.json_schema import SkipJsonSchema
 
 from .config import DEFAULT_SOURCE_SERVICE_TIER
 from .evidence_contract import apply_evidence_contract, requested_delivery_task
@@ -49,7 +50,12 @@ from .source_sufficiency import (
     document_delivery_states,
     validated_coverage,
 )
-from .source_uncertainties import ApplicationAssessment, SourceUncertainty, uncertainty_pending
+from .source_uncertainties import (
+    ApplicationAssessment,
+    SourceUncertainty,
+    link_declared_uncertainties,
+    uncertainty_pending,
+)
 from .source_validity import validity_check_outcome
 
 
@@ -125,7 +131,21 @@ class _SourceSelection(StrictModel):
     uncertainties: list[SourceUncertainty] = Field(default_factory=list, max_length=20)
 
 
+# The reader declares each relation once, on the uncertainty. Local adapters
+# can still supply explicit reverse links, which remain subject to validation.
+_ReverseLinks = SkipJsonSchema[list[StrictInt]]
+
+
+class _LocatedApplication(ApplicationAssessment):
+    uncertainty_indexes: _ReverseLinks = Field(default_factory=list, max_length=20)
+
+
+class _LocatedRequirement(SourceRequirementCheck):
+    uncertainty_indexes: _ReverseLinks = Field(default_factory=list, max_length=20)
+
+
 class _LocatedCoverage(_Coverage):
+    application: _LocatedApplication
     citations: list[PassageRange] = Field(min_length=1, max_length=8)
 
 
@@ -136,6 +156,7 @@ class _LocatedDeclaredCheck(PassageRange):
 
 class _LocatedSourceSelection(_SourceSelection):
     coverage: list[_LocatedCoverage] = Field(default_factory=list, max_length=20)
+    requirement_checks: list[_LocatedRequirement] = Field(default_factory=list, max_length=64)
     declared_checks: list[_LocatedDeclaredCheck] = Field(default_factory=list, max_length=8)
 
 
@@ -164,7 +185,7 @@ class _IndependentLocatedSourceSelection(_LocatedSourceSelection):
 
 
 class _LinkedCheck(RequirementLinks):
-    uncertainty_indexes: list[StrictInt] = Field(default_factory=list, max_length=20)
+    uncertainty_indexes: _ReverseLinks = Field(default_factory=list, max_length=20)
 
 
 class _CompactLocatedSelection(_LocatedSourceSelection):
@@ -316,9 +337,9 @@ concluir, contrasta todos los elementos y condiciones de cada inciso con TODOS l
 pasajes pertinentes, incluidas continuaciones y excepciones. Una lista parcial no
 cubre una petición de enumerar requisitos o pasos; el título del artículo no basta.
 status=supported necesita coverage_indexes (posiciones 0-based de coverage) que
-respalden íntegramente ese inciso, y missing_indexes y uncertainty_indexes vacíos.
+respalden íntegramente ese inciso y missing_indexes vacío.
 status=pending necesita missing_indexes (posiciones 0-based de missing) o
-uncertainty_indexes (posiciones 0-based de uncertainties) con una brecha concreta del inciso;
+una entrada de uncertainties que identifique ese inciso y su cobertura;
 puede conservar coverage_indexes para lo que sí se sabe. Una advertencia genérica
 de metadatos no sustituye una brecha de contenido. explanation razona la suficiencia
 o lo que falta. coverage_complete es true si y solo si todos los incisos están
@@ -336,16 +357,16 @@ una regla por número, novedad aparente o conveniencia. No conviertas una compar
 histórica bien atribuida ni una diferencia de procedimientos en conflicto aplicable.
 Una explicación de que no se puede decidir cuál regla rige puede responder íntegramente
 un inciso informativo, pero NO resuelve la incertidumbre de aplicación que describe.
-Para cada application unresolved registra uncertainty_indexes (posiciones 0-based en
-uncertainties). Las demás decisiones llevan lista vacía. Cada uncertainty contiene
-requirement_ids, coverage_indexes con vínculo recíproco, basis contradiction o content_gap,
+Por cada application unresolved incluye en uncertainties un control que señale esa
+posición de coverage (desde 0). Un control puede enlazar varios pasajes en conflicto.
+Cada control contiene requirement_ids, coverage_indexes, basis contradiction o content_gap,
 affected_claim, why_unresolved y required_check concreto para decidir la aplicación.
 Contradiction exige pasajes de ambas afirmaciones sobre el MISMO ámbito; content_gap
 identifica la condición necesaria no acreditada. Cada cobertura debe conservar citas
 pertinentes a esa incertidumbre, no un párrafo incidental del mismo archivo. Python
 materializa estos controles aunque missing esté vacío. Si la decisión solicitada no
-puede responderse y el inciso es pending, enlaza esa uncertainty desde requirement_checks
-mediante uncertainty_indexes y conserva los coverage_indexes correspondientes; no exijas
+puede responderse y el inciso es pending, conserva en requirement_checks los coverage_indexes
+correspondientes. Python calcula los enlaces inversos a partir del control. No exijas
 un duplicado en missing. missing_indexes conserva su lista original independiente para
 otras brechas. Un inciso descriptivo íntegramente respondido puede ser supported aunque
 explique una incertidumbre de aplicación: ésta conserva sus requirement_ids y coverage_indexes,
@@ -1043,7 +1064,13 @@ class OpenAISourceAssessor:
                 pending[key] = parsed.model_copy(deep=True)
             if isinstance(parsed, _LocatedSourceSelection):
                 parsed = order_selection(parsed, request, candidates_by_alias)
-            remote_selection = parsed.model_dump()
+                remote_selection = parsed.model_dump(exclude={
+                    "coverage": {"__all__": {"application": {"uncertainty_indexes"}}},
+                    "requirement_checks": {"__all__": {"uncertainty_indexes"}},
+                })
+                parsed = link_declared_uncertainties(parsed)
+            else:
+                remote_selection = parsed.model_dump()
             locations, location_errors = [], []
             verifications = None
             if isinstance(parsed, _CompactLocatedSelection):
@@ -1115,6 +1142,15 @@ class OpenAISourceAssessor:
                     parsed, request, candidates, candidates_by_alias
                 )
             except DomainError as exc:
+                if not errors:
+                    errors = [
+                        {"reason": "missing_application_control", "aspect_index": i,
+                         "message": "Falta en uncertainties el control de esta cobertura "
+                                    "unresolved. Incluye su índice, incisos, motivo y cotejo."}
+                        for i, row in enumerate(parsed.coverage)
+                        if row.application.status == "unresolved"
+                        and not row.application.uncertainty_indexes
+                    ]
                 current_errors = errors or [
                     {"reason": "invalid_evidence_contract", "message": str(exc)}
                 ]

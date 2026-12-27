@@ -20,6 +20,9 @@ LINE_POLICY = 4
 WRITE_LINES = """
 Cuando haya authorized_passages, usa exclusivamente esos pasajes para afirmar hechos
 o transcribir el documento. Respeta los límites, condiciones y negaciones de cada fuente.
+Antes de atribuir un título, número de acto o fecha, comprueba que figure en las líneas
+que vas a citar. Si solo consta en la etiqueta del archivo, omite ese dato accesorio
+y conserva lo acreditado. Si el dato es parte de lo pedido, déjalo pendiente de cotejo.
 Cada texto entre comillas, incluidas sus partes separadas por […], debe estar dentro
 de UN pasaje de la fuente citada y en el mismo orden. Nunca completes una oración con
 las líneas vecinas. Si falta el final o una condición esencial, deja la cuestión pendiente.

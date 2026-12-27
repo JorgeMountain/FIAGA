@@ -134,8 +134,9 @@ def _matches_instrument(passages, row, cols):
     )
 
 
-def _matrix_contrast(request, finding, pending, documents):
+def _matrix_contrast(request, finding, pending, documents, sources):
     from .independent_support import secondary_source_ids
+    from .matrix_periods import _difference
     from .tabular_answers import table_paragraphs
     from .tabular_engine import parse_amount
 
@@ -164,6 +165,13 @@ def _matrix_contrast(request, finding, pending, documents):
                     or source.get("extraction_status") != "ready"
                     or meta.get("review_only") or meta.get("partial_extract")
                     or not all(_matches_instrument(documents.get(cid, []), row, cols)
+                               or (cid in sources
+                                   and sources[cid].get("category") == "historical_attachment"
+                                   and sources[cid].get("role") == "historical_evidence"
+                                   and sources[cid].get("provenance_receipt")
+                                   and (sources[cid].get("retrieval_metadata") or {}).get(
+                                       "matrix_period_check")
+                                   and _difference(sources[cid]["quote"], row, cols))
                                for cid in other)):
                 return None
             tables.append(dict(
@@ -329,7 +337,12 @@ def contrast_paragraphs(request, finding, pending, sources, passages, restricted
             != "institutional_locator")
     }
     if finding.get("tabular_result"):
-        return _matrix_contrast(request, finding, pending, documents)
+        return _matrix_contrast(request, finding, pending, documents, sources)
+    from .independent_records import independent_paragraphs
+
+    independent = independent_paragraphs(request, finding, checks, sources, documents, restricted)
+    if independent:
+        return independent
     query = request["description"]
     codes = _secop_ids(query)
     original = " ".join(r.get("quote") or "" for r in request.get("source_refs", []))

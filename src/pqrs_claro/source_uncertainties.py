@@ -23,6 +23,38 @@ class SourceUncertainty(StrictModel):
     required_check: str = Field(min_length=1, max_length=2000)
 
 
+def link_declared_uncertainties(selection):
+    """Invert only the reader's explicit control edges before normal validation.
+
+    Never infer applicability or add a control. Explicit nonempty reverse links
+    are checked as supplied, even when they conflict with the forward links.
+    """
+    if not selection.uncertainties:
+        return selection
+    by_aspect: dict[int, list[int]] = {}
+    by_requirement: dict[str, list[int]] = {}
+    for index, control in enumerate(selection.uncertainties):
+        for aspect in set(control.coverage_indexes):
+            by_aspect.setdefault(aspect, []).append(index)
+        for rid in set(control.requirement_ids):
+            by_requirement.setdefault(rid, []).append(index)
+
+    coverage = []
+    for i, row in enumerate(selection.coverage):
+        app = row.application
+        if app.status == "unresolved" and not app.uncertainty_indexes and i in by_aspect:
+            app = app.model_copy(update={"uncertainty_indexes": by_aspect[i]})
+            row = row.model_copy(update={"application": app})
+        coverage.append(row)
+    checks = []
+    for check in selection.requirement_checks:
+        indexes = by_requirement.get(check.requirement_id)
+        if check.status == "pending" and not check.uncertainty_indexes and indexes:
+            check = check.model_copy(update={"uncertainty_indexes": indexes})
+        checks.append(check)
+    return selection.model_copy(update={"coverage": coverage, "requirement_checks": checks})
+
+
 def validated_uncertainties(selection, request, coverage, supports, requirement_checks):
     """Validate two-way links after scope, role and literal citation validation.
 
