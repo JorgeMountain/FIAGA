@@ -794,6 +794,13 @@ class UnifiedRetriever(DocumentalLane, NormativeLane, TabularLane):
             t_rerank0 = time.perf_counter()
             ai_reranked = False
             if use_ai_reranker and self.reranker is not None and len(fused) > 1:
+                if dossier and self.text_db.is_file():
+                    from .act_passages import reserve_act_passages
+
+                    fused = reserve_act_passages(
+                        self, master_conn, plan.raw_query, dossier, fused, allowed_cols,
+                        case_id, input_sha, limit, max_per_doc,
+                    )
                 final_candidates, ai_reranked = self.reranker.rerank(query, fused, limit=limit)
                 reserved = [c for c in fused if c["retrieval_metadata"].get("coverage_priority")]
                 if reserved:

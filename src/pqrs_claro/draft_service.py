@@ -480,6 +480,12 @@ class DraftService:
                                 "Cambió la procedencia de una cita. Actualiza las fuentes."
                             )
                         extra["provenance_receipt"] = receipt
+                        # El cotejo local necesita esta señal después de volver a leer
+                        # el pasaje. La comprobación sigue exigiendo ambos objetos,
+                        # contraparte y referencia exactas antes de redactar.
+                        if (chunk.get("lane") == "documental"
+                                and metadata.get("matrix_period_check") is True):
+                            extra.setdefault("retrieval_metadata", {})["matrix_period_check"] = True
                     if support.get("tabular_query") and chunk.get("lane") == "tabular":
                         extra["tabular_query"] = support["tabular_query"]
                     if support.get("sap_citation") and chunk.get("lane") == "tabular":

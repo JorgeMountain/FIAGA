@@ -1,7 +1,7 @@
 """Un periodo discrepante requiere dos objetos literales del mismo instrumento."""
 
 import sqlite3
-from contextlib import closing
+from contextlib import closing, nullcontext
 from copy import deepcopy
 from types import SimpleNamespace
 
@@ -11,8 +11,10 @@ from test_contrast_records import _row_dispute
 from pqrs_claro.annexes import _disputed_rows
 from pqrs_claro.contrast_records import matrix_conflicts
 from pqrs_claro.draft_engine import normalize_pending
+from pqrs_claro.draft_service import DraftService
 from pqrs_claro.evidence_partial import evidence_partial
 from pqrs_claro.matrix_periods import _difference, _passage, check_periods
+from pqrs_claro.storage import Conflict
 from pqrs_claro.tabular_answers import _hash
 
 OBJECT = "Coordinar las jornadas formativas y ambientales durante 2022."
@@ -93,6 +95,40 @@ def test_period_check_adds_a_blocking_pair_without_claiming_ai_coverage(tmp_path
     assert set(draft["paragraphs"][-1]["cited_chunk_ids"]) == set(gap["linked_chunk_ids"])
     checked["supports"][-1]["quote"] = TEXT.replace("2021", "2022")
     assert not evidence_partial(request, checked, pending)
+
+
+def test_period_control_survives_verified_rematerialization_for_draft_and_annex(tmp_path):
+    request, finding = _input()
+    lib = _library(tmp_path, finding["supports"][0])
+    checked = check_periods(lib, request, finding, "input")
+    # La biblioteca solo devuelve líneas y metadatos originales, sin señales del lector.
+    chunks = deepcopy(checked["supports"])
+    for source in chunks:
+        for key in ("role", "tabular_query", "retrieval_metadata", "provenance_receipt"):
+            source.pop(key, None)
+    lib.lock = nullcontext()
+    lib.snapshot = lambda *a, **kw: ([], chunks)
+    case = dict(status="confirmed", version=1, identification={"requests": [request]})
+    service = SimpleNamespace(
+        library=lib, cases=SimpleNamespace(original=lambda _: None),
+        _current=lambda _: (case, {"results": [checked]}, "version", True),
+    )
+
+    def read():
+        _, _, rows, _, _ = DraftService._inputs_with_chunks(service, request["case_id"], 1)
+        return rows[request["id"]]
+
+    current = read()
+    pending = normalize_pending(request, current, [])
+    row = dict(request_snapshot=request, pending=pending, available_supports=current["supports"])
+    state = DraftService._draft_option(row, current)
+    assert "discrepancia" in state["draft"]["paragraphs"][1]["text"]
+    assert _disputed_rows(row, current["supports"][0]) == (12,)
+    lib.provenance_receipt = lambda *_: None
+    with pytest.raises(Conflict, match="procedencia"):
+        read()
+    checked["supports"][-1].pop("provenance_receipt")
+    assert not DraftService._draft_option(row, read())
 
 
 @pytest.mark.parametrize("old,new", [
