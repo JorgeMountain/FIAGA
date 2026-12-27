@@ -883,11 +883,13 @@ def test_saved_human_verifications_stay_compatible_with_master_fingerprint(tmp_p
         event="confirmed",
     )
 
-    # Exact fingerprint format produced by master (no allowed_collection_ids, no reference_date).
+    # Reconstruct the legacy request, before scope and receipt metadata were added.
     req = build_source_requests(case)[0]
     assert req["reference_date"] == "2026-05-15"
+    assert req["recorded_receipt_date"] == "2026-05-15"
     req_master = {
-        k: v for k, v in req.items() if k not in {"allowed_collection_ids", "reference_date"}
+        k: v for k, v in req.items()
+        if k not in {"allowed_collection_ids", "reference_date", "recorded_receipt_date"}
     }
     master_fp = digest({"original": case["sha256"], "request": req_master, "related": []})
     assert request_fingerprint(case, "P1") == master_fp
@@ -934,6 +936,7 @@ def test_saved_human_verifications_stay_compatible_with_master_fingerprint(tmp_p
         receipt={"received_date": "2026-09-15"},
         event="updated_receipt",
     )
+    assert build_source_requests(updated_case)[0]["recorded_receipt_date"] == "2026-09-15"
     assert request_fingerprint(updated_case, "P1") == master_fp
     listed_after = verifications.list(updated_case["id"])["applications"]
     assert listed_after[0]["active"] is True
