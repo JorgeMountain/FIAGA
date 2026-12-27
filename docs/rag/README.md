@@ -14,4 +14,16 @@ Para reproducir un problema sin documentos reales, empieza por el [banco de prue
 
 La [decisión sobre GraphRAG](INFORME_GRAPHRAG_FIAGA.md) pospone el índice adicional. Consulta la [auditoría de enlaces](../evaluaciones/ENLACES_EXISTENTES.md) y los [resultados de atribución y latencia](../evaluaciones/ATRIBUCION_Y_LATENCIA.md).
 
+## Cómo interpretar una búsqueda adicional
+
+Cuando se pide una copia contractual, FIAGA intenta recuperar el encabezado, la referencia y el objeto. Los enlaces del índice existente permiten consultar hasta tres piezas complementarias con funciones distintas, como una modificación, un informe o un plan. La relación es una pista. Cada hecho requiere cotejo contra las líneas de su propia fuente. Si ningún rol autorizado permite acreditar la entrega, la lectura ordinaria de contenido excluye ese uso del esquema y conserva las verificaciones por inciso.
+
+En cada punto, `directed_search.attempts` indica cuántas rondas adicionales se intentaron. `directed_search.stop` explica el cierre en esa etapa. Otros controles posteriores pueden dejar pendientes. Las entradas de `second_search.rounds` muestran la vía, duración en milisegundos y resultados de cada intento.
+
+- `local_literal` usa una referencia inequívoca de la petición o de líneas citadas que coincida con el vacío. Recupera localmente y selecciona hasta cuatro pasajes nuevos por ronda. No lanza consultas a SECOP ni envía la consulta al planificador o al reordenador de IA. Cuando existen pasajes pertinentes, el lector puede volver a evaluarlos.
+- `no_new_candidates` indica que ningún fragmento adicional pasó los filtros. No se repite la lectura en esa ronda.
+- `retained` conserva la evaluación previa cuando no se puede demostrar que se mantienen las citas, los controles y la cobertura. `no_progress` detiene la expansión cuando no aparecen soportes o incisos adicionales.
+
+Para incorporar un respaldo de una dependencia, consulta la [guía de entradas por expediente](../integraciones/ENTRADAS_POR_EXPEDIENTE.md).
+
 [Documentación](../README.md) · [Fuentes externas](../integraciones/README.md) · [Modelo de datos](../bases-de-datos/MODELO.md)

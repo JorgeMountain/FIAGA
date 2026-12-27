@@ -21,6 +21,7 @@ from .draft_service import DraftService
 from .evidence_api import evidence_router
 from .external_api import external_router
 from .external_connectors import default_connectors
+from .external_feeds import ExternalFeeds
 from .extraction import PDFExtractor
 from .gmail_api import gmail_router
 from .gmail_service import GmailService
@@ -335,6 +336,7 @@ def create_app(
         proposals, offices_service, reviews_service, gmail, library,
         verifications, initial_review, preanalysis, pool_jobs,
     )
+    preparation.external_inputs = ExternalFeeds(store, library, lifecycle_services[1:])
     app.include_router(management_router(management, service, lifecycle_services))
     app.include_router(work_sessions_router(store.work_sessions))
     app.include_router(lifecycle_router(store, lifecycle_services))

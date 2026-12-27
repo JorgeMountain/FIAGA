@@ -63,10 +63,10 @@ from .storage import Conflict, now
 
 SOURCE_ANALYSIS_VERSION = 39
 # Version the prompt, schema and validation policy used by a reader checkpoint.
-SOURCE_READER_POLICY_VERSION = 21
+SOURCE_READER_POLICY_VERSION = 22
 # Compatibilidad solo para visualizar resultados terminados. Una política
 # futura debe confirmar expresamente que conserva el contrato de lectura.
-_SAVED_READER_POLICIES = (17, 18, 19, 20, 21)
+_SAVED_READER_POLICIES = (17, 18, 19, 20, 21, 22)
 # Only searches whose catalog includes a bounded edition depend on this policy.
 VALIDITY_PERIOD_POLICY_VERSION = 2
 INTERACTIVE_SEMANTIC_BUDGET_SECONDS = 15
@@ -1395,7 +1395,7 @@ class SourceService:
             if sector_labels is None:
                 sector_labels = self.library.sector_labels(case["id"])
 
-            def locate(request, followup=None):
+            def locate(request, followup=None, *, local_only=False):
                 check_scope()
                 with operation("library.retrieve", request_id=request["id"]):
                     selected = retrieve(
@@ -1404,6 +1404,8 @@ class SourceService:
                         **({"followup": followup} if followup else {}),
                     )
                 check_scope()
+                if local_only:
+                    return [row for row in selected if not is_constancia(row)]
                 ids = set(contract_ids(request_text(request)))
                 selected = [row for row in selected if not is_constancia(row)
                             or ids.intersection(contract_ids(row.get("title", "")))]
@@ -1458,6 +1460,7 @@ class SourceService:
                         lambda req, chunks: enriched(req, batch.get(req, chunks)),
                         assessor, saver, prior_config=prior_config,
                         followup=lambda req, query: enriched(req, batch.followup(req, query)),
+                        local_followup=lambda req, q: batch.followup(req, q, local_only=True),
                         review_external=secop.review, field_preview=fields.preview,
                         field_filter=fields.filter_followup,
                         check_scope=check_scope,

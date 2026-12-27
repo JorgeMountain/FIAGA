@@ -30,7 +30,7 @@ from .secop_listing import confirmed_receipt
 from .secop_preparation import AutomaticSecop, _references, is_constancia, request_text
 from .source_assessment import OpenAISourceAssessor, assessment_options
 from .source_context import build_source_requests
-from .source_graph import build_source_graph
+from .source_graph import build_source_graph, review_saved_sources
 from .source_library import digest
 from .source_search import retrieve
 from .source_search_audit import CatalogInventory
@@ -111,7 +111,8 @@ def _source_result(finding):
         "sources": [{k: src[k] for k in fields if k in src} for src in finding["supports"]],
         "source_status": finding["status"], "source_summary": finding.get("summary") or "",
         **_secop_result(finding),
-        **{k: finding[k] for k in ("field_review", "second_search") if finding.get(k)},
+        **{k: finding[k] for k in ("field_review", "second_search", "directed_search")
+           if finding.get(k)},
         **({"secondary_source_checks": finding["secondary_source_checks"]}
            if finding.get("secondary_source_checks") else {}),
     }
@@ -281,7 +282,7 @@ class PoolDrafts:
             for rid, queries in secop.pending().items():
                 report_step("secop_pending", queries, rid)
 
-            def locate(request, followup=None):
+            def locate(request, followup=None, *, local_only=False):
                 check_scope()
                 selected = retrieve(
                     request, chunks, index=search, semantic=semantic, sector_labels=sector_labels,
@@ -291,7 +292,8 @@ class PoolDrafts:
                 # Las constancias históricas del caso pueden pertenecer a otro punto.
                 # Solo la consulta de esta preparación puede aportar una ficha al lector.
                 selected = [row for row in selected if not is_constancia(row)]
-                secop.discover(request, selected, followup)
+                if not local_only:
+                    secop.discover(request, selected, followup)
                 return selected
 
             def enriched(request, selected):
@@ -317,6 +319,7 @@ class PoolDrafts:
                 lambda req, rows: enriched(req, batch.get(req, rows)),
                 assessor, read_saver, check_scope=check_scope,
                 followup=lambda req, query: enriched(req, batch.followup(req, query)),
+                local_followup=lambda req, query: batch.followup(req, query, local_only=True),
                 review_external=secop.review, field_preview=fields.preview,
                 field_filter=fields.filter_followup,
                 independent_ocr_read=self.settings.independent_ocr_read)
@@ -360,9 +363,7 @@ class PoolDrafts:
                             raise DomainError(
                                 "La búsqueda de fuentes falló. Reintenta el preanálisis.")
                         if not refresh:
-                            # Una comprobación solicitada por el lector puede estar
-                            # en un checkpoint sin una referencia en la pregunta.
-                            secop.review(request, finding)
+                            review_saved_sources(secop.review, request, finding)
                     else:
                         finding = {"request_id": request["id"], "status": "no_matches",
                                    "summary": "La biblioteca vinculada no contiene texto "

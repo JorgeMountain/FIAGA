@@ -14,7 +14,7 @@ from pathlib import Path
 from .corpus_entities import fold_ascii
 from .corpus_vectors import _stamp
 from .dossier_links import _ELIGIBLE, _eligible_location, _literal, _read_block
-from .retrieval_local import _CUTOFF, _iso, _labelled_date
+from .retrieval_local import _CUTOFF, _EFFECTIVE, _SIGNED, _iso, _labelled_date
 
 FILENAME = "document_links.sqlite"
 VERSION = 1
@@ -120,11 +120,27 @@ _ATTACHMENTS = re.compile(
     r"informe|soportes?|comprobantes?|facturas?|pago|giro|desembolso|adjuntos?|correo)\b"
 )
 _APPOINTMENT = re.compile(r"\b(?:posesion|posesiona|encarg\w+|renuncia|remover|retiro|revocar)\b")
+_COPY_ROLES = {
+    "modification": re.compile(r"\b(?:otrosi|otro si|adicion|prorroga|modificacion)\b"),
+    "report": re.compile(r"\binforme\b"),
+    "plan": re.compile(r"\bplan (?:de )?actividades\b"),
+    "start": re.compile(r"\bacta (?:de )?(?:inicio|iniciacion)\b"),
+    "settlement": re.compile(r"\bacta (?:de )?(?:terminacion y )?liquidacion\b"),
+}
+
+
+def _conflicting_code(text, expected):
+    # keys() omite todos los códigos al encontrar dos distintos en un bloque.
+    # La clave del curso que sobreviva no debe rehabilitar una pieza ambigua.
+    identifiers = _CODE.findall(fold_ascii(text).lower().replace("_", " "))
+    return any(("code", hashlib.sha256(code.encode()).hexdigest()) not in expected
+               for code in identifiers)
 
 
 def _anchors(query, candidates):
     """No convertir una mención incidental, una fila ni un ejemplo en consulta."""
     wanted = {}
+    copies = {}
     text = fold_ascii(query).lower()
     if _EVALUATION.search(text) or _ATTACHMENTS.search(text):
         for key in sorted(keys(query)):
@@ -137,23 +153,50 @@ def _anchors(query, candidates):
             for key in keys(cand["quote"]):
                 if key[0] == "act":
                     wanted[key] = "appointment"
-        elif meta.get("doc_family") == "contract_record" and _ATTACHMENTS.search(text):
-            for key in sorted(keys(cand["quote"])):
-                if key[0] in {"code", "course"}:
-                    wanted[key] = "copy"
+        elif (
+            meta.get("doc_family") == "contract_record" and _ATTACHMENTS.search(text)
+            and not meta.get("related_key") and cand.get("source_id")
+        ):
+            copies.setdefault(cand["source_id"], []).append(cand)
+    # No mezclar las claves de dos posibles originales ni encadenar las de un anexo.
+    if len(copies) == 1:
+        original = next(iter(copies.values()))
+        refs = {key for c in original for key in keys(c["quote"]) if key[0] in {"code", "course"}}
+        if (
+            all(k[0] == "course" and k in refs and why == "explicit" for k, why in wanted.items())
+            and len({kind for kind, _ in refs}) == len(refs)
+            and not any(_conflicting_code(c.get("title", "") + " " + c["quote"], refs)
+                        for c in original)
+        ):
+            wanted.update(dict.fromkeys(sorted(refs), "copy"))
     return wanted
 
 
 def _read_links(db, wanted):
+    expected = {kind: ref for kind, ref in wanted}
     for key, why in list(wanted.items())[:6]:
         # Una referencia masiva no autoriza elegir arbitrariamente el primer documento.
         rows = db.execute(
             "SELECT doc,sha,block,literal FROM links WHERE kind=? AND ref=? LIMIT 33", key
         ).fetchall()
-        if len(rows) > 32:
+        if not rows or len(rows) > 32:
             continue
+        incompatible = set()
+        if why == "copy":
+            # Un curso puede repetirse en contratos distintos. Comprobar también
+            # las claves indexadas en otras páginas, en un solo lote acotado.
+            placeholders = ",".join("?" for _ in rows)
+            others = db.execute(
+                f"SELECT doc,kind,ref FROM links WHERE doc IN ({placeholders}) "
+                "AND kind IN ('code','course')",
+                [r[0] for r in rows],
+            )
+            incompatible = {
+                doc for doc, kind, ref in others if kind in expected and expected[kind] != ref
+            }
         for row in rows:
-            yield key, why, *row
+            if row[0] not in incompatible:
+                yield key, why, *row
 
 
 def _relevant(why, meta, quote):
@@ -162,16 +205,34 @@ def _relevant(why, meta, quote):
         return meta["doc_family"] == "institutional_act" and _APPOINTMENT.search(text)
     if why == "evaluation":
         return _EVALUATION.search(text)
-    if why == "copy":
-        return meta["doc_family"] != "contract_record" and _ATTACHMENTS.search(text)
     return _ATTACHMENTS.search(text)
 
 
-def _related_blocks(text, links, allowed, query, cutoff):
+def _copy_role(doc, quote, kind):
+    """El título o encabezado orienta la lectura. Nunca acredita el vínculo o la firma."""
+    title = fold_ascii(doc["title"]).lower().replace("_", " ")
+    heading = " ".join(fold_ascii(quote[:120]).lower().split())
+    for role, pattern in _COPY_ROLES.items():
+        if pattern.search(title) or pattern.match(heading):
+            # El objeto por sí solo sirve para localizar planes, no otrosíes ni informes.
+            return role if kind == "code" or role == "plan" else None
+    return None
+
+
+def _after_cutoff(row, cutoff):
+    if not cutoff:
+        return False
+    page = fold_ascii(row["literal_text"]).lower()
+    return any((_labelled_date(pattern, page) or "") > cutoff for pattern in (_SIGNED, _EFFECTIVE))
+
+
+def _related_blocks(text, links, allowed, query, cutoff, wanted):
     bids = {}
+    roles = {}
     selected = set()
     numbers = set(re.findall(r"\b\d{2,3}\b", query))
     counts = Counter(row[2] for row in links)
+    requested = fold_ascii(query).lower()
 
     def priority(row):
         # Una referencia más específica y el rótulo ordenan, nunca prueban una firma.
@@ -185,10 +246,11 @@ def _related_blocks(text, links, allowed, query, cutoff):
             did,
         )
 
+    ranked = []
     for key, why, did, sha, bid, literal in sorted(links, key=priority):
         doc = allowed.get(did)
         if (
-            not doc or doc["sha256"] != sha or doc["case_id"] or did in selected
+            not doc or doc["sha256"] != sha or doc["case_id"]
             or doc["lane"] != "documental" or doc["doc_family"] == "institutional_locator"
         ):
             continue
@@ -198,11 +260,38 @@ def _related_blocks(text, links, allowed, query, cutoff):
             continue
         row = _read_block(text, bid, did, sha)
         quote = _literal(row) if row and row["literal_sha256"] == literal else ""
-        if not quote or key not in keys(quote) or not _relevant(why, doc, quote):
+        if not quote or key not in (refs := keys(quote)):
+            continue
+        if why != "copy":
+            if did not in selected and _relevant(why, doc, quote):
+                bids[bid] = key[0]
+                selected.add(did)
+                if len(selected) == 3:
+                    break
+            continue
+        role = _copy_role(doc, quote, key[0])
+        if (
+            not role or _after_cutoff(row, cutoff)
+            or _conflicting_code(doc["title"] + " " + quote, wanted)
+        ):
+            continue
+        # Una sola reserva por función documental. Desempatar por la presencia
+        # literal del código y el objeto juntos antes de elegir entre versiones.
+        order = (
+            not _COPY_ROLES[role].search(requested),
+            tuple(_COPY_ROLES).index(role),
+            bool(doc["needs_review"] or row["needs_review"]),
+            -sum(k in {"code", "course"} for k, _ in refs),
+        )
+        ranked.append((order, key, role, did, sha, bid))
+
+    for _, key, role, did, sha, bid in sorted(ranked, key=lambda r: r[0]):
+        if did in selected or role in roles.values():
             continue
         bids[bid] = key[0]
         selected.add(did)
-        if why == "copy" and key[0] == "course" and numbers:
+        roles[did] = role
+        if role == "plan" and key[0] == "course" and numbers:
             # Contrastar también la cantidad solicitada en el plan, no solo el rótulo.
             for block, body in text.execute(
                 "SELECT block_id,clean_text FROM document_blocks "
@@ -215,14 +304,15 @@ def _related_blocks(text, links, allowed, query, cutoff):
                     r"\b(?:graduados|beneficiarios|participantes|estudiantes|horas)\b", body, re.I
                 ):
                     detail = _read_block(text, block, did, sha)
-                    if detail and _literal(detail):
+                    if (
+                        detail and (quote := _literal(detail)) and not _after_cutoff(detail, cutoff)
+                        and not _conflicting_code(quote, wanted)
+                    ):
                         bids[block] = "course_detail"
                         break
-            if "course_detail" in bids.values():
-                break
-        if len(bids) >= 3:
+        if len(selected) >= 3:
             break
-    return bids
+    return bids, roles
 
 
 def related(engine, master, query, candidates, scope, case_id, input_sha, date, dossier):
@@ -238,6 +328,11 @@ def related(engine, master, query, candidates, scope, case_id, input_sha, date, 
             links = list(_read_links(db, wanted))
     except sqlite3.Error:
         return []  # Índice auxiliar ausente o ilegible, mantener la búsqueda ordinaria.
+    if "copy" in wanted.values():
+        originals = {
+            c["source_id"] for c in candidates if c["retrieval_metadata"].get("coverage_priority")
+        }
+        links = [row for row in links if row[2] not in originals]
     if not links:
         return []
     allowed = engine._authorize_doc_ids(
@@ -246,7 +341,7 @@ def related(engine, master, query, candidates, scope, case_id, input_sha, date, 
     )
     cutoff = _labelled_date(_CUTOFF, fold_ascii(query).lower()) or _iso(date)
     with closing(engine._open_text()) as text:
-        bids = _related_blocks(text, links, allowed, query, cutoff)
+        bids, roles = _related_blocks(text, links, allowed, query, cutoff, wanted)
         if not bids:
             return []
         items = engine._materialize_blocks(
@@ -255,4 +350,6 @@ def related(engine, master, query, candidates, scope, case_id, input_sha, date, 
         )
         for item in items:
             item["retrieval_metadata"]["related_key"] = "literal"
+            if role := roles.get(item["source_id"]):
+                item["retrieval_metadata"]["related_role"] = role
         return items

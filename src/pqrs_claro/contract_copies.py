@@ -85,8 +85,16 @@ def _passages(db, doc, phrase, other, cutoff):
     hits, context = max(matched, key=lambda item: item[0])
     if not hits:
         return []
-    ids = [blocks[0][0], context]
     code = next((r["block_id"] for r in rows[:8] if _CODE.search(r["clean_text"])), None)
+    if code and context in {blocks[0][0], code}:
+        # Si las dos pistas ya están en el encabezado, aprovechar la reserva
+        # libre para el objeto que concuerda con la petición y sus localizadores.
+        context = next(
+            (bid for bid, body in blocks[1:8] if bid != code
+             and "objeto" in body.split() and set(body.split()).intersection(other)),
+            context,
+        )
+    ids = [blocks[0][0], context]
     if code:
         ids.append(code)
     return list(dict.fromkeys(ids))

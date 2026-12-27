@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Callable
 from typing import Any, Protocol, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
-from .directed_search import _covered, followup_query, supplement
+from .directed_search import _covered, followup_query, local_probe, supplement
 from .independent_support import assess_with_independent_support
 from .performance_metrics import operation
 from .source_library import digest
@@ -30,11 +31,19 @@ class SourceState(TypedDict, total=False):
     field_digest: str
 
 
+def review_saved_sources(review_external, request, finding):
+    """Reanudar el contraste externo, sin exponer nuevos soportes de una ronda local."""
+    rounds = (finding.get("second_search") or {}).get("rounds", [])
+    if not any(r.get("strategy") == "local_literal" and r.get("added_supports") for r in rounds):
+        review_external(request, finding)
+
+
 def build_source_graph(
     retriever: Callable[..., list[dict]], assessor: SourceAssessor, checkpointer: Any,
     *, prior_config=None, check_scope: Callable[[], None] | None = None,
     independent_ocr_read: bool = True,
     followup=None,
+    local_followup=None,
     review_external=None,
     field_preview=None,
     field_filter=None,
@@ -83,9 +92,11 @@ def build_source_graph(
         request, finding = state["request"], state["finding"]
         if check_scope:
             check_scope()
-        external = review_external(request, finding) if review_external else []
         if finding.get("second_search"):
+            if review_external:
+                review_saved_sources(review_external, request, finding)
             return {"finding": finding}
+        external = review_external(request, finding) if review_external else []
 
         # El estado de recuperación inicial se conserva para comparar checkpoints.
         # Cada ronda usa todos los soportes aceptados por la lectura anterior.
@@ -93,44 +104,71 @@ def build_source_graph(
         seen = {c["chunk_id"] for c in candidates}
         rounds = []
         queries = set()
+        stop = "round_limit"
+        local_only = False
         for number in (2, 3):
             feedback = field_preview(request, finding) if field_preview else None
             query = (followup_query(request, finding, feedback=feedback)
-                     if followup is not None else None)
+                     if followup is not None and not local_only else None)
+            probe = None
+            if not query and not external and local_followup is not None:
+                probe, reason = local_probe(request, finding, feedback)
+                if not probe:
+                    stop = reason
+                    break
+                # La suplencia y cualquier ronda derivada permanecen en el corpus local.
+                local_only = True
+                query = probe.query
             fingerprint = frozenset((query or "").casefold().split())
             if fingerprint in queries:
-                query = None
-            if number == 3 and not query:
+                stop = "repeated_query"
                 break
-            if not query and not external:
+            if not query and (not external or number == 3):
+                stop = "no_new_query"
                 break
             queries.add(fingerprint)
+            stats = {"strategy": "local_literal" if probe else "directed" if query else "external"}
 
             def directed(req, text, context=feedback):
-                rows = followup(req, text)
-                return field_filter(req, context, rows) if field_filter else rows
+                rows = (local_followup if probe else followup)(req, text)
+                stats["returned_candidates"] = len(rows)
+                if field_filter:
+                    rows = field_filter(req, context, rows)
+                if probe:
+                    rows = probe.select(req, rows, candidates, seen)
+                stats["matched_candidates"] = len(rows)
+                return rows
 
             accepted = []
             before = _covered(finding)
             stage = "sources.second_search" if number == 2 else "sources.third_search"
+            started = time.monotonic()
             with operation(stage, request_id=request["id"]):
                 finding = supplement(
                     request, finding, candidates, query, directed, read, check_scope,
-                    external=external, accepted=accepted, seen=seen,
+                    external=external, accepted=accepted, seen=seen, local=local_only,
                 )
             trace = finding["second_search"]
             gained = len(_covered(finding) - before)
-            rounds.append(dict(number=number, newly_covered=gained, **trace))
-            external = review_external(request, finding) if review_external else []
-            if (
-                trace["status"] != "completed" or not (trace["added_supports"] or gained)
-                or finding.get("status") != "needs_evidence"
-            ):
+            elapsed = round((time.monotonic() - started) * 1000)
+            rounds.append(dict(number=number, newly_covered=gained, ms=elapsed, **stats, **trace))
+            external = (review_external(request, finding)
+                        if review_external and not local_only else [])
+            if trace["status"] != "completed":
+                stop = trace["status"]
+                break
+            if not (trace["added_supports"] or gained):
+                stop = "no_progress"
+                break
+            if finding.get("status") != "needs_evidence":
+                stop = "not_pending"
                 break
             candidates = accepted
             seen.update(c["chunk_id"] for c in accepted)
             if check_scope:
                 check_scope()
+        if local_followup is not None:
+            finding = {**finding, "directed_search": {"attempts": len(rounds), "stop": stop}}
         if rounds:
             finding["second_search"] = {
                 "status": rounds[-1]["status"],

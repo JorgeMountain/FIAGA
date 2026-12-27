@@ -155,6 +155,8 @@ El comando de comparación resume las diferencias. `check_traces` exige igualdad
 
 ## Entradas incrementales
 
+La biblioteca de un expediente ya admite [altas desde exportaciones locales de OnBase y OTRS](../integraciones/ENTRADAS_POR_EXPEDIENTE.md). El procedimiento siguiente se refiere al corpus institucional y a una posible conexión futura a la API de OTRS.
+
 Separar las entradas privadas por conector y lote bajo `D:/FIAGA/datos/entradas/`. Mantener fuera del corpus activo los estados, manifiestos y pendientes. Cada alta aprobada se preparará en una generación aislada, con controles de alcance, procedencia y publicación equivalentes. Las nuevas fuentes se identifican por sistema e identificador estable.
 
 - **OnBase.** [El reconciliador existente](../../scripts/onbase_delta.py) recibe una exportación local con `documentos.jsonl` y PDF. Cada fila requiere `sha256`, `pedido` de diez dígitos, `codigo` y `formato` PDF o PDF/A. Ejecutar `python -m scripts.onbase_delta --export $exportacion --corpus $activo --output $pendientes` con un destino privado nuevo fuera de la exportación, el repositorio y el corpus. Revisar `resumen.json` y `pendientes.json`. Distinguir vínculos previos, coincidencias por revisar, archivos faltantes y PDF nuevos. El comando prepara la revisión sin incorporar documentos.

@@ -11,6 +11,8 @@ La unidad evaluada en la búsqueda es el pasaje o la referencia anotada. Una cit
 
 ## Informes y protocolos
 
+- [Cinco PQRS con vínculos y rondas dirigidas](PQRS_VINCULOS_Y_RONDAS.md). Compara las citas y los tiempos con la referencia habitual y separa la validación de OnBase y OTRS del piloto.
+
 - [Evolución del corpus y resultados de cada ola](corpus/README.md). Incluye el tablero HTML y los informes numéricos.
 - [Cierre de estabilización](CIERRE_ESTABILIZACION.md). Requisitos del catálogo y diagnóstico del piloto.
 - [Perfil de latencia y resultados comparados](LATENCIA_IA.md). Tiempos, consumo, cobertura y condiciones de activación.

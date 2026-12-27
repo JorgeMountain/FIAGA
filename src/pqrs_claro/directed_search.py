@@ -1,9 +1,13 @@
 """Ampliaciones limitadas a vacíos con pistas distintas en originales verificados."""
 
 import re
+from collections import Counter
+from dataclasses import dataclass
 
+from .document_links import _CODE, _CONTRACT
+from .external_connectors import _strip_contacts
 from .secop_preparation import _references, contract_ids, request_text
-from .source_scope import _plain_lexical_text
+from .source_scope import _plain_lexical_text, source_in_scope
 
 _DOCUMENT = re.compile(
     r"\b(?:otrosi(?:es)?|adicion(?:es)?|modificacion(?:es)?|prorrogas?|"
@@ -16,6 +20,105 @@ _NORM = re.compile(
     r"\b(ley|acuerdo(?: superior| academico)?|decreto|resolucion(?: rectoral| decanal)?)"
     r"\s+(?:(?:no\.?|n[º°]|numero)\s*)?(\d{1,6})(?:\s+de\s+(\d{4}))?\b"
 )
+_RECORD = re.compile(
+    r"\b(?:evaluacion|calificacion|factura|comprobante|egreso|certificacion|"
+    r"resolucion|nombramiento|posesion|informe|anexo)\b"
+)
+_SEARCHABLE = {"source_identity", "search_incomplete", "document_search",
+               "specific_gap", "fact_confirmation"}
+
+
+def _literal_refs(text):
+    # Misma gramática que document_links. Contar también referencias en conflicto,
+    # que el índice omite. Una cifra sin rótulo nunca identifica un contrato.
+    plain = " ".join(_plain_lexical_text(_strip_contacts(text)).split())
+    plain = re.sub(r"\bn\.\s*o\b", "no", plain)
+    return {*_CODE.findall(plain), *_CONTRACT.findall(plain)}
+
+
+def _eligible(request, source):
+    meta = source.get("retrieval_metadata") or {}
+    return (
+        source_in_scope(request, source)
+        and source.get("category") in {"case_evidence", "historical_attachment"}
+        and source.get("is_latest", True)
+        and "superseded" not in (source.get("validity"), meta.get("catalog_validity"))
+        and not any(source.get(k) for k in ("needs_review", "sheet_name", "tabular_query"))
+        and not (meta.get("review_only") or meta.get("row_example"))
+    )
+
+
+@dataclass(frozen=True)
+class LocalProbe:
+    """Una pista local no acredita identidad ni autoriza una consulta externa."""
+
+    anchor: str
+    hints: tuple[str, ...]
+
+    @property
+    def query(self):
+        key = f"contrato {self.anchor}" if self.anchor.isdigit() else self.anchor
+        return " ".join((key, *self.hints))
+
+    def select(self, request, rows, candidates, seen):
+        quotes = {" ".join(r.get("quote", "").split()) for r in candidates}
+        selected = []
+        for row in rows:
+            if row["chunk_id"] in seen or not _eligible(request, row):
+                continue
+            quote = " ".join(row.get("quote", "").split())
+            if quote in quotes or _literal_refs(quote) != {self.anchor}:
+                continue
+            if set(s.casefold() for s in _references(quote)) - {self.anchor}:
+                continue
+            plain = _plain_lexical_text(quote)
+            if self.hints and not {*_DOCUMENT.findall(plain), *_RECORD.findall(plain)}.intersection(
+                self.hints
+            ):
+                continue
+            selected.append(row)
+            quotes.add(quote)
+            if len(selected) == 4:
+                break
+        return selected
+
+
+def local_probe(request, finding, feedback=None):
+    """Solo la propia petición o una cita por líneas pueden proporcionar la clave."""
+    if finding.get("status") not in {"needs_evidence", "no_matches"}:
+        return None, "not_pending"
+    if (feedback or {}).get("matrix"):
+        return None, "matrix_requires_link"
+    gaps = [
+        gap for gap in finding.get("missing", [])
+        if gap.get("stage", "evidence") == "evidence" and gap.get("basis") != "metadata_only"
+        and gap.get("reason_code") in _SEARCHABLE
+    ]
+    if not gaps:
+        return None, "no_searchable_gap"
+    gap_text = "\n".join(str(g.get(k) or "") for g in gaps
+                         for k in ("description", "why_unresolved", "affected_claim"))
+    mentioned = _literal_refs(gap_text)
+    original = "\n".join(r.get("quote") or "" for r in request.get("source_refs", []))
+    own = original.strip() or request.get("description", "")
+    refs = _literal_refs(own)
+    if not refs and mentioned:
+        from .claim_grounding import _passages
+
+        sources = {s["chunk_id"]: s for s in finding.get("supports", []) if _eligible(request, s)}
+        for _, passage in _passages(finding, sources):
+            if passage["use"] not in {"manual", "written_fact"}:
+                refs.update(_literal_refs(passage["text"]))
+    if not refs:
+        return None, "no_literal_anchor"
+    if (len(refs | mentioned) != 1 or contract_ids(own)
+            or {s.casefold() for s in _references(own)} - refs):
+        return None, "ambiguous_reference"
+    plain = _plain_lexical_text(gap_text)
+    hints = tuple(dict.fromkeys([*_DOCUMENT.findall(plain), *_RECORD.findall(plain)]))[:3]
+    if not hints and not any(g.get("reason_code") == "source_identity" for g in gaps):
+        return None, "no_document_hint"
+    return LocalProbe(refs.pop(), hints), "local_literal"
 
 
 def _keys(text):
@@ -130,18 +233,60 @@ def _covered(finding):
     }
 
 
+def _citations(finding):
+    """La relectura puede reordenar aspectos, pero no mover líneas ni su atribución."""
+    summary = finding.get("sufficiency") or {}
+    aspects = summary.get("coverage", [])
+    result = Counter()
+    for loc in finding.get("citation_locations", []):
+        key = tuple(loc.get(k) for k in (
+            "kind", "chunk_id", "source_id", "page", "chunk_line_start", "chunk_line_end",
+            "passage_line_start", "passage_line_end",
+        ))
+        result[key] += 1
+        if loc.get("kind") == "coverage":
+            i = loc["aspect_index"]
+            aspect = aspects[i]
+            quote = aspect["citations"][loc["citation_index"]]["quote"]
+            key += (aspect.get("use"), quote)
+            result[key] += 1
+            for check in summary.get("requirement_checks", []):
+                if i in check.get("coverage_indexes", []):
+                    result[key + (check["requirement_id"],)] += 1
+    return result
+
+
+def _controls(finding):
+    # Un localizador adicional no resuelve por sí solo contradicciones, identidad,
+    # atribución, vigencia ni verificaciones independientes.
+    controls = Counter()
+    for item in finding.get("checks") or finding.get("missing", []):
+        if (item.get("blocks_approval") and item.get("reason_code") not in
+                {"search_incomplete", "document_search", "specific_gap"}):
+            controls[(item.get("reason_code"), item.get("basis"), item.get("stage"),
+                      tuple(sorted(item.get("linked_chunk_ids", []))))] += 1
+    for item in (finding.get("sufficiency") or {}).get("uncertainties", []):
+        controls[(item.get("basis"), tuple(sorted(item.get("requirement_ids", []))))] += 1
+    return controls
+
+
 def supplement(
     request, first, candidates, query, retrieve, assess, check_scope, *,
-    external=(), accepted=None, seen=(),
+    external=(), accepted=None, seen=(), local=False,
 ):
     trace = {"status": "no_new_candidates", "added_candidates": 0, "added_supports": 0}
     retained = {**first, "second_search": trace}
     try:
+        if check_scope:
+            check_scope()
         extra = retrieve(request, query) if query else []
+        if check_scope:
+            check_scope()
         old = {r["chunk_id"] for r in candidates}
         # La búsqueda local puede incluir la misma constancia que encontró el lector.
         by_chunk = {r["chunk_id"]: r for r in [*(external or ()), *extra]}
-        new = [r for key, r in by_chunk.items() if key not in old and key not in seen]
+        new = [r for key, r in by_chunk.items()
+               if key not in old and key not in seen and source_in_scope(request, r)]
         if not new:
             return retained
         protected = {r["chunk_id"] for r in first.get("supports", [])}
@@ -151,6 +296,9 @@ def supplement(
             return retained
         rest = [r for r in candidates if r["chunk_id"] not in protected]
         merged = (keep + new + rest)[:24]
+        if not all(source_in_scope(request, r) for r in merged):
+            trace["status"] = "retained"
+            return retained
         trace["added_candidates"] = sum(r["chunk_id"] not in old for r in merged)
         if check_scope:
             check_scope()
@@ -159,14 +307,20 @@ def supplement(
             check_scope()
         chosen = {s["chunk_id"]: s for s in updated.get("supports", [])}
         if (
-            updated.get("status") == "error"
+            updated.get("status") not in {"needs_evidence", "no_matches", "references_found"}
+            or (local and not (chosen.keys() - old))
             or not _covered(first) <= _covered(updated)
             or not protected <= chosen.keys()
             or not chosen.keys() <= {c["chunk_id"] for c in merged}
+            or not _citations(first) <= _citations(updated)
+            or not _controls(first) <= _controls(updated)
+            or any(item not in updated.get(k, []) for k in (
+                "verifications", "independent_verifications", "independent_read_conflicts"
+            ) for item in first.get(k, []))
             or any(
                 prior.get(k) != chosen[prior["chunk_id"]].get(k)
                 for prior in first.get("supports", [])
-                for k in ("source_id", "sha256", "page", "line_start", "line_end", "quote")
+                for k in ("source_id", "sha256", "page", "line_start", "line_end", "quote", "role")
             )
         ):
             # Nunca trasladar índices de cobertura o citas entre dos evaluaciones.

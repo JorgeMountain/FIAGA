@@ -139,6 +139,16 @@ class _LocatedSourceSelection(_SourceSelection):
     declared_checks: list[_LocatedDeclaredCheck] = Field(default_factory=list, max_length=8)
 
 
+class _ContentCoverage(_LocatedCoverage):
+    use: Literal["attributed_content", "verified_fact", "official_status", "rule"]
+
+
+class _ContentSelection(_LocatedSourceSelection):
+    """Mantener citas, verificaciones e incisos cuando ningún rol permite entrega."""
+
+    coverage: list[_ContentCoverage] = Field(default_factory=list, max_length=20)
+
+
 class _HypothesisVerification(StrictModel):
     requirement_id: str = Field(min_length=1)
     hypothesis_index: int = Field(ge=0)
@@ -862,6 +872,16 @@ class OpenAISourceAssessor:
             "coverage_uses_by_role": COVERAGE_USES_BY_ROLE,
         }
         instructions = INSTRUCTIONS
+        if any((c.get("retrieval_metadata") or {}).get("related_role") for c in candidates):
+            instructions += (
+                "\nrelated_role y related_key solo orientan la lectura. Coteja en las líneas "
+                "el identificador contractual y la concordancia de las partes, objeto o fechas "
+                "antes de relacionar los documentos. Separa el objeto inicial, el cambio "
+                "pactado, lo planeado y lo informado sobre ejecución. Cita cada dato en el "
+                "documento correspondiente. Si la identidad es ambigua limita el contenido "
+                "a lo atribuido a cada pieza y mantén pendiente el vínculo con lo solicitado. "
+                "Un informe no acredita por sí mismo un giro, la entrega o la autenticidad."
+            )
         if any((c.get("retrieval_metadata") or {}).get("row_example") for c in candidates):
             instructions += (
                 "\nLas filas marcadas row_example son ejemplos individuales. Verifica el valor "
@@ -929,6 +949,16 @@ class OpenAISourceAssessor:
         response_format = (
             _IndependentLocatedSourceSelection if hypotheses else _LocatedSourceSelection
         )
+        if document_kind and payload["document_states"] and not any(
+            "document_delivery" in uses
+            for row in api_candidates for uses in row["allowed_coverage_uses"].values()
+        ):
+            instructions += (
+                "\nNingún pasaje autoriza document_delivery. Conserva la solicitud de copia "
+                "en missing y verifica por separado el contenido que sí consta en las líneas."
+            )
+            if not hypotheses and not compact:
+                response_format = _ContentSelection
         if low:
             api_options["reasoning"] = {"effort": "low"}
         if compact:

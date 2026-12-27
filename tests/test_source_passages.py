@@ -8,7 +8,11 @@ import pytest
 from pydantic import ValidationError
 from test_source_analysis import api_document_coverage, chunk, request, selection
 
-from pqrs_claro.source_assessment import OpenAISourceAssessor, _LocatedSourceSelection
+from pqrs_claro.source_assessment import (
+    OpenAISourceAssessor,
+    _ContentSelection,
+    _LocatedSourceSelection,
+)
 from pqrs_claro.source_passages import PassageRange, SourceAnalysisError, numbered_lines
 
 
@@ -32,6 +36,29 @@ def assessor_with(*outputs):
 
     assessor.client = SimpleNamespace(responses=SimpleNamespace(parse=parse))
     return assessor, calls
+
+
+def test_related_mention_preserves_ranges_and_cannot_offer_document_delivery():
+    candidate = chunk(category="historical_attachment", case_id=None, collection_id="bank",
+                      title="Informe de cierre", filename="informe.pdf",
+                      quote="Se menciona el acta 14 en el informe de avance.",
+                      retrieval_metadata={"related_role": "report", "related_key": "literal"})
+    assessor, calls = assessor_with(_ContentSelection(
+        status="no_matches", summary="Solo se conoce una mención.",
+        missing=[dict(kind="document", description="Localizar el acta solicitada.",
+                      reason_code="document_search", basis="unavailable_document",
+                      affected_claim="Copia del acta 14", why_unresolved="Solo hay un informe.")],
+        warnings=[], supports=[],
+    ))
+    assessor.assess(request(allowed_collection_ids=["bank"]), [candidate])
+    call, = calls
+    assert call["text_format"] is _ContentSelection and "reasoning" not in call
+    assert "related_role" in call["instructions"]
+    sent, = json.loads(call["input"])["candidates"]
+    assert sent["allowed_roles"] == ["historical_evidence"]
+    assert sent["numbered_lines"] == numbered_lines(candidate["quote"])
+    with pytest.raises(ValidationError, match="use"):
+        _ContentSelection.model_validate(located(candidate).model_dump())
 
 
 def test_remote_schema_uses_locations_and_program_copies_exact_unicode_crlf():

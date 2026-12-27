@@ -33,6 +33,7 @@ class PreparationService:
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="preparation")
         self.active = set()
         self.initial_review = None
+        self.external_inputs = None
         self.wake_requested = set()
         self.wake_requests = {}
         with cases.connect() as conn:
@@ -175,6 +176,7 @@ class PreparationService:
                 and not retry_failed_only
                 and not targets
                 and not previous.get("draft_error_ids")
+                and not (self.external_inputs and self.external_inputs.configured(case_id))
             ):
                 mapping = self.sources.get(case_id)
                 if (mapping["status"] == "ready" and not mapping["stale"]
@@ -252,6 +254,18 @@ class PreparationService:
                 raise Conflict("Ya hay otra búsqueda en curso. Espera a que termine.")
             targets = list(job.get("target_request_ids") or [])
             force_redraft = bool(job.get("force_redraft_targets") and targets)
+            if (self.external_inputs and not job.get("retry_failed_only")
+                    and self.external_inputs.configured(case_id)):
+                if running:
+                    raise Conflict("Espera a que termine la búsqueda antes de leer las entradas.")
+                with operation("preparation.external_inputs"):
+                    scope = job.get("external_targets")
+                    counts = self.external_inputs.sync(
+                        case_id, version, (targets or None) if scope is None else scope,
+                        lambda: self.check(job),
+                    )
+                    self.save(job, external_inputs=counts)
+                    self.check(job)
             if not running:
                 with operation("preparation.start_sources"):
                     self.sources.start(
