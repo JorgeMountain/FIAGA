@@ -3,6 +3,7 @@
 from .act_evidence import kind
 from .evidence_contract import source_version
 from .evidence_partial import _RESTRICTED
+from .field_routing import flat
 from .independent_records import _act_fields, _independent_checks
 from .retrieval_local import _identifiers, _secop_ids
 from .source_passages import PassageRange
@@ -52,6 +53,31 @@ def _fields(header, citation, aliases, query):
                     break
 
 
+def _same_kind(query, aspect):
+    """El tipo pertenece al inciso completo. Nunca sustituir un tipo distinto."""
+    target = kind(query)
+    claim = aspect["claim"]
+    if not target:
+        return False
+    # Una alusión abreviada solo se admite si coinciden ambas descripciones
+    # del mismo inciso. El encabezado y el campo aún deben acreditarlo.
+    words = flat(claim).split()
+    if (words.count("acta") != 1 or "actas" in words
+            or any(kind("acta " + token) not in (None, target) for token in words)):
+        return False
+    if explicit := kind(claim):
+        return explicit == target
+    pos = words.index("acta") + 1
+    if words[pos:pos + 1] == ["de"]:
+        return False
+    for field in ("aspect", "explanation"):
+        description = aspect.get(field) or ""
+        if kind(description) != target or any(kind("acta " + token) not in (None, target)
+                                             for token in flat(description).split()):
+            return False
+    return True
+
+
 def omitted_act_field(request, finding, aliases):
     """Nunca completar un inciso pendiente ni usar la fecha del encabezado como prueba."""
     summary = finding["sufficiency"]
@@ -75,9 +101,10 @@ def omitted_act_field(request, finding, aliases):
     query = next(r["text"] for r in request["request_requirements"] if r["id"] == rid)
     project = _identifiers(query).get("project_code")
     original = " ".join(r.get("quote") or "" for r in request["source_refs"])
-    claim = summary["coverage"][indexes[0]]["claim"]
+    aspect = summary["coverage"][indexes[0]]
+    claim = aspect["claim"]
     ids, date = _secop_ids(claim), _date(claim)
-    if (not date or date > cutoff[0] or len(ids) != 1 or kind(claim) != kind(query)
+    if (not date or date > cutoff[0] or len(ids) != 1 or not _same_kind(query, aspect)
             or not project or len(project) != 1
             or _identifiers(original).get("project_code") != project
             or _secop_ids(original) or _secop_ids(query)):

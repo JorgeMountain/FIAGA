@@ -37,6 +37,28 @@ def test_selects_only_the_matching_lines_not_the_neighbours_or_the_header_date()
     assert before == (request, finding, aliases)
 
 
+@pytest.mark.parametrize("reference, label, reason, expected", [
+    ("El acta", "inicio", "inicio", True),
+    ("El acta", "inicio", "cierre", False),
+    ("El acta", "entrega", "inicio", False),
+    ("El acta de inicio y cierre", "inicio", "inicio", False),
+    ("El acta de entrega", "inicio", "inicio", False),
+    ("El acta de conciliación", "inicio", "inicio", False),
+    ("El acta y otra acta", "inicio", "inicio", False),
+    ("El documento", "inicio", "inicio", False),
+])
+def test_abbreviated_act_needs_consistent_scope_and_original_fields(reference, label, reason,
+                                                                   expected):
+    request, finding, aliases = _omission()
+    aspect = finding["sufficiency"]["coverage"][0]
+    aspect.update(claim=f"{reference} registra la referencia {A} el 18 de marzo de 2024.",
+                  aspect=f"Fecha del acta de {label}",
+                  explanation=f"El original identifica el acta de {reason}.")
+    assert bool(omitted_act_field(request, finding, aliases)) == expected
+    aliases.pop("C4")
+    assert omitted_act_field(request, finding, aliases) is None
+
+
 @pytest.mark.parametrize("change", [
     "unselected", "ambiguous", "identity", "different_date", "wrong_label", "wrong_role",
     "revision", "source", "collection", "project", "pending", "shared", "claim", "control",
