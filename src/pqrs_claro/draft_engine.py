@@ -729,7 +729,7 @@ def _supports(request: dict, finding: dict, *, review_coverage_refresh=False) ->
         if not isinstance(support.get("quote"), str) or not support["quote"].strip():
             raise DomainError("Una fuente del borrador no tiene un fragmento literal verificable.")
         index[chunk_id] = support
-    return index
+    return {key: row for key, row in index.items() if not row.get("check_only_for")}
 
 
 def _references(ids: list[str], index: dict[str, Any]) -> list[str]:

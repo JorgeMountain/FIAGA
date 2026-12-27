@@ -8,6 +8,8 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 
 from pqrs_claro.claim_grounding import _passages
 from pqrs_claro.directed_search import supplement
+from pqrs_claro.draft_engine import _supports
+from pqrs_claro.draft_service import DraftService
 from pqrs_claro.evidence_contract import apply_evidence_contract, normalize_item
 from pqrs_claro.reading_continuity import keep_open_controls, preserve_passages
 from pqrs_claro.review_engine import structural_checks
@@ -146,6 +148,13 @@ def test_omitted_chunk_remains_available_only_for_its_original_control():
     resolution = dict(action="resolved", pending_id=control["check_key"],
                       cited_chunk_ids=["articulo"], cited_fact_ids=[])
     ReviewService._check_references(review, [], [resolution])
+    # La decisión conserva la referencia sin volverla evidencia para la redacción.
+    decision = dict(control, resolution=resolution)
+    reviewed = DraftService._reviewed_finding(checked, dict(review, pending=[decision]))
+    assert reviewed["human_decisions"] == [decision]
+    assert reviewed["supports"] == second["supports"]
+    refreshed = dict(reviewed, supports=available)
+    assert set(_supports(req, refreshed, review_coverage_refresh=True)) == {"otro"}
     with pytest.raises(ValueError):
         ReviewService._check_references(review, [], [dict(resolution, pending_id="otro")])
     paragraph = dict(text="Afirmación.", cited_chunk_ids=["articulo"], cited_fact_ids=[])

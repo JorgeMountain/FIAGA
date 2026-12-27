@@ -908,7 +908,7 @@ class DraftService:
         selected = {s["chunk_id"]: s for s in value["supports"]}
         cited = {cid for p in decisions for cid in p["resolution"].get("cited_chunk_ids", [])}
         for source in row["available_supports"]:
-            if source["chunk_id"] in cited:
+            if source["chunk_id"] in cited and not source.get("check_only_for"):
                 selected[source["chunk_id"]] = deepcopy(source)
         value["supports"] = list(selected.values())
         return value
