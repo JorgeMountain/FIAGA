@@ -73,15 +73,20 @@ class ExternalFeeds:
             folder = self._folder(item.case_id)
             folder.mkdir(exist_ok=True)
             path = folder / item.filename
-            if not path.exists():
-                if len(list(folder.glob("*.json"))) >= 8:
+            existing = list(folder.glob("*.json"))
+            if path not in existing:
+                if len(existing) >= 8:
                     raise Conflict("El expediente ya tiene ocho vínculos.")
                 # Publicar solo un archivo completo y nunca reemplazar otro vínculo.
                 with NamedTemporaryFile(dir=folder, delete_on_close=False) as output:
                     output.write(item.model_dump_json().encode())
                     output.close()
-                    os.link(output.name, path)
-            elif self._load(path) != item:
+                    try:
+                        os.link(output.name, path)
+                    except FileExistsError:
+                        # Otro proceso publicó primero. Cotejar su vínculo al salir.
+                        pass
+            if self._load(path) != item:
                 raise Conflict("Ya existe un vínculo distinto. Revisa su versión y ruta.")
         return result
 

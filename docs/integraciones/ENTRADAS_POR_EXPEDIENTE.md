@@ -4,6 +4,8 @@ La preparación de FIAGA puede incorporar PDF de un pedido de OnBase y mensajes 
 
 ## Vincular una carpeta
 
+Usa una carpeta local directa, por ejemplo `D:\FIAGA\entradas\mesa`. FIAGA comprueba el directorio de exportación y todos sus directorios superiores. En Windows rechaza cualquier componente marcado como punto de reanálisis (`FILE_ATTRIBUTE_REPARSE_POINT`), incluidas las uniones de directorios (`junctions`) y los enlaces simbólicos. Algunas configuraciones de OneDrive o Google Drive también usan esta marca. Si la ruta sincronizada se rechaza, descarga y copia el lote completo en una carpeta local sin redirecciones, conservando la estructura y los originales. Vuelve a verificarlo antes de vincularlo.
+
 1. Identifica la instalación mediante `PQRS_CLARO_DATA_DIR`. Usa el identificador interno del expediente y el de la petición confirmada. Comprueba la correspondencia documental con la referencia y el permiso para usar **todo** el pedido o ticket en ese expediente. La carpeta debe estar bajo control institucional. Un archivo nuevo de la misma referencia se podrá incorporar en la siguiente preparación.
 2. Desde la raíz del proyecto y con su entorno Python, revisa un lote. El ejemplo utiliza valores ficticios. El parámetro `--instance` distingue instalaciones del mismo sistema.
 
@@ -19,6 +21,8 @@ La preparación de FIAGA puede incorporar PDF de un pedido de OnBase y mensajes 
 3. Revisa los conteos, la huella del manifiesto y las filas ignoradas. Si corresponde, ejecuta `python -m scripts.link_external_feed @entrada --bind`. Para OnBase usa `--system onbase`, la instancia correspondiente y el pedido de diez dígitos en `--reference`. El registro valida los originales y deja el vínculo local. La publicación ocurre en la siguiente preparación.
 4. En FIAGA inicia la preparación o el recálculo. Comprueba `external_inputs` en el estado de preparación y las fuentes disponibles. Una repetición del lote debería dar `published = 0`. Si ya existe una preparación terminada, vuelve a iniciarla para comprobar la carpeta. Abrir una vista o reintentar solo los errores de análisis no revisa la carpeta.
 5. Para suspender el vínculo usa `python -m scripts.link_external_feed @entrada --unbind` con los mismos argumentos. Se conserva su registro inactivo y la evidencia previa. Si cambiaron las peticiones o la ruta, desactiva la configuración anterior y comprueba de nuevo el alcance antes de vincular la nueva.
+
+Si dos administradores ejecutan `--bind` al mismo tiempo para la misma petición, sistema, instancia y referencia, se conserva el primer vínculo publicado. La segunda operación termina correctamente si el vínculo coincide por completo. Si difieren la ruta o la versión, FIAGA informa del conflicto y conserva la configuración existente.
 
 Los originales se almacenan en la biblioteca privada del **expediente**. El punto indica cuándo revisar la entrada. Las demás peticiones del mismo expediente pueden utilizar sus fuentes según pertinencia. Los documentos no se agregan al corpus institucional. La incorporación no aprueba el borrador, no prueba por sí sola la identidad de un contrato y no implica que se haya remitido un anexo. Los pasajes seleccionados siguen el tratamiento normal de los [proveedores de IA](../agentes/AGENTES.md).
 

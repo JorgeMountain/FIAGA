@@ -3,7 +3,10 @@
 
 import hashlib
 import json
+import os
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pymupdf
 import pytest
@@ -22,6 +25,41 @@ def export(root, version=1):
                 sha256=hashlib.sha256(body.encode()).hexdigest())
     (root / "articulos.jsonl").write_text(json.dumps(data), encoding="utf-8")
     return Feed(system="otrs", instance="local", reference="417", export=root, request_id="P1")
+
+
+@pytest.mark.parametrize("same_folder", [True, False])
+def test_concurrent_bind_keeps_the_first_complete_binding(
+    source_app, pdf_bytes, tmp_path, monkeypatch, same_folder
+):
+    app, client, _, _ = source_app
+    cid = make_case(client, pdf_bytes)["id"]
+    feeds = app.state.preparation.external_inputs
+    first = export(tmp_path)
+    other = tmp_path / "other"
+    other.mkdir()
+    second = first if same_folder else export(other)
+    barrier = threading.Barrier(2)
+    link = os.link
+
+    def publish(src, dst):
+        barrier.wait(timeout=15)
+        link(src, dst)
+
+    def bind(feed):
+        try:
+            feeds.register(cid, feed, bind=True)
+        except Conflict as exc:
+            assert "vínculo distinto" in str(exc)
+            return None
+        return feed
+
+    monkeypatch.setattr(os, "link", publish)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        bound = [feed for feed in pool.map(bind, (first, second)) if feed]
+    assert len(bound) == (2 if same_folder else 1)
+    path, = feeds._folder(cid).iterdir()
+    assert feeds._load(path).feed == bound[0]
+    assert not app.state.library.list(cid)
 
 
 def test_bind_before_preparation_updates_only_its_case(source_app, pdf_bytes, tmp_path):
