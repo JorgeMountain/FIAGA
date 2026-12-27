@@ -1,10 +1,15 @@
 """Los controles de una cláusula no se atribuyen al resto del documento."""
 
+from contextlib import nullcontext
+from copy import deepcopy
+from types import SimpleNamespace
+
 import pytest
 from test_contrast_records import A, B, _example, _partial
 
 from pqrs_claro.draft_service import DraftService
 from pqrs_claro.evidence_contract import source_version
+from pqrs_claro.storage import Conflict
 
 
 def _documents(*, date="18 de marzo de 2024", extra="", role="inicio", change=False):
@@ -182,6 +187,95 @@ def _identity_on_other_original():
         reason_code="source_identity", source_chunk_ids=["annex-id"], stage="evidence",
     )
     return row, finding
+
+
+def _reconciled_act(change="", *, identity=False):
+    row, finding = _identity_on_other_original() if identity else _fields()
+    request = row["request_snapshot"]
+    for support in finding["supports"]:
+        support.update(extraction_revision="v1", extraction_status="ready")
+        support["retrieval_metadata"] = dict(
+            support.get("retrieval_metadata", {}), doc_family=support["doc_family"],
+            lane="documental", contract_match="project_only", contract_refs=[A],
+        )
+    # La lectura conoce el rol. La biblioteca vuelve a entregar únicamente los originales.
+    chunks = deepcopy(finding["supports"])
+    for source in chunks:
+        source["lane"] = "documental"
+        source.pop("retrieval_metadata")
+        source.pop("role")
+    linked = ["public"]
+    field = chunks[0]
+    metadata = finding["supports"][0]["retrieval_metadata"]
+    if change == "revoked":
+        linked = []
+    elif change in ("version", "sha256", "document_id", "collection_id", "case_id",
+                    "extraction_revision", "doc_family"):
+        field[change] = "other"
+    elif change == "role":
+        metadata["dossier_role"] = "acta_entrega"
+    elif change == "lane":
+        metadata["lane"] = "tabular"
+    elif change == "title":
+        field["title"] = field["title"].replace("inicio", "entrega")
+    elif change in ("unverified", "exact"):
+        metadata["contract_match"] = change
+    elif change == "live":
+        field["retrieval_metadata"] = {"contract_match": "unverified"}
+    elif change == "annex":
+        finding["supports"][1]["retrieval_metadata"]["contract_refs"] = [B]
+    elif change:
+        metadata[change] = True
+    case = dict(status="confirmed", version=1, identification={"requests": [request]})
+    lib = SimpleNamespace(
+        lock=nullcontext(), snapshot=lambda *a, **kw: ([], chunks),
+        linked_collections=lambda _: linked, corpus=object(),
+    )
+    service = SimpleNamespace(
+        library=lib, cases=SimpleNamespace(original=lambda _: None),
+        _current=lambda _: (case, {"results": [finding]}, "version", True),
+    )
+    _, _, rows, _, _ = DraftService._inputs_with_chunks(service, request["case_id"], 1)
+    current = rows[request["id"]]
+    row["available_supports"] = current["supports"]
+    return row, current
+
+
+@pytest.mark.parametrize("identity", [True, False])
+def test_reconciled_act_keeps_its_role_but_not_an_identity_decision(identity):
+    row, finding = _reconciled_act(identity=identity)
+    field, context, _, header = finding["supports"]
+    for source in (field, header):
+        assert source["retrieval_metadata"] == dict(
+            dossier_role="acta_inicio", contract_match="project_only", contract_refs=[A],
+        )
+    assert context["retrieval_metadata"] == {"contract_refs": [A]}
+    result, text = _partial(row, finding)
+    assert A in text and "18 de marzo de 2024" in text
+    assert result["draft"]["paragraphs"][0]["cited_chunk_ids"] == ["header", "act-id"]
+
+
+@pytest.mark.parametrize("change", [
+    "revoked", "document_id", "collection_id", "case_id", "extraction_revision", "doc_family",
+    "role", "title", "lane", "identity_conflict", "mention_only", "review_only", "partial_extract",
+    "unverified", "exact", "live", "annex",
+])
+def test_reconciled_act_never_recovers_a_role_across_a_restriction(change):
+    row, finding = _reconciled_act(change)
+    meta = finding["supports"][0].get("retrieval_metadata", {})
+    if change in ("identity_conflict", "mention_only", "review_only", "partial_extract"):
+        assert meta[change]
+    if change in ("unverified", "live"):
+        assert meta["contract_match"] == "unverified"
+    if change != "annex":
+        assert "dossier_role" not in meta
+    assert not DraftService._draft_option(row, finding)
+
+
+@pytest.mark.parametrize("change", ["version", "sha256"])
+def test_reconciled_act_still_rejects_another_original(change):
+    with pytest.raises(Conflict, match="Una cita"):
+        _reconciled_act(change)
 
 
 def test_only_literal_fields_from_a_different_original_when_identity_is_pending():

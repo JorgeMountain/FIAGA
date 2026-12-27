@@ -76,6 +76,8 @@ def _linked_record(anchor, source, rows, cols):
 
 
 def _matrix_pairs(finding, pending):
+    from .matrix_periods import period_citations
+
     report = finding.get("tabular_result") or {}
     if report.get("mode") != "records":
         return
@@ -95,8 +97,13 @@ def _matrix_pairs(finding, pending):
         if direct:
             if len(anchors) == len(direct) == 1 and len(linked) > 1:
                 if row := _linked_record(anchors[0], direct[0], rows, cols):
-                    yield row, linked
+                    yield row, linked, None
             continue
+        if (len(anchors) == 1 and _tabular(anchors[0]) and cols.get("party")
+                and (row := _linked_record(anchors[0], anchors[0], rows, cols))):
+            if quotes := period_citations(finding, supports, gap, linked, row, cols):
+                yield row, set(quotes) | {anchors[0]["chunk_id"]}, quotes
+                continue
         # Las referencias del título solo se usan para descartar cruces o
         # ambigüedad. El número que se muestra debe estar también en la matriz.
         shared = set(rows)
@@ -112,14 +119,14 @@ def _matrix_pairs(finding, pending):
         if len(shared) == 1:
             matched = rows[shared.pop()]
             if len(matched) == 1:
-                yield matched[0], linked
+                yield matched[0], linked, None
 
 
 def matrix_conflicts(finding):
     """Señalar exclusivamente filas inequívocas en el anexo ya reproducido."""
     return {
         row["excel_row_num"]: "Hay información discrepante. Cotejar antes de confirmar."
-        for row, _ in _matrix_pairs(finding, finding.get("missing") or finding.get("checks", []))
+        for row, _, _ in _matrix_pairs(finding, finding.get("missing") or finding.get("checks", []))
     }
 
 
@@ -143,10 +150,11 @@ def _matrix_contrast(request, finding, pending, documents, sources):
     tables = table_paragraphs(finding)
     pairs = list(_matrix_pairs(finding, pending))
     if (not tables or len(pairs) != len(_disputes(pending))
-            or {row["excel_row_num"] for row, _ in pairs} != set(matrix_conflicts(finding))):
+            or {row["excel_row_num"] for row, _, _ in pairs} != set(matrix_conflicts(finding))):
         return None
     cols = finding["tabular_result"]["columns"]
-    for row, linked in pairs:
+    notices = {}
+    for row, linked, quotes in pairs:
         direct = [s for s in finding["supports"] if s["chunk_id"] in linked and _tabular(s)]
         if direct:
             # row_example solo identifica la fila en disputa. Las demás filas
@@ -163,22 +171,31 @@ def _matrix_contrast(request, finding, pending, documents, sources):
                     or source.get("validity") in ("superseded", "repealed")
                     or source.get("method") != "native"
                     or source.get("extraction_status") != "ready"
-                    or meta.get("review_only") or meta.get("partial_extract")
-                    or not all(_matches_instrument(documents.get(cid, []), row, cols)
-                               or (cid in sources
-                                   and sources[cid].get("category") == "historical_attachment"
-                                   and sources[cid].get("role") == "historical_evidence"
-                                   and sources[cid].get("provenance_receipt")
-                                   and (sources[cid].get("retrieval_metadata") or {}).get(
-                                       "matrix_period_check")
-                                   and _difference(sources[cid]["quote"], row, cols))
-                               for cid in other)):
+                    or meta.get("review_only") or meta.get("partial_extract")):
                 return None
-            tables.append(dict(
-                text=f"Queda pendiente cotejar la fila {row['excel_row_num']} de la matriz "
-                     "con el documento citado antes de confirmar los datos del instrumento.",
-                cited_chunk_ids=sorted(linked | {tables[0]["cited_chunk_ids"][0]}),
-            ))
+            if quotes:
+                if not all(q in documents.get(cid, []) for cid, q in quotes.items()):
+                    return None
+            elif not all(_matches_instrument(documents.get(cid, []), row, cols)
+                         or (cid in sources
+                             and sources[cid].get("category") == "historical_attachment"
+                             and sources[cid].get("role") == "historical_evidence"
+                             and sources[cid].get("provenance_receipt")
+                             and (sources[cid].get("retrieval_metadata") or {}).get(
+                                 "matrix_period_check")
+                             and _difference(sources[cid]["quote"], row, cols))
+                         for cid in other):
+                return None
+            number = row["excel_row_num"]
+            if number not in notices:
+                notices[number] = dict(
+                    text=f"Queda pendiente cotejar la fila {number} de la matriz "
+                         "con el documento citado antes de confirmar los datos del instrumento.",
+                    cited_chunk_ids=[tables[0]["cited_chunk_ids"][0]],
+                )
+                tables.append(notices[number])
+            notice = notices[number]
+            notice["cited_chunk_ids"] = sorted(linked | set(notice["cited_chunk_ids"]))
             continue
         if not linked <= documents.keys():
             return None

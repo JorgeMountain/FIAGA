@@ -6,7 +6,7 @@ import sqlite3
 from collections import Counter
 from contextlib import closing
 
-from .contrast_records import _INSTRUMENT, _NUMBER_YEAR, matrix_conflicts
+from .contrast_records import _INSTRUMENT, _NUMBER_YEAR, _matches_instrument, matrix_conflicts
 from .corpus_text import open_corpus_text
 from .evidence_contract import normalize_item
 from .models import DomainError
@@ -69,6 +69,83 @@ def _difference(quote, row, cols):
     common = (words - set(party.split())) & set(norm(purpose).split())
     if other and other != year and len(common) >= 3:
         return year, other
+    return None
+
+
+def _pairs(finding, supports):
+    """Pares de citas literales del mismo aspecto, nunca del bloque completo."""
+    from .evidence_partial import _passage as literal
+
+    locations = {}
+    for loc in finding.get("citation_locations", []):
+        if loc.get("kind") != "coverage":
+            continue
+        index = loc.get("aspect_index"), loc.get("citation_index")
+        if any(type(n) is not int or n < 0 for n in index) or index in locations:
+            return
+        locations[index] = loc
+    for i, aspect in enumerate(finding["sufficiency"].get("coverage", [])):
+        citations = aspect.get("citations", [])
+        if aspect.get("use") != "attributed_content" or len(citations) != 2:
+            continue
+        pair = {}
+        for j, citation in enumerate(citations):
+            cid = citation.get("chunk_id")
+            source = supports.get(cid) or {}
+            if (not source.get("provenance_receipt") or not source.get("is_latest")
+                    or not source.get("sha256") or not source.get("version")
+                    or source.get("category") != "historical_attachment"
+                    or source.get("role") != "historical_evidence"
+                    or source.get("method") != "native" or source.get("needs_review")
+                    or source.get("validity") in ("superseded", "repealed")):
+                break
+            if quote := literal(locations, i, j, citation, source):
+                pair[cid] = quote
+        if len(pair) == 2:
+            yield pair
+
+
+def period_citations(finding, supports, gap, linked, row, cols):
+    """Probar la misma diferencia de vigencia que se verificaría en el cotejo local."""
+    claim = gap.get("affected_claim")
+    words = set(norm(claim).split())
+    identity = _identity(row, cols)
+    if (len(linked) != 2 or gap.get("reason_code") != "fact_confirmation"
+            or gap.get("kind") != "fact" or gap.get("stage") != "evidence"
+            or not identity or set(_INSTRUMENT.findall(plain(claim or ""))) != {identity[0]}
+            or "objeto" not in words or not words.intersection({"vigencia", "periodo"})
+            or words.intersection({"valor", "estado", "plazo", "pago"})
+            or not any(g.get("basis") == "contradiction" and g.get("affected_claim") == claim
+                       and set(g.get("source_chunk_ids") or []) == linked
+                       for g in (finding.get("sufficiency") or {}).get("evaluated_gaps", []))):
+        return None
+    pairs = list(_pairs(finding, supports))
+    for pair in pairs:
+        if linked != pair.keys():
+            continue
+        for cid, quote in pair.items():
+            if not (difference := _difference(quote, row, cols)):
+                continue
+            year, other = difference
+            second, = linked - {cid}
+            excerpt = pair[second]
+            phrase = norm(excerpt).removeprefix("objeto ").removesuffix(" " + year)
+            if (supports[cid]["source_id"] == supports[second]["source_id"]
+                    or supports[cid].get("sha256") == supports[second].get("sha256")
+                    or not _OBJECT.match(plain(excerpt)) or _period(excerpt) != year
+                    or len(phrase.split()) < 7 or f" {phrase} {other} " not in f" {norm(quote)} "):
+                continue
+            # Un objeto partido entre páginas requiere otra cita del mismo
+            # original y versión que identifique el contrato y la contraparte.
+            for companion in pairs:
+                if not companion.get(second, "").startswith(excerpt):
+                    continue
+                witness, = companion.keys() - {second}
+                if (all(supports[second].get(k) and supports[second][k] == supports[witness].get(k)
+                        for k in ("source_id", "sha256", "version"))
+                        and _matches_instrument([companion[witness]], row, cols)
+                        and " ".join(phrase.split()[:7]) in norm(companion[witness])):
+                    return {**pair, witness: companion[witness]}
     return None
 
 

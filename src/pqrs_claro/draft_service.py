@@ -13,7 +13,7 @@ from .claim_grounding import LINE_POLICY, grounding
 from .claim_totals import for_claims
 from .draft_repair import has_repair_targets
 from .draft_store import DraftStore
-from .evidence_contract import normalize_pending, pending_identity
+from .evidence_contract import normalize_pending, pending_identity, source_version
 from .evidence_partial import evidence_partial, has_contradiction
 from .intake_drafting import drafting_context
 from .models import DomainError
@@ -23,6 +23,7 @@ from .secop_partial import partial_answer
 from .service import user_error
 from .source_context import build_source_requests
 from .source_library import SourceScopeError, digest
+from .source_scope import source_in_scope
 from .source_service import (
     _library_legacy_labels_digest,
     _library_retrieval_labels_digest,
@@ -32,6 +33,48 @@ from .storage import Conflict, now
 
 DRAFT_VERSION = 30
 PILOT_DRAFT_VERSION = 31
+
+
+def _act_limits(chunk, support, scope, limits):
+    """Recuperar el rol del acta solo al cotejar su original. El proyecto no acredita identidad."""
+    from .act_evidence import kind
+
+    meta = support.get("retrieval_metadata") or {}
+    live = chunk.get("retrieval_metadata") or {}
+    # En la misma lectura puede haber un modificatorio. Conservar sus límites
+    # y referencias en el cotejo, sin convertirlo en un acta ni en prueba de identidad.
+    for key in ("identity_conflict", "mention_only", "review_only", "partial_extract",
+                "row_example", "contradiction", "is_external_case_antecedent", "origin_case_id"):
+        if meta.get(key) or live.get(key):
+            limits[key] = meta.get(key) or live[key]
+    if meta.get("contract_refs"):
+        limits["contract_refs"] = list(dict.fromkeys([
+            *meta["contract_refs"], *(live.get("contract_refs") or []),
+        ]))
+    if "unverified" in (meta.get("contract_match"), live.get("contract_match")):
+        limits["contract_match"] = "unverified"
+        return
+    if (meta.get("doc_family") != "act" or chunk.get("doc_family") != "act"
+            or support.get("doc_family", "act") != "act" or meta.get("lane") != "documental"):
+        return
+    target = kind(chunk["quote"])
+    if (not target or kind(chunk.get("title") or "") != target
+            or support.get("title") != chunk.get("title")
+            or meta.get("dossier_role") != "acta_" + target
+            or meta.get("contract_match") != "project_only"
+            or any(live.get(k, meta[k]) != meta[k] for k in
+                   ("doc_family", "dossier_role", "contract_match"))
+            or any(limits.get(k) for k in limits if k != "contract_refs")
+            or not all(source_version(chunk).values()) or len(str(chunk.get("sha256"))) != 64
+            or source_version(chunk) != source_version(support)
+            or chunk.get("collection_id") != support.get("collection_id")
+            or any(not source_in_scope(scope, s) or s.get("case_id") or s.get("origin_case_id")
+                   or s.get("category") != "historical_attachment" or not s.get("is_latest")
+                   or s.get("validity") in ("superseded", "repealed") or s.get("needs_review")
+                   or s.get("method") != "native" or s.get("extraction_status") != "ready"
+                   for s in (chunk, support))):
+        return
+    limits.update(dossier_role=meta["dossier_role"], contract_match="project_only")
 
 
 def _secop_partial_state(request, finding):
@@ -433,11 +476,15 @@ class DraftService:
                 finding.get("request_id") for finding in findings
             } != set(request_ids):
                 raise Conflict("El mapa no contiene una evaluación completa de cada solicitud.")
+            scope = dict(case_id=case_id,
+                         allowed_collection_ids=self.library.linked_collections(case_id))
             reconciled = {}
             for finding in findings:
                 if finding.get("status") == "error":
                     continue
                 supports, seen = [], set()
+                has_act = any((s.get("retrieval_metadata") or {}).get("doc_family") == "act"
+                              for s in finding.get("supports", []))
                 for support in finding.get("supports", []):
                     chunk_id = support.get("chunk_id")
                     chunk = by_chunk.get(chunk_id)
@@ -467,6 +514,10 @@ class DraftService:
                         "review_only", "partial_extract", "row_example", "article_status",
                         "article_number", "inferred_doc_status",
                     ) if k in metadata}
+                    if (has_act and chunk.get("lane") == "documental"
+                            and chunk.get("doc_family") in {"act", "contract_record"}
+                            and support.get("role") == "historical_evidence"):
+                        _act_limits(chunk, support, scope, limits)
                     if (chunk.get("lane") == "tabular" and metadata.get("lane") == "tabular"
                             and metadata.get("contract_match") == "exact"):
                         # El contraste vuelve a comprobar el ID sobre la fila íntegra.
@@ -587,7 +638,7 @@ class DraftService:
                     # Un informe reproducible o una ficha identificada no sustituyen
                     # las líneas que faltan al revisar prosa libre de un parcial.
                     current["citation_locations"] = []
-            case["allowed_collection_ids"] = self.library.linked_collections(case_id)
+            case["allowed_collection_ids"] = scope["allowed_collection_ids"]
             return case, source_run, reconciled, fingerprint, by_chunk
 
     @staticmethod
