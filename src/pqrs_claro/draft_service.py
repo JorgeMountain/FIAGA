@@ -401,11 +401,12 @@ class DraftService:
             # únicamente los originales usados por el mapa, no la biblioteca entera.
             selected = {source["source_id"] for finding in findings
                         for source in [*finding.get("supports", []),
+                                       *finding.get("control_refs", []),
                                        *finding.get("candidate_documents", [])]}
             selected_chunks = {
                 s["chunk_id"]
                 for finding in findings
-                for s in finding.get("supports", [])
+                for s in [*finding.get("supports", []), *finding.get("control_refs", [])]
                 if s.get("chunk_id")
             } | {
                 frag["chunk_id"]

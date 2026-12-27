@@ -490,7 +490,8 @@ def structural_checks(review: dict, *, request=None) -> tuple[list[dict], list[d
         )
         check(
             "current_references",
-            all(value in sources for value in paragraph["cited_chunk_ids"])
+            all(value in sources and not sources[value].get("check_only_for")
+                for value in paragraph["cited_chunk_ids"])
             and all(value in facts for value in paragraph["cited_fact_ids"]),
             f"El párrafo {index + 1} cita una fuente o aporte retirado; corrige sus referencias.",
             index,
@@ -509,7 +510,8 @@ def structural_checks(review: dict, *, request=None) -> tuple[list[dict], list[d
             fact_ids = resolution.get("cited_fact_ids", [])
             check(
                 "current_resolution_references",
-                all(value in sources for value in chunk_ids)
+                all(value in sources and (not sources[value].get("check_only_for")
+                    or pending["id"] in sources[value]["check_only_for"]) for value in chunk_ids)
                 and all(value in facts for value in fact_ids),
                 f"La resolución de «{pending['description']}» cita una fuente o aporte retirado.",
             )

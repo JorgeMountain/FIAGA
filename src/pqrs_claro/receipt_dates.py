@@ -17,9 +17,11 @@ def recorded_receipt(case, reference_date):
 
 _REQUEST = r"(?:la |esta |su |nuestra |tu |presente |la presente )?(?:solicitud|petici[oó]n|pqrsd?)"
 _LABEL = re.compile(
-    rf"\b(?:(?:fecha de )?(?:radicaci[oó]n|recepci[oó]n)(?: de {_REQUEST})?"
+    rf"\b(?:(?:fecha de )?radicaci[oó]n(?: de {_REQUEST})?"
+    rf"|(?:fecha de )?recepci[oó]n de {_REQUEST}"
+    r"|fecha de recepci[oó]n|(?:^|(?<=[.:;]))\s*recepci[oó]n(?=:)"
     rf"|{_REQUEST} (?:(?:fue|se) )?(?:radicada|recibida|radic[oó]|recibi[oó]))"
-    r"[,:( –—-]*\b(?:(?:es|fue|del|de fecha) )?(?:el |la del )?"
+    r"[,:( –—-]*\b(?:(?:es|fue|del|de fecha) )?(?:el |la del )?(?:d[ií]a )?"
     r"(?P<day>\d{4}-\d{2}-\d{2}|\d{1,2}[/.-]\d{1,2}[/.-]\d{4}"
     r"|\d{1,2} de [a-záéíóú]+ del? \d{4})\b",
     re.I,

@@ -19,6 +19,9 @@ FILED = "2025-03-01"
     "La solicitud fue radicada el 2025-03-01.",
     "Para la fecha de radicación de esta petición (01-03-2025).",
     "Fecha de recepción de la solicitud: 1 de marzo del 2025.",
+    "La petición fue recibida el día 1 de marzo de 2025.",
+    "Recepción: 01/03/2025.",
+    "Se registró la recepción de su solicitud el día 01/03/2025.",
 ])
 def test_wrong_date_remains_blocked_even_when_the_document_mentions_it(claim):
     _, issues = paragraph_claim_checks(
@@ -36,6 +39,8 @@ def test_wrong_date_remains_blocked_even_when_the_document_mentions_it(claim):
     "La fecha de recepción del informe fue el 1 de marzo de 2025.",
     "El certificado vence el 1 de abril de 2025.",
     "La resolución fue radicada el 1 de marzo de 2025.",
+    "El acta de recepción del 1 de marzo de 2025 se archivó.",
+    "El proveedor informó su recepción el 1 de marzo de 2025.",
 ])
 def test_keep_unrelated_dates_and_confirmed_receipt(claim):
     assert not receipt_conflict(claim, RECEIVED)

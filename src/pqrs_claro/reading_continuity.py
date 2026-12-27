@@ -67,6 +67,32 @@ def _current(row, fresh, request):
             and _identity(row) == _identity(candidate))
 
 
+def _control_ref(row):
+    location = [row[k] for k in ("page", "line_start", "line_end", "quote")]
+    return {**source_version(row), "chunk_id": row["chunk_id"], "role": row["role"],
+            "location_digest": digest(location), "candidate_digest": _identity(row)}
+
+
+def control_passages(request, finding, chunks):
+    """Rematerializar para el cotejo humano, sin incorporar citas a la respuesta."""
+    for ref in finding.get("control_refs", []):
+        key = ref["chunk_id"]
+        row = chunks.get(key)
+        if not row or not _eligible(request, row):
+            continue
+        source = dict(row, role=ref["role"])
+        # El catálogo rematerializado no contiene la puntuación ni todos los
+        # metadatos de recuperación. Cotejar versión, ubicación y texto exactos.
+        actual = _control_ref(source)
+        if any(actual[k] != ref.get(k) for k in actual if k != "candidate_digest"):
+            continue
+        checks = [c["check_key"] for c in finding.get("checks", [])
+                  if key in c.get("linked_chunk_ids", [])
+                  and source_version(row) in c.get("source_versions", [])]
+        if checks:
+            yield dict(source, origin_selection="automatic", check_only_for=checks)
+
+
 def keep_open_controls(request, previous, current, candidates):
     """No borrar un cotejo material por omisión del lector en una actualización."""
     if (not previous.get("checks") or not request.get("case_id")
@@ -78,6 +104,10 @@ def keep_open_controls(request, previous, current, candidates):
     if len(fresh) != len(candidates):
         return current
     prior = {s["chunk_id"]: s for s in previous["supports"]}
+    for ref in previous.get("control_refs", []):
+        row = fresh.get(ref["chunk_id"])
+        if row and _control_ref(dict(row, role=ref["role"])) == ref:
+            prior.setdefault(row["chunk_id"], dict(row, role=ref["role"]))
     extra = []
     for item in previous["checks"]:
         keys = set(item.get("linked_chunk_ids") or [])
@@ -102,9 +132,14 @@ def keep_open_controls(request, previous, current, candidates):
             extra.append(check)
     if not extra:
         return current
+    omitted = {k for c in extra for k in c["linked_chunk_ids"]} - {
+        s["chunk_id"] for s in current.get("supports", [])
+    }
+    refs = [_control_ref(prior[k]) for k in sorted(omitted)]
     return {**current, "status": "needs_evidence" if current.get("supports") else "no_matches",
             "checks": [*current.get("checks", []), *extra],
             "missing": [*current.get("missing", []), *extra],
+            **({"control_refs": refs} if refs else {}),
             "revalidated_checks": len(extra)}
 
 

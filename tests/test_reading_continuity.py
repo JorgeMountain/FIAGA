@@ -8,8 +8,10 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 
 from pqrs_claro.claim_grounding import _passages
 from pqrs_claro.directed_search import supplement
-from pqrs_claro.evidence_contract import normalize_item
+from pqrs_claro.evidence_contract import apply_evidence_contract, normalize_item
 from pqrs_claro.reading_continuity import keep_open_controls, preserve_passages
+from pqrs_claro.review_engine import structural_checks
+from pqrs_claro.review_service import ReviewService
 from pqrs_claro.source_graph import build_source_graph
 from pqrs_claro.source_sufficiency import POLICY_VERSION
 
@@ -114,6 +116,47 @@ def test_previous_contradiction_stays_open_only_for_unchanged_source():
     assert keep_open_controls(req, first, restored, [row()]) is restored
     for change in (dict(sha256="b"*64), dict(case_id="B"), dict(is_latest=False)):
         assert keep_open_controls(req, first, second, [dict(row(), **change)]) is second
+
+
+def test_omitted_chunk_remains_available_only_for_its_original_control():
+    req = request()
+    base = dict(row(), source_id="otra_norma")
+    other = row("otro")
+    first, second = reading(base, 1), reading(other, 2)
+    control = normalize_item(req, dict(
+        kind="fact", stage="evidence", reason_code="fact_confirmation",
+        basis="contradiction", description="Cotejar fechas",
+        linked_chunk_ids=["articulo"], linked_source_ids=["otra_norma"],
+    ), [base])
+    first.update(checks=[control], missing=[control])
+    second.update(status="references_found", checks=[], missing=[])
+    restored = keep_open_controls(req, first, second, [base, other])
+    for _ in range(2):
+        assert "quote" not in restored["control_refs"][0]
+        checked = apply_evidence_contract(req, restored)
+        assert checked["checks"] == [control]
+        assert checked["supports"] == second["supports"]
+        assert checked["citation_locations"] == second["citation_locations"]
+        restored = keep_open_controls(req, restored, second, [base, other])
+    chunks = {"articulo": base, "otro": other}
+    available = ReviewService._supports(req, checked, chunks)
+    assert [s["chunk_id"] for s in available] == ["otro", "articulo"]
+    assert available[-1]["check_only_for"] == [control["check_key"]]
+    review = dict(available_supports=available, facts=[], paragraphs=[], pending=[])
+    resolution = dict(action="resolved", pending_id=control["check_key"],
+                      cited_chunk_ids=["articulo"], cited_fact_ids=[])
+    ReviewService._check_references(review, [], [resolution])
+    with pytest.raises(ValueError):
+        ReviewService._check_references(review, [], [dict(resolution, pending_id="otro")])
+    paragraph = dict(text="Afirmación.", cited_chunk_ids=["articulo"], cited_fact_ids=[])
+    with pytest.raises(ValueError):
+        ReviewService._check_references(review, [paragraph], [])
+    _, issues = structural_checks(dict(review, paragraphs=[paragraph]), request=req)
+    assert any(item["code"] == "current_references" for item in issues)
+    for change in (dict(quote="Distinto"), dict(case_id="B"), dict(version=2)):
+        chunks["articulo"] = dict(base, **change)
+        assert len(ReviewService._supports(req, checked, chunks)) == 1
+        assert keep_open_controls(req, restored, second, list(chunks.values())) is second
 
 
 @pytest.mark.parametrize("change", ["conflict", "role", "duplicate", "other_requirement", "use"])

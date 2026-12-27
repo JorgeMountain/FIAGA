@@ -17,6 +17,7 @@ from .information_requests import with_information_request
 from .models import DomainError
 from .performance_metrics import track_case
 from .procedure_scope import PROCEDURE_SCOPE_POLICY_HASH
+from .reading_continuity import control_passages
 from .response_reading import reading_state
 from .review_store import ReviewStore
 from .service import user_error
@@ -432,6 +433,10 @@ class ReviewService:
                 available.setdefault(
                     chunk["chunk_id"], {**chunk, "role": role, "origin_selection": "candidate"}
                 )
+        for source in control_passages(request, finding, chunks):
+            if (source["source_id"] not in excluded and source["role"] in _allowed_roles(
+                    source["category"], kind, request=request, source=source)):
+                available.setdefault(source["chunk_id"], source)
         if len(available) > 32:
             raise Conflict("El mapa supera 32 fragmentos para una solicitud. Ajusta sus fuentes.")
         return list(available.values())
@@ -663,6 +668,8 @@ class ReviewService:
     @staticmethod
     def _check_references(row, paragraphs, resolutions):
         chunks = {s["chunk_id"] for s in row["available_supports"]}
+        restricted = {s["chunk_id"]: s["check_only_for"] for s in row["available_supports"]
+                      if s.get("check_only_for")}
         facts = {fact["id"] for fact in row["facts"]}
         # Referencias retiradas ya presentes pueden conservarse al guardar; la evaluación
         # las señalará y no se elimina texto humano para esconder el problema.
@@ -670,7 +677,7 @@ class ReviewService:
         old_facts = {identifier for p in row["paragraphs"] for identifier in p["cited_fact_ids"]}
         for paragraph in paragraphs:
             if (
-                not set(paragraph["cited_chunk_ids"]) <= chunks | old_chunks
+                not set(paragraph["cited_chunk_ids"]) <= (chunks - restricted.keys()) | old_chunks
                 or not set(paragraph["cited_fact_ids"]) <= facts | old_facts
             ):
                 raise ValueError("Selecciona referencias disponibles en esta solicitud.")
@@ -680,6 +687,8 @@ class ReviewService:
             if (
                 not set(resolution["cited_chunk_ids"]) <= chunks
                 or not set(resolution["cited_fact_ids"]) <= facts
+                or any(k in restricted and resolution["pending_id"] not in restricted[k]
+                       for k in resolution["cited_chunk_ids"])
             ):
                 raise ValueError("La resolución contiene referencias que ya no están disponibles.")
 

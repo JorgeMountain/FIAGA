@@ -910,6 +910,7 @@ def apply_evidence_contract(request, finding, candidates=None, *, applications=(
     sources = [
         *result.get("supports", []),
         *(candidates or []),
+        *result.get("control_refs", []),
         *request.get("catalog_matches", []),
         *result.get("candidate_documents", []),
     ]

@@ -1,4 +1,5 @@
 import {esc} from './views.js';
+import {pendingSupports} from './document-decision.js';
 
 const clean=text=>String(text||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
 const ignored=new Set('para como esta este sobre documento fuente pagina version solicitud confirmar contrastar transcripcion original previstas fechas correspondiente convocatoria'.split(' '));
@@ -26,7 +27,7 @@ export function supportOptions(row,p){
   const terms=words(p.description),linked=new Set(p.linked_chunk_ids||[]);
   const exact=['transcription','provenance','issued_version'].includes(p.reason_code);
   const unique=new Map();
-  for(const s of row.available_supports||[]){
+  for(const s of pendingSupports(row,p)){
     if(unique.has(s.chunk_id))continue;
     const text=clean(s.quote),matches=terms.filter(w=>text.includes(w));
     const dated=!exact?dateContext(p.description,s.quote):null;
