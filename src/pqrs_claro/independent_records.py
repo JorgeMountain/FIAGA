@@ -61,7 +61,7 @@ def _independent_checks(summary, disputes):
             yield check["requirement_id"], citations
 
 
-def _act_fields(query, fragments, disputed, restricted):
+def _act_fields(query, fragments, disputed, restricted, *, literal_only=False):
     """El identificador debe estar en la cabecera y la fecha en su propio campo literal."""
     target = kind(query)
     if not target or "fecha" not in tokenize(query):
@@ -96,12 +96,16 @@ def _act_fields(query, fragments, disputed, restricted):
                    ("source_id", "document_id", "version", "sha256", "collection_id"))
             or not parse_date_text(date)):
         return None
-    return dict(
-        text=f"El {heading.lower()} identifica «{code}» y consigna «{date}» "
-             "como fecha de suscripción. Queda pendiente verificar los demás "
-             "aspectos de la solicitud.",
-        cited_chunk_ids=[header["chunk_id"], field["chunk_id"]],
-    )
+    if literal_only:
+        text = (f"En el documento con encabezado «{heading}» se lee «{code}». "
+                f"El campo de fecha de suscripción consigna «{date}». "
+                "Queda pendiente confirmar si el documento corresponde al proyecto "
+                "consultado y cotejar la identidad del otro documento.")
+    else:
+        text = (f"El {heading.lower()} identifica «{code}» y consigna «{date}» "
+                "como fecha de suscripción. Queda pendiente verificar los demás "
+                "aspectos de la solicitud.")
+    return dict(text=text, cited_chunk_ids=[header["chunk_id"], field["chunk_id"]])
 
 
 def _corroborated(query, fragments, disputed, restricted):
@@ -144,7 +148,40 @@ def _corroborated(query, fragments, disputed, restricted):
                 cited_chunk_ids=[other["chunk_id"], original["chunk_id"]])
 
 
-def independent_paragraphs(request, finding, disputes, sources, documents, restricted):
+def separate_act(request, finding, pending, disputes, sources, documents, restricted):
+    """Aislar un control de identidad solo si afecta a otro original y otro inciso."""
+    from .evidence_contract import source_version
+
+    summary = finding["sufficiency"]
+    gaps = summary.get("evaluated_gaps") or []
+    if (finding.get("tabular_result") or len(disputes) != 1 or len(gaps) != 1
+            or summary.get("uncertainties") or not request.get("source_refs")
+            or not parse_date_text(request.get("reference_date"))):
+        return None
+    control = disputes[0]
+    if (control.get("reason_code") != "source_identity"
+            or any(p is not control and (p.get("reason_code") != "search_incomplete"
+                   or p.get("linked_source_ids") or p.get("linked_chunk_ids")) for p in pending)
+            or any(control.get(k) != gaps[0].get(k) for k in ("reason_code", "stage", "basis"))
+            or control.get("linked_chunk_ids") != gaps[0].get("source_chunk_ids")):
+        return None
+    blocked = [sources.get(cid) for cid in control["linked_chunk_ids"]]
+    if any(not row for row in blocked):
+        return None
+    original = source_version(blocked[0])
+    if (not all(original.values()) or any(source_version(r) != original for r in blocked)
+            or control.get("source_versions") != [original]
+            or control.get("linked_source_ids") != [original["source_id"]]):
+        return None
+    # Ningún fragmento del documento sometido a cotejo puede acreditar el
+    # extracto, ni siquiera otra página que el lector haya usado como contexto.
+    return independent_paragraphs(
+        request, finding, disputes, sources, documents, restricted, excluded=original,
+    )
+
+
+def independent_paragraphs(request, finding, disputes, sources, documents, restricted, *,
+                          excluded=None):
     """Solo documentos históricos ya autorizados y pasajes validados por línea."""
     summary = finding["sufficiency"]
     linked = {cid for p in disputes for cid in p["linked_chunk_ids"]}
@@ -166,12 +203,25 @@ def independent_paragraphs(request, finding, disputes, sources, documents, restr
             continue
         fragments = []
         codes = set()
+        if excluded:
+            if not project or len(project) != 1 or ids:
+                continue
+            citations = [c for c in citations if (
+                sources.get(c["chunk_id"], {}).get("source_id") != excluded["source_id"]
+            )]
+            if len(citations) != 2:
+                continue
         for citation in citations:
             cid, quote = citation["chunk_id"], citation["quote"]
             if quote not in documents.get(cid, ()):
                 break
             source = sources[cid]
             meta = source.get("retrieval_metadata") or {}
+            if excluded and (source.get("document_id") in (None, excluded["document_id"])
+                             or source.get("sha256") == excluded["sha256"]
+                             or not source.get("extraction_revision")
+                             or meta.get("contract_match") != "project_only"):
+                break
             if (meta.get("identity_conflict") or meta.get("mention_only")
                     or meta.get("contract_match") == "unverified"
                     or cutoff and any(d[1] > cutoff[0] for d in extract_date_intervals(
@@ -191,6 +241,12 @@ def independent_paragraphs(request, finding, disputes, sources, documents, restr
             fragments.append((source, quote))
         if (len(fragments) != len(citations) or len(codes) != 1
                 or (identifiers.get("secop_id") and codes != identifiers["secop_id"])):
+            continue
+        if excluded:
+            if (fragments[0][0]["extraction_revision"] == fragments[1][0]["extraction_revision"]
+                    and (literal := _act_fields(
+                        query, fragments, disputed, restricted, literal_only=True))):
+                result.append(literal)
             continue
         paragraph = (_act_fields(query, fragments, disputed, restricted)
                      or _corroborated(query, fragments, disputed, restricted))

@@ -44,6 +44,26 @@ _AUXILIARY = frozenset((
     "se han sido fueron esta estan estaba estaban quedaron durante "
     "cuentan contaban tienen tenian toda todo"
 ).split())
+_NAMED_SOURCE = re.compile(
+    r"^(?:(?P<intro>según|conforme a|de acuerdo con|con base en)\s+)?"
+    r"(?:(?:la|el)\s+)?(?P<name>[^\W\d_]+(?: [^\W\d_]+){1,15}?)"
+    r"(?(intro), | (?:informa|informó|señala|indica|certifica) que )", re.I,
+)
+
+
+def _attributed_claim(statement, anchor, item):
+    """Only split off an issuer found as its own line in this cited attachment."""
+    prefix = _NAMED_SOURCE.match(statement)
+    if (not prefix or prefix.end() > anchor.start() or not item
+            or item["kind"] != "attachment" or item["partial_reading"]
+            or _QUALIFIED.search(prefix[0]) or not prefix["name"][0].isupper()):
+        return statement
+    name = prefix["name"]
+    if not any(" ".join(line.split()) == name for line in item["text"].splitlines()):
+        return statement
+    # Keep the offset of the counted noun. No date, condition or other clause
+    # outside the attribution may be removed from the predicate check.
+    return " " * prefix.end() + statement[prefix.end():]
 
 
 def _counts(text):
@@ -100,13 +120,15 @@ def count_passages(answer, previous, citations, context):
     if not claims:
         return []
     stemmer = Stemmer.Stemmer("spanish")
+    attachments = {item["id"]: item for item in context}
     quotes = defaultdict(list)
-    for quote in dict.fromkeys(c.quote for c in citations):
+    for alias, quote in dict.fromkeys((c.input_id, c.quote) for c in citations):
         for passage in _BOUNDARY.split(quote):
             for key, match in _counts(passage):
-                quotes[key].append((passage, match))
+                quotes[key].append((passage, match, attachments.get(alias)))
     missing = [(key, s, match) for key, s, match in claims
-               if not any(_supported(s, match, p, m, stemmer) for p, m in quotes[key])]
+               if not any(_supported(_attributed_claim(s, match, item), match, p, m, stemmer)
+                          for p, m, item in quotes[key])]
     if not missing:
         return []
     cited = {citation.input_id for citation in citations}
@@ -124,7 +146,8 @@ def count_passages(answer, previous, citations, context):
         if len(occurrences[unit]) != 1:
             return None
         found, alias, passage, candidate = occurrences[unit][0]
-        if number != found or not _same_statement(statement, anchor, passage, candidate):
+        claim = _attributed_claim(statement, anchor, attachments[alias])
+        if number != found or not _same_statement(claim, anchor, passage, candidate):
             return None
         if (alias, passage) not in added:
             added.append((alias, passage))

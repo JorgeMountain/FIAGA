@@ -77,6 +77,46 @@ def test_identity_is_separate_from_dates_and_never_certifies_extension(prepared)
     assert checked["checks"]["local_checks"][0]["passed"]
 
 
+@pytest.mark.parametrize("basis", ["contradiction", "content_gap"])
+def test_identity_preserves_open_uncertainties_and_replays_coverage(prepared, basis):
+    from scripts.latency_evidence import _coverage
+
+    view, finding, _, items = deepcopy(prepared)
+    request = view["request_snapshot"]
+    finding["summary"] = "Se debe confirmar el plazo."
+    summary = finding["sufficiency"]
+    aspect, = summary["coverage"]
+    aspect.update(aspect="Fecha final", explanation="Fecha registrada en la ficha.",
+                  application=dict(status="unresolved", uncertainty_indexes=[0],
+                                   explanation="Plazo pendiente de cotejo."))
+    passages = [
+        dict(citation, role=source["role"], source_id=source["source_id"])
+        for citation, source in zip(aspect["citations"], finding["supports"], strict=True)
+    ]
+    summary.update(coverage_complete=False, evaluated_gaps=[], uncertainties=[dict(
+        requirement_ids=["R1"], coverage_indexes=[0], basis=basis, affected_claim="Plazo",
+        why_unresolved="Requiere cotejo.", required_check="Verificar el plazo.",
+        passages=passages,
+    )])
+    check, = summary["requirement_checks"]
+    check.update(status="pending", uncertainty_indexes=[0], missing_indexes=[],
+                 explanation="El plazo sigue pendiente.")
+    before = deepcopy(finding)
+    assert _coverage(request, finding, finding)
+    result = cite_receipt_ids(request, finding, items, [A])
+    assert finding == before
+    assert _coverage(request, result, result)
+    control, = result["sufficiency"]["uncertainties"]
+    assert control["passages"] == [*passages, dict(passages[0],
+                                                 quote=f"ID del contrato SECOP II: {A}\n")]
+    assert result["missing"] == finding["missing"] and result["checks"] == finding["checks"]
+    assert result["sufficiency"]["requirement_checks"] == [check]
+    assert cite_receipt_ids(request, result, items, [A]) == result
+    passages.pop()
+    assert not _coverage(request, finding, finding)
+    assert cite_receipt_ids(request, finding, items, [A]) is finding
+
+
 @pytest.mark.parametrize("change", [
     "other_case", "wrong_request", "bad_quote", "stale_receipt", "wrong_id", "changed_id",
     "wrong_version", "hash", "duplicate_location", "bad_location", "no_log", "ambiguous",

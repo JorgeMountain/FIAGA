@@ -321,7 +321,7 @@ def contrast_paragraphs(request, finding, pending, sources, passages, restricted
     linked = {cid for p in checks for cid in p.get("linked_chunk_ids", [])}
     if (not linked
             or not finding["sufficiency"].get("attribution_only_allowed")
-            or any(p.get("reason_code") in {"source_identity", "provenance"} for p in pending)
+            or any(p.get("reason_code") == "provenance" for p in pending)
             or any(not p.get("blocks_approval") or not p.get("linked_chunk_ids")
                    or p.get("state") != "confirmation_pending"
                    or p.get("request_ids") != [request["id"]]
@@ -336,6 +336,12 @@ def contrast_paragraphs(request, finding, pending, sources, passages, restricted
                  or (sources[cid].get("retrieval_metadata") or {}).get("doc_family"))
             != "institutional_locator")
     }
+    if any(p.get("reason_code") == "source_identity" for p in pending):
+        # Un control de identidad nunca llega a los contrastes de fichas o
+        # matrices. Solo cabe transcribir dos campos de otro original autónomo.
+        from .independent_records import separate_act
+
+        return separate_act(request, finding, pending, checks, sources, documents, restricted)
     if finding.get("tabular_result"):
         return _matrix_contrast(request, finding, pending, documents, sources)
     from .independent_records import independent_paragraphs

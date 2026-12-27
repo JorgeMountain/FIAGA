@@ -4,6 +4,7 @@ import pytest
 from test_contrast_records import A, B, _example, _partial
 
 from pqrs_claro.draft_service import DraftService
+from pqrs_claro.evidence_contract import source_version
 
 
 def _documents(*, date="18 de marzo de 2024", extra="", role="inicio", change=False):
@@ -163,4 +164,78 @@ def test_no_merging_fields_across_documents_or_inferring_signature_from_heading(
         header["case_id"] = "different"
     else:
         summary["uncertainties"][0]["requirement_ids"].append("R1")
+    assert not DraftService._draft_option(row, finding)
+
+
+def _identity_on_other_original():
+    row, finding = _fields("contradiction")
+    sources = finding["supports"]
+    for s in sources:
+        s["extraction_revision"] = "v1"
+        s.setdefault("retrieval_metadata", {})["contract_match"] = "project_only"
+    context, annex = sources[1:3]
+    annex["document_id"] = context["document_id"]
+    for p in [row["pending"][0], finding["missing"][0]]:
+        p.update(reason_code="source_identity", linked_chunk_ids=["annex-id"],
+                 source_versions=[source_version(annex)])
+    finding["sufficiency"]["evaluated_gaps"][0].update(
+        reason_code="source_identity", source_chunk_ids=["annex-id"], stage="evidence",
+    )
+    return row, finding
+
+
+def test_only_literal_fields_from_a_different_original_when_identity_is_pending():
+    row, finding = _identity_on_other_original()
+    result, text = _partial(row, finding)
+    assert A in text and "18 de marzo de 2024" in text
+    assert "BUPPE" not in text and "suscribieron" not in text
+    assert "pendiente confirmar si el documento corresponde" in text
+    assert result["draft"]["paragraphs"][0]["cited_chunk_ids"] == ["header", "act-id"]
+    assert result["draft"]["pending"][0]["reason_code"] == "source_identity"
+
+
+@pytest.mark.parametrize("change", [
+    "shared_hash", "shared_document", "missing_version", "source", "revision", "mismatch",
+    "range", "other_control", "own_identity", "different_contract", "ambiguous", "unresolved",
+    "no_header", "no_scope", "no_cutoff", "table",
+])
+def test_identity_never_falls_back_to_a_disputed_source_or_unsupported_inference(change):
+    row, finding = _identity_on_other_original()
+    primary, _, annex, header = finding["supports"]
+    control = row["pending"][0]
+    if change == "shared_hash":
+        primary["sha256"] = header["sha256"] = annex["sha256"]
+    elif change == "shared_document":
+        primary["document_id"] = header["document_id"] = annex["document_id"]
+    elif change == "missing_version":
+        control.pop("source_versions")
+    elif change == "source":
+        control["linked_source_ids"] = ["act"]
+    elif change == "revision":
+        primary["extraction_revision"] = "v2"
+    elif change == "mismatch":
+        finding["sufficiency"]["evaluated_gaps"][0]["reason_code"] = "fact_confirmation"
+    elif change == "range":
+        finding["citation_locations"][0]["passage_line_end"] = 1
+    elif change == "other_control":
+        row["pending"].append({**control, "reason_code": "provenance"})
+    elif change == "own_identity":
+        control.update(linked_source_ids=["act"], linked_chunk_ids=["act-id"],
+                       source_versions=[source_version(primary)])
+        finding["sufficiency"]["evaluated_gaps"][0]["source_chunk_ids"] = ["act-id"]
+    elif change == "different_contract":
+        header["title"] = header["title"].replace(A, B)
+    elif change == "ambiguous":
+        primary["retrieval_metadata"]["identity_conflict"] = True
+    elif change == "unresolved":
+        finding["sufficiency"]["requirement_checks"][0]["status"] = "pending"
+    elif change == "no_header":
+        finding["sufficiency"]["coverage"][0]["citations"].pop()
+        finding["citation_locations"].pop()
+    elif change == "no_scope":
+        header["collection_id"] = "private"
+    elif change == "no_cutoff":
+        row["request_snapshot"].pop("reference_date")
+    else:
+        finding["tabular_result"] = {"mode": "records"}
     assert not DraftService._draft_option(row, finding)

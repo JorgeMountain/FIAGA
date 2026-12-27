@@ -9,6 +9,7 @@ from .retrieval_local import _secop_ids
 from .source_library import make_chunks
 from .source_scope import source_in_scope
 from .source_sufficiency import coverage_uses
+from .source_uncertainties import uncertainty_passages
 
 
 def _identity(request, source, log, item):
@@ -112,5 +113,23 @@ def cite_receipt_ids(request, finding, items, direct):
         coverage[i] = {**row, "citations": citations}
     if not additions:
         return finding
-    return {**finding, "sufficiency": {**summary, "coverage": coverage},
+    updated = {**summary, "coverage": coverage}
+    if summary.get("uncertainties"):
+        affected = {location["aspect_index"] for location in additions}
+        controls = list(summary["uncertainties"])
+        for i, control in enumerate(controls):
+            covered = control.get("coverage_indexes") or []
+            if (not covered
+                    or any(type(j) is not int or not 0 <= j < len(coverage) for j in covered)):
+                return finding
+            if affected.isdisjoint(covered):
+                continue
+            # El ID añade una cita del mismo fragmento, nunca una fuente ni un
+            # requisito. No reconstruir controles que ya eran inconsistentes.
+            prior = uncertainty_passages(covered, summary["coverage"], supports)
+            if prior != control.get("passages"):
+                return finding
+            controls[i] = {**control, "passages": uncertainty_passages(covered, coverage, supports)}
+        updated["uncertainties"] = controls
+    return {**finding, "sufficiency": updated,
             "citation_locations": [*locations, *additions]}

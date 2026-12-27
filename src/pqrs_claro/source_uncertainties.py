@@ -65,6 +65,17 @@ def link_declared_uncertainties(selection):
     return selection.model_copy(update={"coverage": coverage, "requirement_checks": checks})
 
 
+def uncertainty_passages(covered, coverage, index):
+    """Proyectar los pasajes únicos en el orden de las afirmaciones vinculadas."""
+    passages = dict.fromkeys(
+        (citation["chunk_id"], citation["quote"])
+        for i in covered for citation in coverage[i]["citations"]
+    )
+    return [{"chunk_id": cid, "quote": quote,
+             "source_id": index[cid]["source_id"], "role": index[cid]["role"]}
+            for cid, quote in passages]
+
+
 def validated_uncertainties(selection, request, coverage, supports, requirement_checks):
     """Validate two-way links after scope, role and literal citation validation.
 
@@ -126,18 +137,10 @@ def validated_uncertainties(selection, request, coverage, supports, requirement_
                                                for i in checks[rid]["coverage_indexes"]}):
             raise DomainError(
                 "La incertidumbre incorpora cobertura de otros incisos no vinculados.")
-        passages = list(dict.fromkeys(
-            (citation["chunk_id"], citation["quote"])
-            for i in covered for citation in coverage[i]["citations"]
-        ))
+        passages = uncertainty_passages(covered, coverage, index)
         if row["basis"] == "contradiction" and len(passages) < 2:
             raise DomainError("Una contradicción necesita al menos dos pasajes contrastados.")
-        validated.append({
-            **row,
-            "passages": [{"chunk_id": cid, "quote": quote,
-                          "source_id": index[cid]["source_id"], "role": index[cid]["role"]}
-                         for cid, quote in passages],
-        })
+        validated.append({**row, "passages": passages})
     return validated
 
 

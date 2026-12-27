@@ -142,3 +142,28 @@ def test_qualified_attribution_cannot_clear_count_control(prefix):
     row = _run(_item(ISSUER + " " + DETAIL), answer=answer,
                additional=[dict(input_id="A1", quote=DETAIL)])
     assert COUNT_REVIEW in row["gaps"] and not row["answer"]
+
+
+@pytest.mark.parametrize("prefix", [
+    "La Dirección Técnica de Planta informa que ", "Según la Dirección Técnica de Planta, ",
+])
+@pytest.mark.parametrize("direct", [True, False])
+def test_count_attributed_to_a_named_unit_in_the_cited_attachment(prefix, direct):
+    answer = prefix + "las cuatro mesas de ensayo quedaron habilitadas para uso docente."
+    extra = [dict(input_id="A1", quote=DETAIL)] if direct else []
+    file = _item(ISSUER + " " + DETAIL + "\n\nDirección Técnica de Planta")
+    row = _run(file, answer=answer, additional=extra)
+    assert row["answer"] == answer and row["gaps"] == ["Entregar copia."]
+    assert [s["quote"] for s in row["contribution_sources"]] == [ISSUER, DETAIL]
+
+
+@pytest.mark.parametrize("prefix", [
+    "La Oficina de Almacén informa que ", "La Dirección Técnica de Planta no informa que ",
+    "Según la Dirección Técnica de Planta en 2032, ", "La Dirección Técnica de Planta, ",
+])
+def test_named_source_requires_the_same_attachment_and_no_qualifications(prefix):
+    answer = prefix + "las cuatro mesas de ensayo quedaron habilitadas para uso docente."
+    file = _item(ISSUER + " " + DETAIL + "\n\nDirección Técnica de Planta")
+    other = _item("Oficina de Almacén", "other")
+    row = _run(file, other, answer=answer, additional=[dict(input_id="A1", quote=DETAIL)])
+    assert COUNT_REVIEW in row["gaps"] and not row["answer"]
