@@ -1,5 +1,6 @@
 """Live FIAGA progress and checkpoint recovery with synthetic documents and engines."""
 
+import time
 from contextlib import ExitStack
 from copy import deepcopy
 from threading import Event
@@ -114,7 +115,16 @@ def test_http_progress_survives_failed_request_and_restart(tmp_path, pdf_bytes):
         app.state.pool_jobs.schedule(case_id)
         try:
             assert entered.wait(10)
-            reading = client.get(path).json()
+            # Identification and checks start independently. Keep the identifier
+            # paused until the HTTP snapshot includes the completed checks.
+            deadline = time.monotonic() + 5
+            while True:
+                reading = client.get(path).json()
+                assert not reading["error"]
+                if reading["progress"]["steps"]["checks"] == "done":
+                    break
+                assert time.monotonic() < deadline, reading["progress"]
+                time.sleep(.02)
             assert reading["reading"]["pages"] == [
                 {"number": 1, "method": "native", "needs_review": False}]
             assert set(reading["checks"]) == {"requester", "respect", "integrity"}
