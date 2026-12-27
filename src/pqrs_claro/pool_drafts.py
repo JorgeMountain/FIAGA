@@ -16,6 +16,7 @@ from .draft_engine import OpenAIDraftEngine
 from .draft_graph import build_draft_graph
 from .draft_service import _GuardedEngine, _secop_partial_state
 from .evidence_contract import apply_evidence_contract, catalog_audit
+from .evidence_partial import evidence_partial
 from .identification import OpenAIIdentifier
 from .models import DomainError, Page
 from .performance_metrics import submit_context, track_case
@@ -384,6 +385,8 @@ class PoolDrafts:
                     # Los candidatos sin vínculo documental e identificadores
                     # provisionales solo se muestran en el seguimiento de fuentes.
                     result = _secop_partial_state(request, finding)
+                    if result is None and not finding.get("tabular_result"):
+                        result = evidence_partial(request, finding, finding.get("checks", []))
                     finding.pop("secop_lookups", None)
                     if result is not None:
                         result = _GuardedEngine(writer, check_scope).check_partial(

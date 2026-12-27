@@ -13,10 +13,11 @@ from .external_connectors import (
     _RE_SECOP_CONTRACT,
     _RE_SECOP_PROCESS,
     _RE_YEAR,
+    UDEA_NIT,
     _strip_contacts,
 )
 from .external_evidence import stage_record
-from .secop_listing import listing_query
+from .secop_listing import inventory_scope_gap, listing_query, matrix_only
 from .secop_lookup import SecopLookups
 from .secop_review import ReviewJobs
 from .source_library import make_chunks
@@ -383,13 +384,20 @@ class AutomaticSecop:
         # Peticiones con el mismo filtro comparten páginas. Si una pide los nombres
         # publicados, el anexo común los incluye sin duplicar la consulta.
         plans = {r["id"]: _inventory({**r, "secop_received_date": received_date}) for r in requests}
-        named = {p for p in plans.values() if p and p.public_roles}
+        self._scope_gaps = {
+            rid: gap
+            for rid, plan in plans.items()
+            if plan and (gap := inventory_scope_gap(self._requests[rid]))
+        }
+        named = {
+            p for rid, p in plans.items() if p and p.public_roles and rid not in self._scope_gaps
+        }
         for request in requests:
             rid = request["id"]
             inventory = plans[rid]
             if inventory:
-                if replace(inventory, public_roles=True) in named:
-                    inventory = replace(inventory, public_roles=True)
+                roles = replace(inventory, public_roles=True) in named
+                inventory = replace(inventory, public_roles=roles)
                 self._inventories.add(rid)
                 handle = self._pool.submit(inventory.label, listing=inventory)
                 self._operations.setdefault(handle.key, uuid4().hex)
@@ -398,8 +406,11 @@ class AutomaticSecop:
             for query, scope, reason in criteria(request):
                 self._submit(request["id"], query, scope, reason)
 
+        # La clasificación de tipos contractuales no determina pertenencia a una unidad,
+        # contraparte o matriz. Evitar esa lectura de IA para los puntos incompatibles.
+        eligible = [r for r in requests if r["id"] not in self._scope_gaps]
         self._reviews = ReviewJobs(
-            self._pool, self._handles, requests, assessor, connector, library, case_id
+            self._pool, self._handles, eligible, assessor, connector, library, case_id
         )
 
     def _submit(self, rid, query, scope, reason):
@@ -516,9 +527,26 @@ class AutomaticSecop:
             return candidates
         logs, rows = [], []
         for handle, reason in list(self._handles[rid].values()):
-            result = self._reviews.result(handle, rid)
-            record = result.pop("record")
+            gap = self._scope_gaps.get(rid) if handle.listing else None
+            result = self._pool.result(handle) if gap else self._reviews.result(handle, rid)
+            record = result.pop("record", None)
             result.update(reason=reason, operation_id=self._operations[handle.key])
+            if gap:
+                # Conservar la consulta y sus tiempos. Ni el lector ni la interfaz deben
+                # recibir totales o un Excel de alcance distinto, incluso si otro punto
+                # de esta preparación sí puede utilizar la misma consulta.
+                record = None
+                result["listing"] = dict(
+                    nit=UDEA_NIT,
+                    start=str(handle.listing.start),
+                    end=str(handle.listing.end),
+                    provisional=handle.listing.provisional,
+                    scope="Consulta institucional por NIT",
+                )
+                result["candidates"] = []
+                if result["status"] in {"verified", "not_found"}:
+                    result.update(status="ambiguous", message=gap)
+                result.pop("incomplete", None)
             if record and not handle.listing and self._ambiguous(rid, handle.query, record):
                 result.update(
                     status="ambiguous",
@@ -626,7 +654,9 @@ class AutomaticSecop:
         unresolved = [
             log
             for log in logs
-            if (log["status"] != "verified" or log.get("incomplete")) and not log.get("refined")
+            if (log["status"] != "verified" or log.get("incomplete"))
+            and not log.get("refined")
+            and not (log.get("listing") and rid in self._scope_gaps and matrix_only(request))
         ]
         messages = list(dict.fromkeys(log["message"] for log in unresolved))
         if rid not in self._inventories and _LIST.search(

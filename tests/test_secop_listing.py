@@ -3,6 +3,7 @@
 import json
 import time
 from datetime import date
+from unittest.mock import Mock
 
 import pytest
 
@@ -86,6 +87,149 @@ def test_dates_from_heading_but_not_other_questions():
     assert listing_query(request, "Reglamento general de contratación") is None
     exact = listing_query({}, "Listado de contratos de la UdeA firmados en 2025")
     assert not exact.overlap and not exact.interadmin and len(list(exact.windows())) == 1
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [
+        "de la Facultad de Artes",
+        "que ejecutó la Vicerrectoría de Investigación",
+        "del Instituto Regional",
+        "de la Seccional Norte",
+        "suscritos con la Alcaldía de Prueba",
+        "entre la Universidad de Antioquia y la Agencia de Prueba",
+        "firmados por la UdeA con XYZ",
+        "con XYZ y ABC",
+        "según el archivo de Excel",
+        "registrados en las matrices",
+        "de valor superior a diez millones",
+        "cuyo valor sea mayor que un millón",
+        "por más de $10.000.000",
+        "vigentes",
+    ],
+)
+def test_institutional_filter_does_not_cover_a_subset(selection):
+    request = {
+        "description": "Relación de contratos interadministrativos en 2025.",
+        "source_refs": [{"quote": f"Contratos interadministrativos {selection} en 2025"}],
+    }
+    assert listings.inventory_scope_gap(request)
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [
+        "Entregue en formato de matriz los contratos con fecha y valor.",
+        "Listado de contratos suscritos con la UdeA en Excel.",
+        "Relación de contratos con los nombres de los supervisores.",
+        "Total de convenios por entidad contraparte y año.",
+    ],
+)
+def test_delivery_columns_and_format_do_not_limit_the_population(selection):
+    assert not listings.inventory_scope_gap({"description": selection})
+
+
+@pytest.mark.parametrize("add_later", [False, True])
+def test_request_for_exact_contract_in_faculty_does_not_use_inventory(tmp_path, add_later):
+    library = SourceLibrary(tmp_path, PDFExtractor())
+    cid = "CO1.PCCNTR.1234567"
+    listing = "Listado de contratos interadministrativos de la Facultad de Artes suscritos en 2025."
+    request = {"id": "R", "description": f"{listing} Informe el estado de {cid}."}
+    conn = Mock()
+    conn._get_json.side_effect = DomainError("Sin red")
+    conn.search.return_value = [
+        dict(
+            external_id=cid,
+            evidence_text="Estado del contrato: liquidado",
+            fields={"status": "Liquidado"},
+            title="Contrato de prueba",
+            provider_label="SECOP II",
+            url="https://www.datos.gov.co/",
+            queried_at="2026-02-01",
+        ),
+    ]
+    initial = dict(request, description=listing) if add_later else request
+    service = AutomaticSecop(library, conn, "case", [initial])
+    try:
+        if add_later:
+            # Simular un ID confirmado al estar ya en curso el listado del mismo punto.
+            service._direct["R"].append(cid)
+            service._submit("R", cid, "", "Identificador oficial en la petición")
+            original = service._pool.result
+
+            def without_metadata(handle):
+                result = original(handle)
+                result.pop("listing", None)
+                return result
+
+            service._pool.result = without_metadata
+        supports = service.enrich(request, [])
+        assert supports
+        logs = service.annotate(request, {"supports": supports})["secop_lookups"]
+        (exact,) = [log for log in logs if log["query"] == cid]
+        assert exact["status"] == "verified" and "listing" not in exact
+        assert len(service.staged) == 1
+        if add_later:
+            (failed,) = [log for log in logs if log.get("listing")]
+            assert failed["status"] == "unavailable" and "source_id" not in failed
+            assert "count" not in failed["listing"]
+        else:
+            conn._get_json.assert_not_called()
+        conn.search.assert_called_once_with(cid, limit=10)
+    finally:
+        service.close()
+
+
+def test_scope_is_checked_per_point_before_reading_and_reusing_old_evidence(tmp_path):
+    library = SourceLibrary(tmp_path, PDFExtractor())
+    text = "Listado de contratos interadministrativos suscritos en 2025 "
+    general = {"id": "A", "description": text + "por contraparte y año, en Excel."}
+    narrow = {"id": "B", "description": text + "con el Municipio de Prueba. Indique firmantes."}
+    conn = Connector(count(1), [row(1, "2025-01-31", "100.10")], count(1))
+    service = AutomaticSecop(library, conn, "case", [general, narrow])
+    try:
+        chunks = service.enrich(general, [])
+        assert chunks
+        original = service.annotate(general, {"supports": []})
+        assert partial_answer(general, original)
+        assert not partial_answer(narrow, original, with_matrix=True)
+        local = {"source_id": "case-local"}
+        assert service.enrich(narrow, [local, *chunks]) == [local]
+        assert not service.preview(narrow, {})["supports"]
+        finding = service.annotate(narrow, {"supports": []})
+        assert not finding["supports"] and finding["secop_pending"]
+        (log,) = finding["secop_lookups"]
+        assert log["operation_id"] == original["secop_lookups"][0]["operation_id"]
+        assert log["status"] == "ambiguous" and "contrapartes" in log["message"]
+        assert "source_id" not in log
+        assert not {"count", "years", "xlsx", "value"}.intersection(log["listing"])
+        assert not partial_answer(narrow, finding)
+        assert len(service.staged) == 1 and len(conn.sent) == 3
+        assert "nombre_supervisor" not in conn.sent[1]["$select"]
+    finally:
+        service.close()
+
+
+@pytest.mark.parametrize("contrast", [False, True])
+def test_matrix_source_is_not_replaced_by_general_inventory_or_blocked_by_it(tmp_path, contrast):
+    library = SourceLibrary(tmp_path, PDFExtractor())
+    request = {
+        "id": "R",
+        "description": "Según la matriz de control, total de contratos interadministrativos "
+        "suscritos en 2025." + (" Contraste con SECOP II." if contrast else ""),
+    }
+    conn = Connector(count(1), [row(1, "2025-01-31", "100.10")], count(1))
+    reader = Mock()
+    service = AutomaticSecop(library, conn, "case", [request], assessor=reader)
+    try:
+        assert not service.enrich(request, [])
+        result = service.annotate(request, {"supports": [], "missing": []})
+        assert not service.staged and len(conn.sent) == 3
+        assert result["secop_lookups"][0]["status"] == "ambiguous"
+        assert bool(result.get("secop_pending")) == bool(result["missing"]) == contrast
+        reader.classify_secop.assert_not_called()
+    finally:
+        service.close()
 
 
 def test_paging_both_roles_and_no_double_count_on_midyear_start(monkeypatch):

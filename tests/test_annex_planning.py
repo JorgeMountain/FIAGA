@@ -162,6 +162,14 @@ def test_secop_attachment_is_derived_from_verified_rows_only(inventory):  # noqa
     sid = path.split("/")[3]
     source = _chunk(library, owner, sid)
     row = _row("Entregue un listado de contratos en Excel.", source)
+    for limited in (
+        "Listado de contratos de la Facultad de Artes en Excel.",
+        "Listado de contratos interadministrativos suscritos en 2024.",
+        f"Informe sobre el contrato {INCLUDED}.",
+    ):
+        subset = dict(row, request_snapshot={"description": limited})
+        excluded = plan_annexes(library, owner, [subset], flow="pool")
+        assert excluded.notices and not excluded.options
     plan = plan_annexes(library, owner, [row], flow="pool")
     assert len(plan.options) == 1 and plan.options[0]["kind"] == "secop"
     assert not plan.notices

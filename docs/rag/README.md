@@ -27,4 +27,17 @@ En cada punto, `directed_search.attempts` indica cuántas rondas adicionales se 
 
 Para incorporar un respaldo de una dependencia, consulta la [guía de entradas por expediente](../integraciones/ENTRADAS_POR_EXPEDIENTE.md).
 
+## Alcance de los parciales y de las matrices
+
+La consulta automática a SECOP II conserva su traza cuando el inventario institucional no distingue una dependencia, una contraparte u otro filtro solicitado. Ese inventario queda fuera de la redacción y de los anexos del punto. Las fichas individuales siguen requiriendo identidad y citas propias.
+
+Un punto con pendientes puede adelantar información respaldada por pasajes verificables de la norma, el acta o la ficha correspondiente. El borrador conserva los controles abiertos y no resuelve por su cuenta contradicciones, firmas ni autorizaciones de entrega.
+
+Para una matriz autorizada y con columnas inequívocas, FIAGA distingue dos consultas.
+
+- `grouped` agrupa las firmas por año y contraparte dentro de la dependencia. Informa por separado cuántas filas tienen cuantía y cuánto suman. Una celda vacía no cuenta como cero.
+- `records` relaciona instrumentos de las contrapartes pedidas con inicio documentado en el periodo. No presume ejecución por la fecha de firma, por el año del número contractual ni por una fecha de otra hoja. Queda pendiente el cotejo de los contratos que pudieron empezar antes o carecen de inicio verificable.
+
+El anexo conserva las filas incluidas y los motivos de exclusión. Para cotejar estos párrafos se reproduce la consulta sobre el original autorizado, se comprueban las huellas del informe y su resumen y se compara la redacción con el resultado. La fila de referencia permite localizar la hoja. Por sí sola no acredita un subtotal. Los controles `tabular_report_verified` y `matrix_statements_verified` se cuentan aparte de las citas por línea del lector.
+
 [Documentación](../README.md) · [Fuentes externas](../integraciones/README.md) · [Modelo de datos](../bases-de-datos/MODELO.md)

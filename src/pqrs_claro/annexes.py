@@ -13,6 +13,7 @@ from .annex_formats import generated_file, public_secop_file
 from .annex_intent import annex_intent
 from .external_evidence import read_inventory
 from .models import DomainError
+from .secop_listing import inventory_scope_gap
 from .source_documents import available_copy_matches, delivery_document_target
 from .source_library import make_chunks
 from .storage import Conflict
@@ -354,6 +355,9 @@ def _point(plan, row, lookup):
             if source.get("secop_inventory"):
                 if not verified:
                     raise Conflict("La cita del inventario ya no es válida.")
+                if gap := inventory_scope_gap(request, source["secop_inventory"]):
+                    plan.notice(label, gap)
+                    continue
                 inventories[sid] = source
                 continue
             if source["filename"].upper().startswith("SECOP_II_") and source.get("case_id"):

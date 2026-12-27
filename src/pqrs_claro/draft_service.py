@@ -12,8 +12,8 @@ from .answer_coverage import DETAIL_POLICY_HASH
 from .claim_grounding import LINE_POLICY, grounding
 from .draft_repair import has_repair_targets
 from .draft_store import DraftStore
-from .evidence_contract import pending_identity
-from .evidence_partial import evidence_partial
+from .evidence_contract import normalize_pending, pending_identity
+from .evidence_partial import evidence_partial, has_contradiction
 from .intake_drafting import drafting_context
 from .models import DomainError
 from .performance_metrics import operation, submit_context, track_case
@@ -36,7 +36,8 @@ PILOT_DRAFT_VERSION = 31
 def _secop_partial_state(request, finding):
     """Permitir un borrador parcial únicamente con citas verificadas de esta petición."""
     logs = finding.get("secop_lookups", [])
-    if not request or not finding.get("supports") or finding.get("status") == "error":
+    if (not request or not finding.get("supports") or finding.get("status") == "error"
+            or has_contradiction(finding)):
         return None
     from .tabular_answers import table_paragraphs
 
@@ -138,6 +139,32 @@ class _GuardedEngine:
     def check_partial(self, library, case_id, request, finding, partial, *, staged=()):
         """Mismos controles en la bandeja y en la preparación por lotes."""
         _recheck_tables(library, case_id, finding, partial, staged=staged)
+        if (finding.get("tabular_result") or {}).get("mode") in {"grouped", "records"}:
+            # Los agregados proceden de la reproducción completa realizada arriba.
+            # La fila de anclaje por sí sola nunca acredita el texto ni las cifras.
+            from .tabular_answers import scoped_plan, table_paragraphs
+
+            plan = scoped_plan(request)
+            anchors = [r for r in finding["supports"] if r.get("tabular_query")]
+            allowed = request.get("allowed_collection_ids", [])
+            expected = table_paragraphs(finding)
+            if (not plan or len(anchors) != 1 or not expected
+                    or finding.get("request_id") != request.get("id")
+                    or request.get("case_id") != case_id
+                    or anchors[0].get("collection_id") not in allowed
+                    or partial["draft"]["paragraphs"] != expected
+                    or partial["draft"]["status"] != "needs_evidence"
+                    or not partial["draft"].get("pending")):
+                raise ValueError("No se pudo verificar la respuesta contra la matriz.")
+            saved = anchors[0]["tabular_query"]["plan"]
+            if not saved.get("sheet_id") or saved != {**plan, "sheet_id": saved["sheet_id"]}:
+                raise ValueError("La consulta de la matriz no corresponde a la petición actual.")
+            partial["checks"]["local_checks"].append({
+                "code": "matrix_statements_verified", "passed": True,
+                "description": "Se reprodujeron los filtros, las cifras y el texto de cada "
+                               "párrafo con la matriz autorizada.",
+            })
+            return partial
         # Un parcial sin localización no puede heredar el trato de un lector antiguo.
         draft = partial["draft"]
         finding.setdefault("citation_locations", [])
@@ -408,6 +435,16 @@ class DraftService:
                         )
                     seen.add(chunk_id)
                     extra = {"reason": support.get("reason", ""), "role": support.get("role")}
+                    # Al rematerializar las líneas no perder las restricciones que
+                    # llegaron con la unidad normativa o el ejemplo seleccionado.
+                    metadata = support.get("retrieval_metadata") or {}
+                    limits = {k: metadata[k] for k in (
+                        "review_only", "partial_extract", "row_example", "article_status",
+                        "article_number", "inferred_doc_status",
+                    ) if k in metadata}
+                    if limits:
+                        extra["retrieval_metadata"] = {**(chunk.get("retrieval_metadata") or {}),
+                                                       **limits}
                     if receipt := support.get("provenance_receipt"):
                         if self.library.provenance_receipt(case_id, support) != receipt:
                             raise Conflict(
@@ -502,7 +539,7 @@ class DraftService:
                     # verificadas. Los candidatos se conservan en el mapa original.
                     reconciled[finding["request_id"]]["secop_lookups"] = [
                         {k: entry[k] for k in ("source_id", "status", "query", "incomplete",
-                                              "listing") if k in entry}
+                                              "listing", "version") if k in entry}
                         for entry in finding["secop_lookups"]
                         if entry.get("status") == "verified"
                         and entry.get("source_id") in selected_ids
@@ -525,6 +562,22 @@ class DraftService:
             for s in (supports or [])
         ]
 
+    @staticmethod
+    def _same_partial(request, finding, draft):
+        """Reproducir sin IA el texto y los controles antes de cambiar de mapa."""
+        def controls(items):
+            return [
+                {k: v for k, v in item.items() if k not in {"resolution", "origins"}}
+                for item in items
+            ]
+
+        pending = normalize_pending(request, finding, [])
+        if (controls(pending) != controls(draft.get("pending", []))
+                or any(not DraftService._is_open_pending(p) for p in draft["pending"])):
+            return False
+        refreshed = evidence_partial(request, finding, pending)
+        return bool(refreshed and refreshed["draft"]["paragraphs"] == draft.get("paragraphs"))
+
     def _retained_draft_results(
         self, case, previous, all_findings, active_ids, target_set, fingerprint
     ):
@@ -542,6 +595,7 @@ class DraftService:
             and previous.get("model") == self.settings.model
         ):
             retained = []
+            requests = None
             for r in previous.get("results", []):
                 rid = r.get("request_id")
                 if rid in active_ids or rid in target_set:
@@ -551,6 +605,15 @@ class DraftService:
                         == self._support_signature(cur.get("supports"))
                         and r.get("citation_locations") == cur.get("citation_locations")
                         and r.get("sufficiency", {}) == cur.get("sufficiency", {})):
+                    if (r.get("draft") or {}).get("evidence_partial"):
+                        if requests is None:
+                            requests = {p["id"]: p for p in build_source_requests(
+                                case, reference_date=case.get("corrected_reference_date")
+                            )}
+                        if rid not in requests or not self._same_partial(
+                            requests[rid], cur, r["draft"]
+                        ):
+                            continue
                     retained.append(deepcopy(r))
             return retained
         return []
@@ -741,6 +804,8 @@ class DraftService:
         """Un parcial ya cotejado no habilita el paso al redactor de texto libre."""
         if (
             row.get("stale")
+            or any(p.get("basis") == "contradiction" and DraftService._is_open_pending(p)
+                   for p in row.get("pending", []))
             or (row.get("paragraphs") and not (force_redraft and not row.get("edited_by")))
             or row.get("status") == "approved"
             or finding.get("status") == "error"

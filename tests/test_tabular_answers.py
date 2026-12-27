@@ -22,8 +22,14 @@ from pqrs_claro.draft_engine import _supports
 from pqrs_claro.draft_service import _recheck_tables, _secop_partial_state
 from pqrs_claro.pool_drafts import _draft_result, _source_result
 from pqrs_claro.storage import Conflict
-from pqrs_claro.tabular_answers import attach_tables, report_for_attachment, table_paragraphs
-from pqrs_claro.tabular_report import _inventory, _reconcile
+from pqrs_claro.tabular_answers import (
+    attach_tables,
+    report_for_attachment,
+    scoped_plan,
+    table_paragraphs,
+)
+from pqrs_claro.tabular_export import export_report
+from pqrs_claro.tabular_report import _inventory, _reconcile, build_report
 
 SCOPE = "matrices-y-controles"
 
@@ -202,3 +208,91 @@ def test_join_requires_unique_id_not_process_or_amount_and_reports_conflicts():
     assert check["value_conflicts"] == [11] and check["date_conflicts"] == [11]
     assert _reconcile([row, dict(row)], cols, inventory)["matched"] == 0
     assert row["reason"]
+
+
+_GROUPED = (
+    "Según las matrices de convenios interadministrativos de la Facultad de Ciencias, "
+    "indicar cuántos se firmaron por entidad contraparte en 2024 y su valor total."
+)
+
+
+def test_scoped_matrix_keeps_the_original_citation_and_rechecks_its_rows(sample):
+    lib, _, _, _ = sample
+    req = dict(_request(), description=_GROUPED, source_refs=[dict(quote="4. " + _GROUPED)])
+    result = attach_tables(lib, req, _finding())
+    anchor = result["supports"][0]
+    trace = anchor["tabular_query"]
+    assert trace["plan"] == dict(scoped_plan(req), sheet_id=trace["plan"]["sheet_id"])
+    assert scoped_plan(req) == scoped_plan(dict(req, secop_received_date="2026-01-02"))
+    assert "inventory_source" not in trace["plan"]
+    prior = {k: v for k, v in anchor.items() if k != "tabular_query"}
+    prior.update(role="historical_evidence", reason="Descripción del primer lector.")
+    preserved = attach_tables(lib, req, dict(_finding(), supports=[prior]))["supports"][0]
+    assert {k: preserved[k] for k in prior} == prior
+    summary = result["tabular_result"]
+    assert summary["references"] == {"distinct": 2, "parties": 1, "missing": 0}
+    assert summary["groups"][0]["excel_rows"] == [2, 3]
+    assert summary["exclusions"] == {"earlier": 1, "undated": 1, "later": 1}
+    text = " ".join(p["text"] for p in table_paragraphs(result))
+    assert "$1.234,50" in text and "Entidad municipal" in text
+    assert "Entidad distrital" not in text and "giros" not in text
+    report = report_for_attachment(lib, "abc", anchor)
+    with ZipFile(BytesIO(export_report(report))) as archive:
+        data = b" ".join(archive.read(name) for name in archive.namelist())
+        assert b"Entidad municipal" in data and b"Entidad distrital" not in data
+        assert b"1234.50" in data and report["sha256"].encode() in data
+    with pytest.raises(ValueError):
+        report_for_attachment(lib, "abc", dict(anchor, chunk_id=anchor["chunk_id"][:-1] + "5"))
+    forged = deepcopy(result)
+    forged["tabular_result"]["groups"][0]["value"] = "8888"
+    assert not table_paragraphs(forged)
+    with pytest.raises(ValueError):
+        report_for_attachment(lib, "abc", forged["supports"][0])
+    for other in ("Otra", "Ciencia", "Ciencias y Artes"):
+        different = dict(req, description=_GROUPED.replace("Ciencias", other), source_refs=[])
+        assert attach_tables(lib, different, _finding()) == _finding()
+
+
+@pytest.mark.parametrize("restriction", [
+    "con el Municipio de Apartadó", "en ejecución", "vigentes", "liquidados",
+    "durante el segundo semestre", "con firma en febrero", "después de mayo",
+    "hasta la radicación", "y 2026", "con valor superior a $300", "con la Escuela de Artes",
+])
+def test_scoped_plan_never_discards_filters_from_original_or_description(restriction):
+    raw = _GROUPED.rstrip(".") + " " + restriction + "."
+    assert scoped_plan(dict(description=raw)) is None
+    assert scoped_plan(dict(description=_GROUPED, source_refs=[dict(quote=raw)])) is None
+
+
+def test_scoped_sheet_excludes_ambiguous_references_and_keeps_zero(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr("pqrs_claro.tabular_report._links", lambda *_: {})
+    rows = []
+
+    def add(ref, value, date="2024-05-01", unit="Facultad de Ciencias", party="Municipio"):
+        values = {"Dependencia": unit, "Contrato": ref, "Contraparte": party,
+                  "Fecha de firma": date, "Valor total": value}
+        rows.append(dict(excel_row_num=len(rows) + 2, data=values))
+
+    add("A", "0")
+    add("B", "50")
+    add("B", "50")
+    add("C", "200", unit="Facultad de Ciencias Humanas")
+    add("N-2024", "500", date=None)
+    add("", "200")
+    add("D", "40", party="")
+    add("E", "1.000")
+    add("F", "180", date="2024")
+    sheet = dict(sheet_id="s", sheet_name="Convenios interadministrativos", filename="test.csv",
+                 doc_id="d", sheet_index=1, sha256="a" * 64, rows=rows, truncated=False,
+                 complete=True, rows_limited=False, columns=list(rows[0]["data"]))
+    plan = dict(scoped_plan(dict(description=_GROUPED)), sheet_id="s")
+    retriever = SimpleNamespace(query_tabular_sheet=lambda *a, **k: sheet)
+    report = build_report(retriever, plan, {})
+    assert report["groups"][0]["excel_rows"] == [2, 9]
+    assert report["totals"]["count"] == 2
+    assert report["totals"]["value"] == "0" and report["totals"]["value_count"] == 1
+    assert report["exclusions"] == {
+        "duplicate": 2, "outside_unit": 1, "undated": 2, "unidentified": 2,
+    }

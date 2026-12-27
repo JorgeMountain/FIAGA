@@ -212,9 +212,9 @@ def partial_answer(request, finding, *, with_matrix=False):
         meta = entry.get("listing")
         quote = source.get("quote", "")
         if meta:
-            from .secop_listing import summary_text
+            from .secop_listing import inventory_scope_gap, summary_text
 
-            if summary_text(meta).split() != quote.split():
+            if inventory_scope_gap(request, meta) or summary_text(meta).split() != quote.split():
                 continue
             lines = _inventory(text, meta, with_matrix=with_matrix)
         else:

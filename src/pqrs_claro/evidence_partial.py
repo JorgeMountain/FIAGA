@@ -12,10 +12,13 @@ La fecha de un acto no prueba por sí sola sus efectos ni el ejercicio del cargo
 from __future__ import annotations
 
 import re
+from collections import defaultdict
 
 from .independent_support import secondary_source_ids
 from .information_requests import awaiting_condition, conditional_copy
+from .partial_records import receipt_excerpt, record_excerpt
 from .retrieval_local import _EFFECTIVE, _labelled_date
+from .retrieval_query import _extract_requested_articles
 from .source_scope import _plain_lexical_text as plain
 from .source_scope import source_in_scope, tokenize
 from .source_sufficiency import coverage_uses
@@ -180,6 +183,8 @@ def _matches_norm(query, title, number, source_id):
 
     requested = _articles_by_norm(query)
     if requested:
+        # El catálogo separa con puntos medios el número, el año y el título.
+        title = re.sub(r"(?<=\d)\s*·\s*(?=\d{4}\b)", " de ", title)
         refs = _extract_norm_title_refs([title])
         return (
             len(refs) == 1
@@ -188,6 +193,32 @@ def _matches_norm(query, title, number, source_id):
         )
     doc = {"doc_id": source_id, "titulo_original_bd": title}
     return (source_id, number) in _named_articles(query, [doc])
+
+
+def _norm_heading(query, source, fragments):
+    """Resolver una sigla de catálogo solo con el encabezado citado del mismo original."""
+    from .retrieval_query import _expand_norm_abbreviations
+
+    title = plain(source.get("title") or "").replace("_", " ")
+    headings = set()
+    for other, quote, loc in fragments:
+        if (other["source_id"] != source["source_id"] or other["page"] != 1
+                or other["line_start"] != 1 or loc["passage_line_start"] != 1
+                or other["category"] != source["category"] or not source.get("sha256")
+                or any(other.get(k) != source.get(k) for k in ("sha256", "version", "title"))):
+            continue
+        match = _ACT.match(" ".join(quote.split()))
+        if not match:
+            continue
+        # Una norma mencionada en el objeto o en una derogatoria no es el encabezado.
+        heading = match[0]
+        aliases = _expand_norm_abbreviations([heading])
+        if not any(title.split(" ", 1)[0] == plain(a).replace(" ", "") for a in aliases):
+            continue
+        issued = parse_date_text(heading)
+        if issued and issued in extract_date_intervals(query, mask_norm_citations=False):
+            headings.add((heading, other["chunk_id"]))
+    return next(iter(headings)) if len(headings) == 1 else None
 
 
 def _norm_excerpt(query, source, passage, supported):
@@ -199,7 +230,7 @@ def _norm_excerpt(query, source, passage, supported):
     ):
         return None
     text = " ".join(passage.split())
-    named = set(_ARTICLE.findall(plain(query)))
+    named = _extract_requested_articles([query], lists=True)
     if named:
         # Un artículo de otra norma con la misma numeración no basta.
         direct = [i for i in _ARTICLE.finditer(plain(text)) if i[1] in named]
@@ -211,6 +242,13 @@ def _norm_excerpt(query, source, passage, supported):
             return None
         if not _matches_norm(query, norm, number, source["source_id"]):
             return None
+        if {"edicion", "version"}.intersection(tokenize(query)):
+            dates = extract_date_intervals(query, mask_norm_citations=False)
+            edition = [d for d in dates if d[0] == d[1]]
+            if edition and not set(edition) <= set(
+                extract_date_intervals(norm, mask_norm_citations=False)
+            ):
+                return None
         # Conservar todas las frases del pasaje, incluidas condiciones y excepciones.
         # Si la cita termina en mitad de otro párrafo, solo cabe usar los anteriores
         # completos. Nunca extender la cita al resto del fragmento.
@@ -293,6 +331,25 @@ def _coverage_links(summary):
     return by_index
 
 
+def _candidate(position, source, loc, text, *references):
+    return (
+        position, str((source.get("retrieval_metadata") or {}).get("issued_on") or ""),
+        source.get("sha256") or source["source_id"], loc["page"],
+        loc["chunk_line_start"], loc["passage_line_start"], loc["passage_line_end"],
+        tuple(dict.fromkeys((*references, source["chunk_id"]))), text,
+    )
+
+
+def has_contradiction(finding):
+    summary = finding.get("sufficiency") or {}
+    return any(
+        gap.get("basis") == "contradiction"
+        for group in (finding.get("checks"), finding.get("missing"),
+                      summary.get("uncertainties"), summary.get("evaluated_gaps"))
+        for gap in group or ()
+    )
+
+
 def evidence_partial(request, finding, pending):
     """Elaborar únicamente texto atribuido, sin invocar al modelo ni aceptar datos libres."""
     summary = finding.get("sufficiency") or {}
@@ -310,8 +367,7 @@ def evidence_partial(request, finding, pending):
         or "analysis_error" in finding.get("evidence_states", [])
         or not pending
         or any(p.get("basis") == "contradiction" for p in pending)
-        or any(c.get("basis") == "contradiction" for c in summary.get("uncertainties", []))
-        or any(g.get("basis") == "contradiction" for g in summary.get("evaluated_gaps", []))
+        or has_contradiction(finding)
         or not any(
             p.get("blocks_approval", True)
             and p.get("basis") != "metadata_only"
@@ -326,14 +382,18 @@ def evidence_partial(request, finding, pending):
             or len({s["chunk_id"] for s in supports}) != len(supports)):
         return None
     excluded = secondary_source_ids(finding)
-    excluded.update(entry["source_id"] for entry in finding.get("secop_lookups", [])
-                    if entry.get("source_id"))
+    lookups = defaultdict(list)
+    for entry in finding.get("secop_lookups", []):
+        if entry.get("source_id"):
+            lookups[entry["source_id"]].append(entry)
     sources = {
         s["chunk_id"]: s
         for s in supports
         if (
             s.get("source_id") not in excluded
             and not s.get("origin_case_id")
+            and s.get("origin_selection") != "candidate"
+            and s.get("validity") not in ("superseded", "repealed")
             and not s.get("needs_review")
             and s.get("is_latest")
             and s.get("method") == "native"
@@ -343,6 +403,7 @@ def evidence_partial(request, finding, pending):
             and not s.get("secop_inventory")
             and not s.get("tabular_query")
             and not s.get("sap_citation")
+            and s.get("lane") != "tabular"
             and (s.get("retrieval_metadata") or {}).get("lane") != "tabular"
             and not any((s.get("retrieval_metadata") or {}).get(key)
                         for key in ("review_only", "partial_extract", "row_example"))
@@ -364,6 +425,7 @@ def evidence_partial(request, finding, pending):
         return None
     positions = {r["id"]: n for n, r in enumerate(request["request_requirements"])}
     candidates = []
+    receipts = defaultdict(list)
     for i, aspect in enumerate(summary.get("coverage", [])):
         checks = links.get(i)
         if not checks or aspect.get("use") not in {"attributed_content", "verified_fact", "rule"}:
@@ -371,6 +433,7 @@ def evidence_partial(request, finding, pending):
         linked = {check["requirement_id"] for check in checks}
         query = " ".join(r["text"] for r in request["request_requirements"] if r["id"] in linked)
         supported = all(c["status"] == "supported" for c in checks)
+        position = min(positions[c["requirement_id"]] for c in checks)
         citations = aspect.get("citations", [])
         fragments = []
         for j, c in enumerate(citations):
@@ -383,10 +446,25 @@ def evidence_partial(request, finding, pending):
             fragments.append((source, excerpt, locations[i, j]))
         if not fragments or len(fragments) != len(citations):
             continue
-        # Las citas de un mismo documento también pueden aludir a hechos distintos.
-        # Cada párrafo procede de un solo rango, sin unir líneas omitidas.
+        # Cada transcripción procede de un solo rango, sin unir líneas omitidas.
+        # Los rótulos y los datos independientes mantienen sus referencias.
         multiple = len({s["source_id"] for s, _, _ in fragments}) > 1
         for source, quote, loc in fragments:
+            external = lookups.get(source["source_id"])
+            if external or (source.get("origin") or "").startswith("SECOP II (datos.gov.co)"):
+                # No transcribir la ficha como prosa. Identidad y campos deben estar
+                # citados por el mismo inciso, aunque consten en aspectos separados.
+                if (external and len(external) == len(checks) == 1
+                        and source.get("case_id") == request["case_id"]
+                        and not any(
+                            source["source_id"] in (p.get("linked_source_ids") or [])
+                            or source["chunk_id"] in (p.get("linked_chunk_ids") or [])
+                            for p in pending
+                        )
+                        and aspect["use"] == "attributed_content"
+                        and (aspect.get("application") or {}).get("status") == "not_requested"):
+                    receipts[position, query, source["chunk_id"]].append((quote, loc))
+                continue
             if multiple:
                 family = source.get("doc_family") or (source.get("retrieval_metadata") or {}).get(
                     "doc_family"
@@ -396,22 +474,35 @@ def evidence_partial(request, finding, pending):
                     continue
             text = _excerpt({**request, "description": query}, source, quote,
                             supported and len(fragments) == 1)
-            if not text or _RESTRICTED.search(plain(text)):
-                continue
-            candidates.append((
-                min(positions[c["requirement_id"]] for c in checks),
-                str((source.get("retrieval_metadata") or {}).get("issued_on") or ""),
-                source.get("sha256") or source["source_id"], loc["page"],
-                loc["chunk_line_start"], loc["passage_line_start"], loc["passage_line_end"],
-                source["chunk_id"], text,
-            ))
+            references = []
+            if not text and source["category"] in {"institutional_norm", "national_norm"}:
+                if header := _norm_heading(query, source, fragments):
+                    text = _norm_excerpt(query, {**source, "title": header[0]}, quote, False)
+                    if text:
+                        text = f"El documento se identifica como «{header[0]}». {text}"
+                        references.append(header[1])
+            if text and not _RESTRICTED.search(plain(text)):
+                candidates.append(_candidate(position, source, loc, text, *references))
+            elif (not multiple and source["category"] == "historical_attachment"
+                    and aspect["use"] == "attributed_content"
+                    and (aspect.get("application") or {}).get("status") == "not_requested"):
+                text = record_excerpt(query, source, quote, supported=supported,
+                                      restricted=_RESTRICTED)
+                if text:
+                    candidates.append(_candidate(position, source, loc, text))
+    for (position, query, chunk_id), entries in receipts.items():
+        source = sources[chunk_id]
+        text = receipt_excerpt(query, source, [q for q, _ in entries],
+                               lookups[source["source_id"]][0], restricted=_RESTRICTED)
+        if text:
+            candidates.append(_candidate(position, source, entries[0][1], text))
     paragraphs = []
     seen = set()
-    for *_, chunk_id, text in sorted(candidates):
+    for *_, chunk_ids, text in sorted(candidates):
         if text in seen:
             continue
         seen.add(text)
-        paragraphs.append(dict(text=text, cited_chunk_ids=[chunk_id]))
+        paragraphs.append(dict(text=text, cited_chunk_ids=list(chunk_ids)))
         if len(paragraphs) == 4:
             break
     if not paragraphs:

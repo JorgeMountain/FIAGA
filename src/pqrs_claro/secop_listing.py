@@ -58,6 +58,86 @@ _YEAR = re.compile(r"\b(?:19|20)\d{2}\b")
 _INTER = re.compile(r"\binter[\s-]?administrativ[oa]s?\b")
 _ORG = re.compile(r"\b(?:universidad de antioquia|udea)\b")
 
+# El inventario filtra por NIT, periodo y, en su caso, clase contractual.
+# Una columna solicitada para la entrega no equivale a un filtro o fuente de origen.
+_MATRIX_SOURCE = re.compile(
+    r"\b(?:(?:(?:segun|con base en|a partir de|de acuerdo con|conforme a|"
+    r"(?:registrad|reportad|consignad)[oa]s? en|tomad[oa]s? de) (?:(?:las?|el|los) )?"
+    r"|(?:de|en) (?:las?|el|los) |del )"
+    r"(?:matri(?:z|ces)|hojas? de calculo|(?:(?:libros?|archivos?) (?:de )?)?excel)"
+    r"|matri(?:z|ces) (?:internas?|institucionales?|de control|de seguimiento)"
+    r"|(?:consulte|consultar|revise|revisar) (?:las? )?matri(?:z|ces))\b"
+)
+_UNIT = re.compile(
+    r"\b(?:facultad(?:es)?|escuelas?|seccional(?:es)?|sedes?|dependencias?|vicerrectorias?|"
+    r"unidad(?:es)? (?:academicas?|administrativas?|de)|"
+    r"(?:centro|instituto|departamento|direccion|grupo|laboratorio) de|"
+    r"(?:del|de la|por el|por la) (?:centro|instituto|departamento|direccion|unidad))\b"
+)
+_PARTY = re.compile(
+    r"\b(?:(?:contratos?|convenios?|interadministrativos?|suscritos?|firmados?|"
+    r"ejecutados?|celebrados?)(?: en \d{4})? "
+    r"(?:por (?:la )?(?:udea|universidad de antioquia) )?con "
+    r"(?!(?:(?:el|las?|los|sus?) )?(?:valores|valor|fechas?|estados?|objetos?|numeros?|"
+    r"garantias?|firmantes?|nombres?|datos|indicacion|informacion|detalle|identificacion|"
+    r"discriminacion|corte|ejecucion|vigencia|firmas?|udea|universidad de antioquia)\b)"
+    r"|con (?:la |el )?(?:alcaldia|ministerio|gobernacion|instituto|municipio|empresa|agencia)\b"
+    r"|entre (?:la )?(?:udea|universidad de antioquia) y "
+    r"|entre [\w ]{1,80} y (?:la )?(?:udea|universidad de antioquia)\b"
+    r"|(?:contraparte|contratista|proveedor) (?:sea|es|fuera|fue|igual a) )"
+)
+_SUBSET = re.compile(
+    r"\b(?:vigentes|liquidados|suspendidos|terminados|finalizados|activos|cerrados|"
+    r"(?:contratos|convenios|interadministrativos) (?:en ejecucion|de (?:obra|consultoria|"
+    r"suministro|prestacion))|(?:cuyo|por) objeto|excepto|excluyendo|"
+    r"(?:mas|menos) de \$?\s*\d+|que superen|por encima de|"
+    r"(?:superior|inferior|mayor|menor)(?:es)? (?:a|que)|"
+    r"(?:valor|monto|cuantia) (?:total )?entre|(?:solo|unicamente|exclusivamente) como "
+    r"(?:contratante|proveedora|contratista))\b|[<>]=?\s*\$?\d"
+)
+
+
+def _scope_text(request):
+    # Solo el punto y sus antecedentes explícitos, nunca otras preguntas del escrito.
+    parts = []
+    for point in (request, *((request.get("context") or {}).get("ancestors") or [])):
+        parts.extend([point.get("title"), point.get("description")])
+        parts.extend(ref.get("quote") for ref in point.get("source_refs") or [])
+    return " ".join(_plain_lexical_text(". ".join(filter(None, parts))).split())
+
+
+def inventory_scope_gap(request, meta=None):
+    """Impide atribuir el inventario de toda la Universidad a un subconjunto."""
+    text = _scope_text(request)
+    if _RE_SECOP_CONTRACT.search(text):
+        return "El inventario general de SECOP II no sustituye la ficha del contrato solicitado."
+    if _MATRIX_SOURCE.search(text):
+        return "El inventario general de SECOP II no sustituye la matriz solicitada."
+    if _UNIT.search(text):
+        return "El NIT institucional de SECOP II no identifica la dependencia solicitada."
+    if _PARTY.search(text):
+        return "El inventario general de SECOP II no filtra las contrapartes solicitadas."
+    if _SUBSET.search(text):
+        return "El inventario general de SECOP II no aplica todos los filtros solicitados."
+    if meta:
+        # Una constancia anterior puede tener una cita válida pero corresponder a otro
+        # periodo o tipo de contrato. El corte por radicación no se inventa al releer.
+        plan = listing_query(request, text)
+        if plan and not plan.provisional and (
+            meta.get("start") != str(plan.start) or meta.get("end") != str(plan.end)
+        ):
+            return "El periodo del inventario de SECOP II no coincide con el solicitado."
+        if plan and not plan.overlap and meta.get("overlap"):
+            return "El inventario de SECOP II incluye firmas fuera del periodo solicitado."
+        if plan and plan.interadmin and meta.get("scope") == "contractual":
+            return "El inventario de SECOP II no distingue los contratos interadministrativos."
+    return ""
+
+
+def matrix_only(request):
+    text = _scope_text(request)
+    return bool(_MATRIX_SOURCE.search(text) and not re.search(r"\bsecop(?:ii|2)?\b", text))
+
 
 @dataclass(frozen=True)
 class ListingQuery:
