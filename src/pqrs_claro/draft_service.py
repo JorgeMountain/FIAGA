@@ -1018,6 +1018,7 @@ class DraftService:
                 owned_engine = engine = OpenAIDraftEngine(
                     self.settings.api_key, self.settings.model,
                     procedure_scope_pilot=self.settings.procedure_scope_pilot,
+                    service_tier=self.settings.source_service_tier,
                 )
             with SqliteSaver.from_conn_string(
                 str(self.settings.data_dir / "draft_checkpoints.sqlite")

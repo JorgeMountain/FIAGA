@@ -26,6 +26,7 @@ import pymupdf
 from openai import OpenAI, OpenAIError
 from pydantic import Field
 
+from .config import DEFAULT_SOURCE_SERVICE_TIER
 from .models import StrictModel
 from .performance_metrics import metrics_http_client, provider_call
 
@@ -115,6 +116,8 @@ class OcrVisionVerifier:
         min_confidence: float = 0.85,
         timeout: float = 35.0,
         client: Any = None,
+        service_tier: str = DEFAULT_SOURCE_SERVICE_TIER,
+        reasoning_effort: str | None = "low",
     ) -> None:
         self.api_key = api_key
         self.model = model
@@ -122,6 +125,8 @@ class OcrVisionVerifier:
         self.max_pages_per_request = max(1, int(max_pages_per_request))
         self.min_confidence = float(min_confidence)
         self.timeout = float(timeout)
+        self.service_tier = service_tier
+        self.reasoning_effort = reasoning_effort
         self._client = client
         self._owns_client = client is None
         self._http_client = None
@@ -242,12 +247,20 @@ class OcrVisionVerifier:
                 "image_url": f"data:image/png;base64,{image_b64}",
             },
         ]
+        api_options: dict[str, Any] = {}
+        tier = getattr(self, "service_tier", DEFAULT_SOURCE_SERVICE_TIER)
+        if tier and tier != "default":
+            api_options["service_tier"] = tier
+        effort = getattr(self, "reasoning_effort", "low")
+        if effort:
+            api_options["reasoning"] = {"effort": effort}
         try:
             with _VISION_CAPACITY:
                 response = provider_call(
                     "sources.ocr_vision",
                     client.responses.parse,
                     model=self.model,
+                    **api_options,
                     store=False,
                     instructions=_VISION_INSTRUCTIONS,
                     input=[{"role": "user", "content": user_content}],

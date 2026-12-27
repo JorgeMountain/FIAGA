@@ -354,13 +354,19 @@ class SourceService:
             use_reranker = bool(
                 getattr(self.settings, "unified_ai_reranker", True) and self.settings.api_key
             )
+            fast_model = getattr(self.settings, "resolved_fast_model", self.settings.model)
+            service_tier = getattr(self.settings, "source_service_tier", "fast")
             planner = (
-                OpenAIQueryPlanner(self.settings.api_key, self.settings.model)
+                OpenAIQueryPlanner(
+                    self.settings.api_key, fast_model, service_tier=service_tier
+                )
                 if use_planner
                 else None
             )
             reranker = (
-                OpenAIReranker(self.settings.api_key, self.settings.model)
+                OpenAIReranker(
+                    self.settings.api_key, fast_model, service_tier=service_tier
+                )
                 if use_reranker
                 else None
             )
@@ -1319,6 +1325,7 @@ class SourceService:
                 owned_assessor = assessor = OpenAISourceAssessor(
                     self.settings.api_key, self.settings.model,
                     service_tier=self.settings.source_service_tier,
+                    fast_model=getattr(self.settings, "resolved_fast_model", self.settings.model),
                     provenance_checker=getattr(self.library, "provenance_receipt", None),
                     **assessment_options(self.settings),
                 )
@@ -1333,9 +1340,10 @@ class SourceService:
 
                 owned_ocr_verifier = ocr_verifier = OcrVisionVerifier(
                     self.settings.api_key,
-                    self.settings.model,
+                    getattr(self.settings, "resolved_fast_model", self.settings.model),
                     self.settings.data_dir,
                     self.library,
+                    service_tier=self.settings.source_service_tier,
                 )
             check_scope()
             catalog = [s for s in catalog

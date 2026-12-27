@@ -16,6 +16,7 @@ class Settings:
     data_dir: Path = ROOT / "data"
     api_key: str = field(default="", repr=False)
     model: str = "gpt-6-luna"
+    fast_model: str = ""
     port: int = 8770
     max_upload_mb: int = 20
     max_pages: int = 40
@@ -42,6 +43,16 @@ class Settings:
     adaptive_assessment: bool = False
     adaptive_preanalysis: bool = False
     low_assessment: bool = False
+
+    @property
+    def resolved_fast_model(self) -> str:
+        return (self.fast_model or "").strip() or self.model
+
+    @property
+    def service_tier_options(self) -> dict[str, str]:
+        return {} if self.source_service_tier == "default" else {
+            "service_tier": self.source_service_tier
+        }
 
     @property
     def resolved_corpus_dir(self) -> Path:
@@ -85,6 +96,11 @@ class Settings:
             or shared.get("PQRS_MODEL_IDENTIFICATION")
             or "gpt-6-luna"
         )
+        fast_model = (
+            os.environ.get("PQRS_CLARO_FAST_MODEL")
+            or local.get("PQRS_CLARO_FAST_MODEL")
+            or ""
+        ).strip()
         data = Path(
             os.environ.get("PQRS_CLARO_DATA_DIR")
             or local.get("PQRS_CLARO_DATA_DIR")
@@ -201,7 +217,7 @@ class Settings:
         ).strip().lower()
         if raw_advisory_draft not in {"0", "1", "false", "true"}:
             raise ValueError("PQRS_CLARO_DRAFT_WITH_ADVISORY_CHECKS debe indicar 1 o 0.")
-        return cls(data_dir=data, api_key=key, model=model, port=port,
+        return cls(data_dir=data, api_key=key, model=model, fast_model=fast_model, port=port,
                    source_concurrency=source_concurrency, draft_concurrency=draft_concurrency,
                    initial_classification_provider=classifier,
                    semantic_matrix_cache_mb=matrix_cache_mb,

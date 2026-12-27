@@ -5,6 +5,7 @@ import json
 from openai import OpenAI, OpenAIError
 from pydantic import Field, ValidationError
 
+from .config import DEFAULT_SOURCE_SERVICE_TIER
 from .intake_models import PetitionType
 from .jev_classification import MODEL as JEV_MODEL
 from .jev_classification import JevPetitionClassifier
@@ -44,16 +45,25 @@ def original_requests(payload):
 
 class OpenAIPetitionClassifier:
     def __init__(self, settings):
-        self.model = settings.model
+        self.model = getattr(settings, "resolved_fast_model", settings.model)
+        self.service_tier = getattr(settings, "source_service_tier", DEFAULT_SOURCE_SERVICE_TIER)
+        self.reasoning_effort = "low"
         self.client = OpenAI(api_key=settings.api_key, timeout=120, max_retries=1,
                              http_client=metrics_http_client())
 
     def classify(self, payload):
         requests = original_requests(payload)
+        api_options = {}
+        tier = getattr(self, "service_tier", "default")
+        if tier and tier != "default":
+            api_options["service_tier"] = tier
+        effort = getattr(self, "reasoning_effort", None)
+        if effort:
+            api_options["reasoning"] = {"effort": effort}
         try:
             response = provider_call(
                 "identification.classify", self.client.responses.parse,
-                model=self.model, instructions=INSTRUCTIONS,
+                model=self.model, **api_options, instructions=INSTRUCTIONS,
                 input=json.dumps({"requests": requests}, ensure_ascii=False),
                 text_format=Classification, store=False, truncation="disabled",
                 max_output_tokens=min(16000, max(4000, 1000 + 60 * len(requests))),

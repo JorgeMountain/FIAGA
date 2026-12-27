@@ -6,6 +6,7 @@ from typing import Literal, Union
 from openai import OpenAI, OpenAIError
 from pydantic import Field, ValidationError, create_model
 
+from .config import DEFAULT_SOURCE_SERVICE_TIER
 from .intake_models import (
     DOCUMENT_CHECKS,
     REQUEST_CHECKS,
@@ -198,6 +199,7 @@ def numbered_payload(payload):
 class OpenAIIntakeEngine:
     def __init__(self, settings, *, context_only=False):
         self.model = settings.model
+        self.service_tier = getattr(settings, "source_service_tier", DEFAULT_SOURCE_SERVICE_TIER)
         self.client = OpenAI(api_key=settings.api_key, timeout=150, max_retries=1,
                              http_client=metrics_http_client())
         self.instructions = CONTEXT_INSTRUCTIONS if context_only else INSTRUCTIONS
@@ -212,9 +214,12 @@ class OpenAIIntakeEngine:
     def assess(self, payload):
         request_count = len(payload.get("identification", {}).get("requests", []))
         output_limit = min(22000, max(4000, 2500 + 1500 * request_count))
+        tier = getattr(self, "service_tier", "default")
+        tier_options = {} if not tier or tier == "default" else {"service_tier": tier}
         try:
             response = provider_call("initial_review.assess", self.client.responses.parse,
                 model=self.model,
+                **tier_options,
                 instructions=self.instructions,
                 input=json.dumps(numbered_payload(payload), ensure_ascii=False),
                 text_format=context_schema(payload) if self.context_only else self.output_schema,

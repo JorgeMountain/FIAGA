@@ -32,6 +32,7 @@ from .answer_coverage import (
 )
 from .claim_grounding import CHECK_LINES, WRITE_LINES, ClaimCheck, ClaimReview, grounding
 from .claim_grounding import source_label as _source_label
+from .config import DEFAULT_SOURCE_SERVICE_TIER
 from .draft_claim_checks import is_request_scope_only, paragraph_claim_checks
 from .draft_repair import (
     PILOT_REPAIR_INSTRUCTIONS,
@@ -1042,8 +1043,16 @@ def _materialize_prose(text: str, index: dict[str, dict], aliases: dict[str, str
 class OpenAIDraftEngine:
     """Plan, texto y comprobación; un ajuste acotado de citas conserva los controles."""
 
-    def __init__(self, api_key: str, model: str, *, procedure_scope_pilot: bool = False) -> None:
+    def __init__(
+        self,
+        api_key: str,
+        model: str,
+        *,
+        procedure_scope_pilot: bool = False,
+        service_tier: str = DEFAULT_SOURCE_SERVICE_TIER,
+    ) -> None:
         self.model = model
+        self.service_tier = service_tier
         self.procedure_scope_pilot = procedure_scope_pilot
         self._write_instructions = (
             _PILOT_WRITE_INSTRUCTIONS if procedure_scope_pilot else _WRITE_INSTRUCTIONS
@@ -1074,10 +1083,13 @@ class OpenAIDraftEngine:
             close()
 
     def _call(self, instructions: str, context: dict, schema: type[StrictModel]) -> dict:
+        tier = getattr(self, "service_tier", "default")
+        tier_options = {} if not tier or tier == "default" else {"service_tier": tier}
         try:
             response = provider_call(f"draft.{schema.__name__.lstrip('_').lower()}",
                 self.client.responses.parse,
                 model=self.model,
+                **tier_options,
                 instructions=instructions,
                 input=json.dumps(context, ensure_ascii=False),
                 text_format=schema,
@@ -1101,7 +1113,12 @@ class OpenAIDraftEngine:
 
     def _procedure_scope(self, request: dict, paragraphs: list[dict]) -> dict:
         return assess_procedure_scope(
-            self.client, self.model, request, paragraphs, operation="draft.procedure_scope",
+            self.client,
+            self.model,
+            request,
+            paragraphs,
+            operation="draft.procedure_scope",
+            service_tier=getattr(self, "service_tier", DEFAULT_SOURCE_SERVICE_TIER),
         )
 
     def plan(self, request: dict, finding: dict, *, review_coverage_refresh=False) -> dict:

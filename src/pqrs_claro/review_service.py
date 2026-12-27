@@ -885,11 +885,15 @@ class ReviewService:
             return row
 
     def _engine(self):
+        from .config import DEFAULT_SOURCE_SERVICE_TIER
         from .review_engine import OpenAIReviewEngine
 
+        tier = getattr(self.settings, "source_service_tier", DEFAULT_SOURCE_SERVICE_TIER)
+        extra = {} if tier == DEFAULT_SOURCE_SERVICE_TIER else {"service_tier": tier}
         return self.engine or OpenAIReviewEngine(
             self.settings.api_key, self.settings.model,
             procedure_scope_pilot=self.settings.procedure_scope_pilot,
+            **extra,
         )
 
     def _acquire_engine(self):

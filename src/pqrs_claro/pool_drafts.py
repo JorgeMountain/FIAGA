@@ -68,6 +68,18 @@ def _cached_result(saver, key, compute):
     return _checkpoint(graph.compile(checkpointer=saver), key, {"result": {}}, "result")["result"]
 
 
+def _peek_cached_result(saver, key):
+    """Return a previously persisted result without invoking compute."""
+    graph = StateGraph(_Result)
+    graph.add_node("compute", lambda state: state)
+    graph.add_edge(START, "compute")
+    graph.add_edge("compute", END)
+    saved = graph.compile(checkpointer=saver).get_state({"configurable": {"thread_id": key}})
+    if "result" in saved.values and not saved.next:
+        return saved.values["result"]
+    return None
+
+
 def _provider(stack, injected, settings, factory, **kwargs):
     if injected is not None:
         return injected
@@ -181,38 +193,86 @@ class PoolDrafts:
             reading["check_version"] = CHECK_VERSION
         checker = self.preanalysis_engine
         checks = None
+        checks_key = None
         if checker is not None or settings.api_key:
-            try:
+            if checker is None:
+                checker = OpenAIPreanalysisEngine(settings)
+                stack.callback(checker.close)
+            profile = (
+                ":adaptive-v1" if getattr(settings, "adaptive_preanalysis", False)
+                else ":low-v1" if getattr(settings, "low_preanalysis", False) else ""
+            )
+            checks_key = thread + ":checks:" + digest(type(checker).__qualname__) + profile
+            saved_checks = _peek_cached_result(saver, checks_key)
+            if saved_checks is not None:
                 with progress_step("checks") as output:
-                    if checker is None:
-                        checker = OpenAIPreanalysisEngine(settings)
-                        stack.callback(checker.close)
-                    profile = (
-                        ":adaptive-v1" if getattr(settings, "adaptive_preanalysis", False)
-                        else ":low-v1" if getattr(settings, "low_preanalysis", False) else ""
-                    )
-                    checks = _cached_result(
-                        saver, thread + ":checks:" + digest(type(checker).__qualname__) + profile,
-                        lambda: materialize(checker.assess(pages), pages),
-                    )
+                    checks = saved_checks
                     output.update(checks)
-            except ValueError:
-                checks = None
+
+        def _run_identification():
+            nonlocal identifier, projection
+            with progress_step("identification") as output:
+                if "identification" not in projection:
+                    identifier = _provider(
+                        stack, identifier, settings, OpenAIIdentifier,
+                        service_tier=settings.source_service_tier,
+                    )
+                    projection = _checkpoint(
+                        build_graph(extractor, identifier, saver), thread, {}, "identification"
+                    )
+                ident = projection["identification"]
+                output.update(
+                    subject=ident["subject"],
+                    identification_warnings=ident.get("warnings", []),
+                    requests=[_identified_row(r) for r in ident["requests"]],
+                )
+                report_requests(ident["requests"])
+                return ident
+
+        if checks is None and checks_key is not None and "identification" not in projection:
+            # Preanálisis e identificación leen las mismas páginas y no dependen entre sí.
+            # Las escrituras al checkpointer SQLite permanecen en el hilo principal.
+            def _compute_checks():
+                try:
+                    return materialize(checker.assess(pages), pages), None
+                except ValueError as exc:
+                    return None, exc
+
+            report_step("checks", "running")
+            ident_failed = False
+            computed, check_err = None, None
+            with ThreadPoolExecutor(max_workers=1, thread_name_prefix="fiaga-checks") as pool:
+                checks_future = submit_context(pool, _compute_checks)
+                try:
+                    identification = _run_identification()
+                except BaseException:
+                    ident_failed = True
+                    raise
+                finally:
+                    try:
+                        computed, check_err = checks_future.result()
+                    except BaseException:
+                        if not ident_failed:
+                            raise
+            if check_err is None and computed is not None:
+                checks = _cached_result(saver, checks_key, lambda: computed)
+                report_step("checks", "done", result=checks)
+        else:
+            if checks is None and checks_key is not None:
+                try:
+                    with progress_step("checks") as output:
+                        checks = _cached_result(
+                            saver, checks_key, lambda: materialize(checker.assess(pages), pages)
+                        )
+                        output.update(checks)
+                except ValueError:
+                    checks = None
+            identification = _run_identification()
         if checks is None:
             checks = {key: {"state": "unverified", "refs": [], "summary":
                       "La comprobación automática quedó pendiente. Revisa el PDF original."}
                       for key in ("requester", "respect", "integrity")}
             report_step("checks", "error", result=checks)
-        with progress_step("identification") as output:
-            if "identification" not in projection:
-                identifier = _provider(stack, identifier, settings, OpenAIIdentifier)
-                projection = _checkpoint(build_graph(extractor, identifier, saver), thread,
-                                         {}, "identification")
-            identification = projection["identification"]
-            output.update(subject=identification["subject"],
-                          identification_warnings=identification.get("warnings", []),
-                          requests=[_identified_row(r) for r in identification["requests"]])
-            report_requests(identification["requests"])
         identified = {**case, "pages": projection["pages"],
                       "reading": reading, "identification": identification}
         return identified, checks, search_titles(identified, projection.get("ra_titles", {}))
@@ -249,11 +309,13 @@ class PoolDrafts:
                 assessor = _provider(
                     stack, self.sources.assessor, self.settings, OpenAISourceAssessor,
                     service_tier=self.settings.source_service_tier,
+                    fast_model=getattr(self.settings, "resolved_fast_model", self.settings.model),
                     **assessment_options(self.sources.settings))
                 writer = self.drafts.engine
                 if writer is None and self.settings.api_key:
                     writer = _provider(stack, writer, self.settings, OpenAIDraftEngine,
-                                       procedure_scope_pilot=self.settings.procedure_scope_pilot)
+                                       procedure_scope_pilot=self.settings.procedure_scope_pilot,
+                                       service_tier=self.settings.source_service_tier)
                 audit_catalog = [
                     s for s in catalog if s.get("sha256") != case["sha256"] and not is_constancia(s)
                 ]
@@ -487,7 +549,10 @@ class PoolDrafts:
         affected = [row for row in rows if row["id"] in by_request]
         report_requests(affected)
         with ExitStack() as stack:
-            engine = _provider(stack, self.integration_engine, self.settings, OpenAIPoolIntegration)
+            engine = _provider(
+                stack, self.integration_engine, self.settings, OpenAIPoolIntegration,
+                service_tier=self.settings.source_service_tier,
+            )
             saver = stack.enter_context(SqliteSaver.from_conn_string(str(
                 self.settings.data_dir / "draft_checkpoints.sqlite")))
 

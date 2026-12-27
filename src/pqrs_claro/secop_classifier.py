@@ -109,11 +109,12 @@ de firma y, cuando aplica, cruce de fechas. No descartes firmas anteriores por e
 
 def model_batch(assessor, payload):
     options = {} if assessor.service_tier == "default" else {"service_tier": assessor.service_tier}
+    options["reasoning"] = {"effort": "low"}
     client = assessor.client.with_options(timeout=85.0, max_retries=1)
     result = provider_call(
         "sources.secop_classify",
         client.responses.parse,
-        model=assessor.model,
+        model=getattr(assessor, "fast_model", None) or assessor.model,
         **options,
         instructions=INSTRUCTIONS,
         input=json.dumps(payload, ensure_ascii=False, separators=(",", ":")),

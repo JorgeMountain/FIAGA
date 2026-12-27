@@ -18,6 +18,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import time
 from collections import Counter, OrderedDict, defaultdict
@@ -33,12 +34,14 @@ from typing import Any, Literal
 from openai import OpenAI, OpenAIError
 from pydantic import Field
 
+from .config import DEFAULT_SOURCE_SERVICE_TIER
 from .corpus_entities import extract_entities_and_dossiers, fold_ascii
 from .corpus_master import open_corpus_master
 from .corpus_tabular import open_tabular_store
 from .corpus_text import open_corpus_text
 from .field_routing import route
 from .models import StrictModel
+from .performance_metrics import metrics_http_client, provider_call
 from .retrieval_documental import DocumentalLane
 from .retrieval_documental import _map_doc_to_fiaga_category as _map_doc_to_fiaga_category
 from .retrieval_local import DossierQuery
@@ -46,6 +49,7 @@ from .retrieval_normative import NormativeLane
 from .retrieval_normative import _normalize_norm_category as _normalize_norm_category
 from .retrieval_query import (
     QueryPlan,
+    _extract_norm_title_refs,
     _extract_requested_articles,
     build_deterministic_plan,
     extract_query_tokens,
@@ -88,17 +92,62 @@ class RetrievalResult:
     diagnostics: dict[str, Any] = field(default_factory=dict)
 
 
+_EXACT_ANCHOR_TYPES = frozenset({"secop_id", "project_code", "contract_no", "order_no"})
+_RE_SECOP_EXACT_ID = re.compile(r"\bCO1\.(?:PCCNTR|BDOS|NTC|REQ)\.?\d{5,12}\b", re.IGNORECASE)
+
+
+def _should_skip_ai_planner(query_text: str, base_plan: QueryPlan) -> str | None:
+    """Omite la llamada extra del planificador cuando ya existen anclas inequívocas."""
+    if _RE_SECOP_EXACT_ID.search(query_text or "") or any(
+        kind in _EXACT_ANCHOR_TYPES for kind, _ in base_plan.exact_entities
+    ):
+        return "exact_identifier"
+    if _extract_norm_title_refs([query_text]) and _extract_requested_articles(
+        [query_text], lists=True
+    ):
+        return "explicit_norm_article"
+    return None
+
+
+def _mechanical_api_options(
+    service_tier: str | None, reasoning_effort: str | None
+) -> dict[str, Any]:
+    options: dict[str, Any] = {}
+    if service_tier and service_tier != "default":
+        options["service_tier"] = service_tier
+    if reasoning_effort:
+        options["reasoning"] = {"effort": reasoning_effort}
+    return options
+
+
 class OpenAIQueryPlanner:
     """Expande consultas PQRS con sinónimos institucionales/jurídicos usando OpenAI."""
 
-    def __init__(self, api_key: str, model: str, *, timeout: float = 20.0) -> None:
+    def __init__(
+        self,
+        api_key: str,
+        model: str,
+        *,
+        timeout: float = 20.0,
+        service_tier: str = DEFAULT_SOURCE_SERVICE_TIER,
+        reasoning_effort: str | None = "low",
+    ) -> None:
         self.model = model
-        self.client = OpenAI(api_key=api_key, timeout=timeout, max_retries=1)
+        self.service_tier = service_tier
+        self.reasoning_effort = reasoning_effort
+        self._http_client = metrics_http_client(timeout=timeout)
+        self.client = OpenAI(
+            api_key=api_key, timeout=timeout, max_retries=1, http_client=self._http_client
+        )
 
     def close(self) -> None:
         close_fn = getattr(self.client, "close", None)
         if callable(close_fn):
             close_fn()
+        http_client = getattr(self, "_http_client", None)
+        if http_client is not None:
+            http_client.close()
+            self._http_client = None
 
     def plan(self, query_text: str, base_plan: QueryPlan) -> QueryPlan:
         instructions = (
@@ -110,9 +159,16 @@ class OpenAIQueryPlanner:
             "valor / monto / presupuesto, liquidación / acta de cierre). "
             "No inventes números de contrato ni normas que no aparezcan en la pregunta."
         )
+        api_options = _mechanical_api_options(
+            getattr(self, "service_tier", DEFAULT_SOURCE_SERVICE_TIER),
+            getattr(self, "reasoning_effort", "low"),
+        )
         try:
-            response = self.client.responses.parse(
+            response = provider_call(
+                "retrieval.plan",
+                self.client.responses.parse,
                 model=self.model,
+                **api_options,
                 store=False,
                 instructions=instructions,
                 input=query_text[:3000],
@@ -163,14 +219,31 @@ class OpenAIQueryPlanner:
 class OpenAIReranker:
     """Reordena candidatos ya autorizados garantizando cobertura y cero invención de IDs."""
 
-    def __init__(self, api_key: str, model: str, *, timeout: float = 25.0) -> None:
+    def __init__(
+        self,
+        api_key: str,
+        model: str,
+        *,
+        timeout: float = 25.0,
+        service_tier: str = DEFAULT_SOURCE_SERVICE_TIER,
+        reasoning_effort: str | None = "low",
+    ) -> None:
         self.model = model
-        self.client = OpenAI(api_key=api_key, timeout=timeout, max_retries=1)
+        self.service_tier = service_tier
+        self.reasoning_effort = reasoning_effort
+        self._http_client = metrics_http_client(timeout=timeout)
+        self.client = OpenAI(
+            api_key=api_key, timeout=timeout, max_retries=1, http_client=self._http_client
+        )
 
     def close(self) -> None:
         close_fn = getattr(self.client, "close", None)
         if callable(close_fn):
             close_fn()
+        http_client = getattr(self, "_http_client", None)
+        if http_client is not None:
+            http_client.close()
+            self._http_client = None
 
     def rerank(
         self,
@@ -218,9 +291,16 @@ class OpenAIReranker:
             {"solicitud": query_text[:2500], "candidatos": compact_items},
             ensure_ascii=False,
         )
+        api_options = _mechanical_api_options(
+            getattr(self, "service_tier", DEFAULT_SOURCE_SERVICE_TIER),
+            getattr(self, "reasoning_effort", "low"),
+        )
         try:
-            response = self.client.responses.parse(
+            response = provider_call(
+                "retrieval.rerank",
+                self.client.responses.parse,
                 model=self.model,
+                **api_options,
                 store=False,
                 instructions=instructions,
                 input=payload,
@@ -520,9 +600,14 @@ class UnifiedRetriever(DocumentalLane, NormativeLane, TabularLane):
             "dynamic_caps": self.dynamic_caps,
             "related_documents": self.related_documents,
         }
+        planner_skip_reason = (
+            _should_skip_ai_planner(query, base_plan)
+            if (use_ai_planner and self.planner is not None)
+            else None
+        )
         plan = (
             self.planner.plan(query, base_plan)
-            if (use_ai_planner and self.planner is not None)
+            if (use_ai_planner and self.planner is not None and planner_skip_reason is None)
             else base_plan
         )
         t_plan = time.perf_counter()
@@ -731,6 +816,11 @@ class UnifiedRetriever(DocumentalLane, NormativeLane, TabularLane):
                 "local_features": features,
                 "reference_date": dossier.cutoff if dossier else None,
                 "planner_used": plan.planner_used,
+                **(
+                    {"planner_skipped_reason": planner_skip_reason}
+                    if planner_skip_reason
+                    else {}
+                ),
                 "ai_reranked": ai_reranked,
                 "lanes_requested": list(plan.lanes),
                 "exact_entities": [f"{k}:{v}" for k, v in plan.exact_entities],
@@ -1036,8 +1126,16 @@ def main(argv: list[str] | None = None) -> int:
 
         settings = Settings.load()
         if settings.api_key:
-            planner = OpenAIQueryPlanner(settings.api_key, settings.model)
-            reranker = OpenAIReranker(settings.api_key, settings.model)
+            planner = OpenAIQueryPlanner(
+                settings.api_key,
+                settings.resolved_fast_model,
+                service_tier=settings.source_service_tier,
+            )
+            reranker = OpenAIReranker(
+                settings.api_key,
+                settings.resolved_fast_model,
+                service_tier=settings.source_service_tier,
+            )
     lanes = tuple(x.strip() for x in args.lanes.split(",") if x.strip()) if args.lanes else None
     with UnifiedRetriever(args.corpus_dir, planner=planner, reranker=reranker) as retriever:
         res = retriever.retrieve(

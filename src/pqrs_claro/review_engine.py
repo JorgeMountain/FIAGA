@@ -24,6 +24,7 @@ from .answer_coverage import (
     validate_units,
 )
 from .claim_grounding import CHECK_LINES, ClaimCheck, grounding
+from .config import DEFAULT_SOURCE_SERVICE_TIER
 from .draft_engine import OpenAIDraftEngine, aliased_sufficiency, citation_context
 from .models import DomainError, StrictModel
 from .performance_metrics import metrics_http_client, provider_call
@@ -593,8 +594,16 @@ def _context(request: dict, review: dict) -> tuple[dict, dict[str, str]]:
 class OpenAIReviewEngine:
     """Contrasta las lecturas del texto con evidencia, sin modificar lo guardado."""
 
-    def __init__(self, api_key: str, model: str, *, procedure_scope_pilot: bool = False) -> None:
+    def __init__(
+        self,
+        api_key: str,
+        model: str,
+        *,
+        procedure_scope_pilot: bool = False,
+        service_tier: str = DEFAULT_SOURCE_SERVICE_TIER,
+    ) -> None:
         self.model = model
+        self.service_tier = service_tier
         self.procedure_scope_pilot = procedure_scope_pilot
         self.client = OpenAI(api_key=api_key, timeout=80.0, max_retries=2,
                              http_client=metrics_http_client())
@@ -606,7 +615,12 @@ class OpenAIReviewEngine:
 
     def _procedure_scope(self, request: dict, paragraphs: list[dict]) -> dict:
         return assess_procedure_scope(
-            self.client, self.model, request, paragraphs, operation="review.procedure_scope",
+            self.client,
+            self.model,
+            request,
+            paragraphs,
+            operation="review.procedure_scope",
+            service_tier=getattr(self, "service_tier", DEFAULT_SOURCE_SERVICE_TIER),
         )
 
     def prepare_units(self, request: dict, review: dict) -> list[dict]:
@@ -637,6 +651,7 @@ class OpenAIReviewEngine:
         # Reuse the configured client without constructing a second key-bearing client.
         planner = object.__new__(OpenAIDraftEngine)
         planner.model, planner.client = self.model, self.client
+        planner.service_tier = getattr(self, "service_tier", DEFAULT_SOURCE_SERVICE_TIER)
         planner.procedure_scope_pilot = self.procedure_scope_pilot
         plan = planner.plan(request, finding, review_coverage_refresh=True)
         return validate_units(
@@ -679,9 +694,12 @@ class OpenAIReviewEngine:
                     "La revisión supera el contexto permitido; reduce citas o texto "
                     "sin omitir la información necesaria para responder."
                 )
+            tier = getattr(self, "service_tier", "default")
+            tier_options = {} if not tier or tier == "default" else {"service_tier": tier}
             try:
                 response = provider_call("review.assess", self.client.responses.parse,
                     model=self.model,
+                    **tier_options,
                     instructions=(_PILOT_INSTRUCTIONS
                                   if self.procedure_scope_pilot else _INSTRUCTIONS) + CHECK_LINES,
                     input=serialized,
