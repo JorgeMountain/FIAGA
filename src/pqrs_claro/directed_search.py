@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from .document_links import _CODE, _CONTRACT
 from .external_connectors import _strip_contacts
+from .reading_continuity import preserve_passages
 from .secop_preparation import _references, contract_ids, is_constancia, request_text
 from .source_scope import _plain_lexical_text, source_in_scope, tokenize
 
@@ -473,6 +474,8 @@ def supplement(
         updated = assess(request, merged)
         if check_scope:
             check_scope()
+        if not _citations(first) <= _citations(updated):
+            updated = preserve_passages(request, first, updated, merged)
         chosen = {s["chunk_id"]: s for s in updated.get("supports", [])}
         if (
             updated.get("status") not in {"needs_evidence", "no_matches", "references_found"}
@@ -496,6 +499,8 @@ def supplement(
             return retained
         if accepted is not None:
             accepted.extend(merged)
+        if recovered := updated.get("revalidated_coverage_indexes"):
+            trace["revalidated_passages"] = len(recovered)
         trace.update(status="completed", added_supports=len(chosen.keys() - protected))
         return {**updated, "second_search": trace}
     except Exception:

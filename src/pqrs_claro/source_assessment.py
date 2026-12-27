@@ -283,6 +283,10 @@ request.context contiene contexto del MISMO escrito: padres, hijos y numerales r
 Úsalo para resolver pronombres, listas y referencias; evalúa solamente la solicitud actual.
 Ese contexto no es evidencia institucional ni convierte cada pregunta relacionada en
 un requisito adicional. No pidas de nuevo un dato ya explícito en ese contexto.
+Para los cortes temporales distingue la fecha del escrito (context.document_date) de la
+recepción registrada (recorded_receipt_date). La fecha del escrito y el corte de consulta
+(reference_date) por sí solos no acreditan la radicación. En pendientes conserva la
+condición «a la fecha de radicación» sin asignarle una fecha inferida.
 
 request.context.document_context.excerpts conserva párrafos literales del PDF original:
 delimitan población, nivel, norma, período, condiciones y propósito. No son evidencia

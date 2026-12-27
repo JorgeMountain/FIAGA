@@ -10,6 +10,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 
 from .answer_coverage import DETAIL_POLICY_HASH
 from .claim_grounding import LINE_POLICY, grounding
+from .claim_totals import for_claims
 from .draft_repair import has_repair_targets
 from .draft_store import DraftStore
 from .evidence_contract import normalize_pending, pending_identity
@@ -188,7 +189,7 @@ class _GuardedEngine:
         if contrast is not None:
             return partial
         # Un parcial sin localización no puede heredar el trato de un lector antiguo.
-        finding = {k: v for k, v in finding.items() if k != "secop_lookups"}
+        finding = for_claims(finding)
         draft = partial["draft"]
         finding.setdefault("citation_locations", [])
         audit = grounding(finding, draft["paragraphs"], request=request)
@@ -1119,7 +1120,7 @@ class DraftService:
                         return result_with_timings()
                     # El cotejo local necesita la traza de identidad de SECOP. El
                     # redactor de texto libre y su caché nunca reciben candidatos.
-                    finding.pop("secop_lookups", None)
+                    finding = for_claims(finding)
                     with SqliteSaver.from_conn_string(
                         str(self.settings.data_dir / "draft_checkpoints.sqlite")
                     ) as saver:

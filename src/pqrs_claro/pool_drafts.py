@@ -12,6 +12,7 @@ from uuid import uuid4
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 
+from .claim_totals import for_claims
 from .draft_engine import OpenAIDraftEngine
 from .draft_graph import build_draft_graph
 from .draft_service import _GuardedEngine, _secop_partial_state
@@ -26,6 +27,7 @@ from .pool_text import reply_text
 from .preanalysis_engine import CHECK_VERSION, OpenAIPreanalysisEngine, materialize
 from .ra_parallel import ParallelSearch
 from .ra_titles import search_titles
+from .receipt_dates import recorded_receipt
 from .request_intent import classify_request_intent
 from .secop_listing import confirmed_receipt
 from .secop_preparation import AutomaticSecop, _references, is_constancia, request_text
@@ -394,7 +396,7 @@ class PoolDrafts:
                         result = _GuardedEngine(writer, check_scope).check_partial(
                             self.library, case_id, request, finding, result, staged=secop.staged
                         )
-                    finding.pop("secop_lookups", None)
+                    finding = for_claims(finding)
                     if result is None and not dispute and not finding.get("secop_pending"):
                         if draft_graph is None:
                             raise DomainError("Configura la clave de OpenAI para redactar.")
@@ -466,6 +468,8 @@ class PoolDrafts:
     @track_case("pool_integration", "case_id")
     def integrate(self, case_id, previous_snapshot, tasks):
         self.cases.assert_open(case_id)
+        case = self.cases.get(case_id)
+        received = recorded_receipt(case, effective_case_reference_date(case, self.cases))
         snapshot = deepcopy(previous_snapshot)
         collections = snapshot.get("allowed_collection_ids", [])
         self._require_scope(case_id, collections)
@@ -489,19 +493,23 @@ class PoolDrafts:
 
             def integrate_row(row, inputs):
                 revised = deepcopy(row)
-                apply_contributions(engine, revised, inputs)
+                apply_contributions(engine, revised, inputs, received=received)
                 return revised
 
             for row in affected:
                 with progress_step("integration", row["id"]):
                     self._require_scope(case_id, collections)
                     inputs = by_request[row["id"]]
-                    key = digest(["per-gap-citations-v2", self.settings.model,
+                    key = digest(["per-gap-citations-v3", received, self.settings.model,
                                   type(engine).__qualname__, collections, row, inputs])
                     revised = _cached_result(saver, f"{case_id}:pool:integration:{key}",
                                              partial(integrate_row, row, inputs))
                     row.clear()
                     row.update(revised)
         self._require_scope(case_id, collections)
+        current = self.cases.get(case_id)
+        latest = effective_case_reference_date(current, self.cases)
+        if recorded_receipt(current, latest) != received:
+            raise DomainError("Cambió la fecha de recepción. Reintenta la integración.")
         snapshot["text"] = reply_text(rows, snapshot.get("letter"))
         return snapshot

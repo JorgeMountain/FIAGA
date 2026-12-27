@@ -9,6 +9,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
 from .answer_coverage import DETAIL_POLICY_HASH, has_current_details, validate_units
+from .claim_totals import verified_receipts
 from .document_decisions import canonical_document_decision
 from .evidence_contract import normalize_pending, pending_identity
 from .independent_support import secondary_source_ids
@@ -66,6 +67,7 @@ def input_hash(row):
                 "request_id",
                 "base_fingerprint",
                 *(("citation_locations",) if "citation_locations" in row else ()),
+                *(("verified_receipts",) if "verified_receipts" in row else ()),
                 "sufficiency",
                 "coverage_units",
                 "paragraphs",
@@ -222,7 +224,8 @@ class ReviewService:
             allowed = [collection for collection in captured if collection in linked]
             can_replace = (not row.get("stale") and len(allowed) == len(captured)
                            and len(supports) == len(row["available_supports"]))
-            yield {**row, "status": "stale", "stale": True, "scope_reduced": True,
+            yield {**{k: v for k, v in row.items() if k != "verified_receipts"},
+                   "status": "stale", "stale": True, "scope_reduced": True,
                    "can_replace_withdrawn_paragraphs": can_replace,
                    "request_snapshot": {**(row.get("request_snapshot") or {}),
                                         "allowed_collection_ids": allowed},
@@ -614,6 +617,11 @@ class ReviewService:
                     row["citation_locations"] = locations
                 else:
                     row.pop("citation_locations", None)
+                receipts = verified_receipts(finding)
+                if len(receipts) >= 2:
+                    row["verified_receipts"] = receipts
+                else:
+                    row.pop("verified_receipts", None)
                 if adopting:
                     row.update(
                         paragraphs=[{**p, "cited_fact_ids": []} for p in draft["paragraphs"]],

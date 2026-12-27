@@ -63,10 +63,10 @@ from .storage import Conflict, now
 
 SOURCE_ANALYSIS_VERSION = 39
 # Version the prompt, schema and validation policy used by a reader checkpoint.
-SOURCE_READER_POLICY_VERSION = 26
+SOURCE_READER_POLICY_VERSION = 27
 # Compatibilidad solo para visualizar resultados terminados. Una política
 # futura debe confirmar expresamente que conserva el contrato de lectura.
-_SAVED_READER_POLICIES = (17, 18, 19, 20, 21, 22, 23, 24, 25, 26)
+_SAVED_READER_POLICIES = (17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27)
 # Only searches whose catalog includes a bounded edition depend on this policy.
 VALIDITY_PERIOD_POLICY_VERSION = 2
 INTERACTIVE_SEMANTIC_BUDGET_SECONDS = 15
@@ -1132,6 +1132,7 @@ class SourceService:
                 retained = []
                 retry_ids = []
             prior_read = None
+            recheck_only = False
             saved_labels_digest = (
                 previous.get("sector_labels_digest", EMPTY_SECTOR_LABELS_DIGEST)
                 if previous
@@ -1158,11 +1159,14 @@ class SourceService:
                     and previous.get("validity_period_policy")
                     == base_inputs.get("validity_period_policy")
                     and previous.get("analysis_fingerprint")
-                    and previous["analysis_fingerprint"] != analysis_fingerprint
-                    and same_labels
-                    and not (retry_analysis or retry_failed_only or retry_semantic
-                             or refresh_external)):
-                prior_read = (previous["analysis_fingerprint"], previous.get("retrieval_attempt"))
+                    and same_labels and not (retry_failed_only or retry_semantic)):
+                # Una actualización explícita o externa sí debe evaluar de nuevo.
+                # El checkpoint anterior solo orienta el cotejo de pasajes vigentes.
+                recheck_only = bool(retry_analysis or targets or refresh_external)
+                if recheck_only or previous["analysis_fingerprint"] != analysis_fingerprint:
+                    prior_read = (
+                        previous["analysis_fingerprint"], previous.get("retrieval_attempt"),
+                    )
             run = dict(
                 **temporal_inputs,
                 id=uuid4().hex,
@@ -1223,6 +1227,7 @@ class SourceService:
                     catalog=catalog,
                     applications=applications,
                     prior_read=prior_read,
+                    recheck_only=recheck_only,
                     sector_labels=sector_labels,
                     started=started,
                     reusable=reusable,
@@ -1273,7 +1278,8 @@ class SourceService:
 
     @track_case("sources", "case")
     def run(
-        self, case, chunks, run, *, catalog, applications, prior_read=None, sector_labels=None,
+        self, case, chunks, run, *, catalog, applications, prior_read=None, recheck_only=False,
+        sector_labels=None,
         entry=None, index_state=None, titles=None, started=None, reusable=None,
     ):
         started = started or time.monotonic()
@@ -1458,7 +1464,7 @@ class SourceService:
                         self.library, secop, received_date, case.get("sha256"))
                     graph = build_source_graph(
                         lambda req, chunks: enriched(req, batch.get(req, chunks)),
-                        assessor, saver, prior_config=prior_config,
+                        assessor, saver, prior_config=prior_config, recheck_only=recheck_only,
                         followup=lambda req, query: enriched(req, batch.followup(req, query)),
                         local_followup=lambda req, q: batch.followup(req, q, local_only=True),
                         review_external=secop.review, field_preview=fields.preview,

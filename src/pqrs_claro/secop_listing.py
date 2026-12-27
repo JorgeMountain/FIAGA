@@ -22,7 +22,7 @@ from .secop_export import _PUBLIC_ROLES, _role_name
 from .secop_partial import pesos
 from .source_context import _scope_quotes
 from .source_scope import _plain_lexical_text
-from .source_validity import case_reference_date, extract_date_intervals, parse_date_text
+from .source_validity import extract_date_intervals, parse_date_text
 
 PAGE_SIZE = 150
 MAX_PAGES = 80
@@ -179,14 +179,9 @@ def _date(value):
 
 def confirmed_receipt(case, requests):
     """La hora de carga de una copia no equivale a la radicación del escrito."""
-    if not requests:
-        return None
-    received = requests[0].get("reference_date")
-    if case_reference_date({**case, "created_at": None}) or (
-        case.get("created_at") and received != case_reference_date(case)
-    ):
-        return received
-    return None
+    from .receipt_dates import recorded_receipt
+
+    return recorded_receipt(case, requests[0].get("reference_date")) if requests else None
 
 
 def _period(text, request):

@@ -17,6 +17,7 @@ from .external_connectors import (
     _strip_contacts,
 )
 from .external_evidence import stage_record
+from .secop_citations import cite_receipt_ids
 from .secop_listing import inventory_scope_gap, listing_query, matrix_only
 from .secop_lookup import SecopLookups
 from .secop_review import ReviewJobs
@@ -696,6 +697,11 @@ class AutomaticSecop:
         if not logs:
             return finding
         with self._lock:
+            items = {
+                entry["query"]: self._items[entry["query"]]
+                for entry in logs if entry["status"] == "verified" and entry["query"] in self._items
+                and not entry.get("listing") and not entry.get("incomplete")
+            }
             withdrawn = {
                 self._items[entry["query"]].source["id"]
                 for entry in logs
@@ -750,7 +756,7 @@ class AutomaticSecop:
             result["missing"] = [*result.get("missing", []), gap]
             if result.get("checks"):
                 result["checks"] = [*result["checks"], gap]
-        return result
+        return cite_receipt_ids(request, result, items, self._direct[rid])
 
     def refresh_unchanged(self, request, previous):
         """Reutilizar la lectura únicamente después de cotejar todos los ID en línea."""

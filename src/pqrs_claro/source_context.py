@@ -14,6 +14,7 @@ from copy import deepcopy
 from typing import Any
 
 from .models import DomainError
+from .receipt_dates import recorded_receipt
 from .request_requirements import build_requirements
 from .source_validity import case_reference_date
 
@@ -337,6 +338,7 @@ def build_source_requests(
     resolved_reference_date = (
         reference_date if reference_date is not None else case_reference_date(case)
     )
+    received = recorded_receipt(case, resolved_reference_date)
     original_context = _document_context(case, requests)
     results = []
     for position, item in enumerate(requests):
@@ -410,5 +412,7 @@ def build_source_requests(
         }
         if resolved_reference_date is not None:
             entry_request["reference_date"] = resolved_reference_date
+        if received:
+            entry_request["recorded_receipt_date"] = received
         results.append(entry_request)
     return results

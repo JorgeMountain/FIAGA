@@ -443,6 +443,8 @@ def validate_review_input(request: dict, review: dict) -> dict:
         "available_supports": deepcopy(sources),
         **({"citation_locations": deepcopy(review["citation_locations"])}
            if "citation_locations" in review else {}),
+        **({"verified_receipts": deepcopy(review["verified_receipts"])}
+           if "verified_receipts" in review else {}),
         "facts": deepcopy(facts),
         "pending": deepcopy(pending),
         "coverage_units": validate_units(
@@ -554,6 +556,7 @@ def _context(request: dict, review: dict) -> tuple[dict, dict[str, str]]:
     )
     body = context["review"]
     body.pop("citation_locations", None)
+    body.pop("verified_receipts", None)
     body["sufficiency"] = aliased_sufficiency(review.get("sufficiency"), aliases)
     body["coverage_units"] = aliased_units(review.get("coverage_units", []), aliases)
     for source in body["available_supports"]:

@@ -8,6 +8,7 @@ from pydantic import Field, ValidationError
 
 from .models import DomainError, StrictModel
 from .performance_metrics import metrics_http_client, provider_call
+from .receipt_dates import RECEIPT_REVIEW, receipt_conflict
 from .source_library import digest
 from .source_scope import tokenize
 
@@ -93,6 +94,10 @@ def _model_inputs(aliases, row):
 INSTRUCTIONS = """Completa UNA respuesta de una PQRS para revisión del administrador.
 Recibes la petición, la contestación anterior con sus fuentes y pendientes, y los aportes
 nuevos de esta petición. Conserva los hechos y alcances respaldados en la versión anterior.
+request.recorded_receipt_date identifica la recepción registrada en el expediente.
+No deduzcas la radicación del encabezado de la petición, de la fecha de carga ni de
+una fecha mencionada en un pendiente o una instrucción. Cuando baste el intervalo
+acreditado por el aporte, informa ese intervalo sin inventar un día de radicación.
 Actualiza la respuesta en español institucional con hechos que efectivamente consten en
 el texto de los aportes. Una nota es una declaración atribuida a la dependencia; una
 instrucción del trámite solo describe lo que se pidió. Recibir un archivo, su nombre o una
@@ -140,7 +145,7 @@ class OpenAIPoolIntegration:
         return result.output_parsed
 
 
-def apply_contributions(engine, row, inputs):
+def apply_contributions(engine, row, inputs, *, received=None):
     previous = row.get("gaps") or (row.get("gap") or "").splitlines()
     open_gaps = list(dict.fromkeys(g.strip() for g in previous if g.strip()))
     unreadable = [f"Revisar el contenido del archivo «{item['title']}»; su texto no se pudo leer."
@@ -161,6 +166,7 @@ def apply_contributions(engine, row, inputs):
     ]}
     # El registro de consultas y sus candidatos sin incorporar son solo para la interfaz.
     request.pop("secop_lookups", None)
+    request["recorded_receipt_date"] = received
     context = _model_inputs(aliases, request)
     try:
         value = IntegratedAnswer.model_validate(engine.integrate(request, context))
@@ -194,6 +200,13 @@ def apply_contributions(engine, row, inputs):
                 evidence.append(source)
 
     reported = [s.strip() for s in value.gaps if s.strip()] + unreadable
+    if (receipt_conflict(answer, received)
+            or any(receipt_conflict(g, received) for g in reported if g not in open_gaps)):
+        # No sustituir la fecha dentro de una conclusión del modelo. La vigencia
+        # puede cambiar entre ambas fechas. Mantener la versión y los controles.
+        row["gaps"] = list(dict.fromkeys([*open_gaps, *unreadable, RECEIPT_REVIEW]))
+        row["gap"] = "\n".join(row["gaps"])
+        return
     # Keep an existing gap unless this round supplies a literal citation for it.
     # An explicitly reported outstanding need wins over a contradictory closure.
     gaps = list(dict.fromkeys([g for g in open_gaps if g not in closing or g in reported]

@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from .receipt_dates import RECEIPT_REVIEW, receipt_conflict
 from .source_assessment import _historical_document_status
 from .source_documents import _DOCUMENT_KINDS
 from .source_scope import HISTORICAL_CATEGORIES
@@ -306,6 +307,8 @@ def paragraph_claim_checks(
                 }
             )
 
+    if receipt_conflict(text, (request or {}).get("recorded_receipt_date")):
+        check("receipt_date_mismatch", False, RECEIPT_REVIEW)
     clauses = _clauses(text)
     historical = [source for source in sources if source.get("category") in HISTORICAL_CATEGORIES]
     # Preserve the accent on new ambiguous past forms: "previó" / "anunció"

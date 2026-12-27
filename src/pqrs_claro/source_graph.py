@@ -12,6 +12,7 @@ from langgraph.graph import END, START, StateGraph
 from .directed_search import _covered, contract_review, followup_query, local_probe, supplement
 from .independent_support import assess_with_independent_support
 from .performance_metrics import operation
+from .reading_continuity import keep_open_controls, preserve_passages
 from .source_library import digest
 from .source_scope import source_in_scope
 
@@ -40,7 +41,7 @@ def review_saved_sources(review_external, request, finding):
 
 def build_source_graph(
     retriever: Callable[..., list[dict]], assessor: SourceAssessor, checkpointer: Any,
-    *, prior_config=None, check_scope: Callable[[], None] | None = None,
+    *, prior_config=None, recheck_only=False, check_scope: Callable[[], None] | None = None,
     independent_ocr_read: bool = True,
     followup=None,
     local_followup=None,
@@ -76,17 +77,27 @@ def build_source_graph(
             check_scope()
         context = field_preview(request, {"supports": []}) if field_preview else {}
         stamp = digest(context) if context else ""
+        prior = None
         if (previous and previous.get("field_digest", "") == stamp
+                and digest(previous.get("request")) == digest(request)
                 and all(source_in_scope(request, row) for row in candidates)):
             finding = previous.get("finding") or {}
             if (finding.get("request_id") == request["id"] and not finding.get("error")
                     and "analysis_error" not in finding.get("evidence_states", [])
-                    and finding.get("status") in _VALID_FINDING_STATUSES
-                    and digest([previous.get("request"), previous.get("candidates")])
-                    == digest([request, candidates])):
-                with operation("sources.read_reused"):
-                    return {"finding": finding, "field_digest": stamp}
-        return {"finding": read(request, candidates, context=context), "field_digest": stamp}
+                    and finding.get("status") in _VALID_FINDING_STATUSES):
+                if not recheck_only and digest(previous.get("candidates")) == digest(candidates):
+                    with operation("sources.read_reused"):
+                        return {"finding": finding, "field_digest": stamp}
+                if not any(r.get("strategy") == "local_literal"
+                           for r in (finding.get("second_search") or {}).get("rounds", [])):
+                    prior = finding
+        result = read(request, candidates, context=context)
+        if prior:
+            if check_scope:
+                check_scope()
+            result = keep_open_controls(request, prior, result, candidates)
+            result = preserve_passages(request, prior, result, candidates)
+        return {"finding": result, "field_digest": stamp}
 
     def check_sufficiency(state: SourceState) -> dict:
         request, finding = state["request"], state["finding"]

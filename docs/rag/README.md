@@ -51,4 +51,14 @@ El contraste de importes conserva el contexto del pago porcentual. Si una prórr
 
 En paráfrasis se admiten formatos equivalentes de fechas, pesos y porcentajes. Las citas entre comillas se cotejan literalmente. Un intento de reparación que deja el borrador intacto conserva los avisos y el bloqueo anterior sin repetir la evaluación.
 
+## Identidad de las citas y relectura de un punto
+
+Desde la política de lectura 27, si el lector seleccionó los datos de una ficha individual verificada de SECOP II pero dejó por fuera la línea del ID, FIAGA comprueba la versión, la huella, el fragmento y la consulta del expediente. Si el ID es único y se encuentra en ese mismo fragmento, lo agrega como una cita independiente con `selection=secop_identity`. No se amplía el pasaje original. Al comparar el número de citas entre versiones conviene separar estas líneas de identidad de los datos de fondo.
+
+Una nueva lectura del mismo punto puede conservar citas literales de la anterior si siguen autorizadas y presentes en los candidatos con la misma versión, alcance y requisitos. Los índices conservados quedan en `revalidated_coverage_indexes`. Se vuelve a comprobar la ubicación exacta. El cotejo del texto no cierra los pendientes de la nueva lectura. El historial de otro expediente o de una prueba independiente queda fuera de esta operación.
+
+Antes de solicitar una reparación, el verificador puede reproducir una suma en centavos a partir de los importes en pesos y las identidades citadas de cada contrato solicitado. Para atribuir el total a una matriz, exige además la fila que identifica al mismo grupo y el valor coincidente. La suma sigue sujeta a la comprobación semántica de las afirmaciones y no acredita pagos.
+
+El encabezado del escrito, la fecha de recepción registrada y la fecha de corte cumplen funciones distintas. Los borradores y la integración de aportes contrastan las fechas atribuidas a la recepción con el expediente. Si una propuesta del turno las confunde, se mantiene la respuesta previa y se pide un cotejo. Una corrección de recepción en Gestión obliga a recalcular la integración.
+
 [Documentación](../README.md) · [Fuentes externas](../integraciones/README.md) · [Modelo de datos](../bases-de-datos/MODELO.md)

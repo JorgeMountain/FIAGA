@@ -10,11 +10,12 @@ from typing import Literal
 from pydantic import Field
 
 from .claim_attribution import Attribution, local_attributions
+from .claim_totals import contract_sum
 from .claim_values import claim_values
 from .models import StrictModel
 from .source_sufficiency import coverage_uses
 
-LINE_POLICY = 3
+LINE_POLICY = 4
 
 WRITE_LINES = """
 Cuando haya authorized_passages, usa exclusivamente esos pasajes para afirmar hechos
@@ -48,6 +49,9 @@ Incluye en passage_ids todos los pasajes que en conjunto sustentan cada enunciad
 también los que acreditan la fecha, el número de artículo o la denominación institucional.
 Admite en la paráfrasis fechas ISO expresadas en español, porcentajes con o sin espacio
 y montos en pesos con formato equivalente. Exige igual valor, signo, moneda y sentido.
+Si existe contract_sum, la suma se reprodujo en centavos con las líneas indicadas.
+Incluye todos sus passage_ids y comprueba la atribución y el alcance del enunciado.
+El cálculo no acredita pagos, ejecución ni vigencia.
 Solo admite una denominación desarrollada si los pasajes permitidos identifican de
 forma inequívoca a la misma entidad en ese rol. Las transcripciones siguen siendo literales.
 Sin statement_review devuelve claim_checks vacío.
@@ -101,7 +105,7 @@ def _contains(passage, literal):
     return True
 
 
-def _problem(text, evidence):
+def _problem(text, evidence, calculation=None):
     if not evidence:
         return "missing_passage"
     for item in evidence:
@@ -115,6 +119,8 @@ def _problem(text, evidence):
             return "quote_outside_lines"
     # Whole values only. A year or an amount cannot be assembled from other numbers.
     values = {n for item in evidence for n in claim_values(item["text"])}
+    if calculation:
+        values.add(("cop", calculation["total_cop_cents"]))
     if not claim_values(text) <= values:
         return "number_outside_lines"
     return None
@@ -216,7 +222,9 @@ class Grounding:
             text = statement["text"]
             refs = statement["allowed_passage_ids"]
             local = self.local.get(sid)
-            reason = local.error if local else _problem(text, [self.passages[p] for p in refs])
+            calculation = statement.get("contract_sum")
+            reason = (local.error if local else
+                      _problem(text, [self.passages[p] for p in refs], calculation))
             selected = []
             detail = ""
             if local:
@@ -233,7 +241,10 @@ class Grounding:
                         or len(set(selected)) != len(selected) or not set(selected) <= set(refs)):
                     reason = "claim_incomplete"
                 elif status == "supported":
-                    reason = _problem(text, [self.passages[p] for p in selected])
+                    if calculation and not set(calculation["passage_ids"]) <= set(selected):
+                        reason = "claim_incomplete"
+                    else:
+                        reason = _problem(text, [self.passages[p] for p in selected], calculation)
                 elif (status != "limitation" or selected or not _LIMIT.search(text)
                       or _QUOTE.search(text) or claim_values(text)):
                     reason = "claim_unverified"
@@ -261,6 +272,8 @@ class Grounding:
                                       else "Cautela sin hechos nuevos.")
             else:
                 continue
+            if calculation and not reason:
+                message += " Se verificó la suma de valores contractuales en pesos colombianos."
             code = "claim_" + local.code if local else "claim_grounded"
             checks.append(dict(code=reason or code, passed=not reason,
                                description=message))
@@ -313,6 +326,13 @@ def grounding(record, paragraphs, *, aliases=None, request=None):
             sid = f"T{len(statements)+1}"
             if i in origins:
                 local[sid] = origins[i]
-            statements.append(dict(statement_id=sid, paragraph_index=number,
-                                   text=part, allowed_passage_ids=refs))
+            statement = dict(statement_id=sid, paragraph_index=number,
+                             text=part, allowed_passage_ids=refs)
+            if i not in origins and refs and len(keys) >= 2:
+                calculation = contract_sum(
+                    request, record, paragraph, part, sources, by_source, passages,
+                )
+                if calculation:
+                    statement["contract_sum"] = calculation
+            statements.append(statement)
     return Grounding(passages, statements, local)

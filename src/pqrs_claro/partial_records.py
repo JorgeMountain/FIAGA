@@ -69,8 +69,8 @@ def record_excerpt(query, source, passage, *, supported, restricted):
             "Queda pendiente verificar los demás aspectos de la solicitud.")
 
 
-def receipt_fields(source, passages, log):
-    """Los campos y el identificador deben proceder de la misma ficha y estar citados."""
+def receipt_identity(source, log):
+    """Identificador literal y único de la ficha que coincide con la consulta verificada."""
     code = log.get("query") or ""
     if (log.get("status") != "verified" or log.get("listing") or log.get("incomplete")
             or log.get("source_id") != source["source_id"]
@@ -81,11 +81,22 @@ def receipt_fields(source, passages, log):
             or _secop_ids(source["quote"]) != {code}):
         return None
     lines = source["quote"].splitlines()
-    cited = {line for passage in passages for line in passage.splitlines()}
     identifier = f"ID del contrato SECOP II: {code}"
-    if (identifier not in cited or lines.count(identifier) != 1
+    if (lines.count(identifier) != 1
             or sum(line.startswith("ID del contrato SECOP II:") for line in lines) != 1):
         return None
+    return identifier
+
+
+def receipt_fields(source, passages, log):
+    """Los campos y el identificador deben proceder de la misma ficha y estar citados."""
+    identifier = receipt_identity(source, log)
+    if not identifier:
+        return None
+    cited = {line for passage in passages for line in passage.splitlines()}
+    if identifier not in cited:
+        return None
+    lines = source["quote"].splitlines()
     fields = {}
     for label in ("Estado del contrato", "Valor del contrato", "Fecha de terminación",
                   "Objeto del contrato"):
