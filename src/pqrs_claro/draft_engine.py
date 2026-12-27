@@ -32,7 +32,7 @@ from .answer_coverage import (
 )
 from .claim_grounding import CHECK_LINES, WRITE_LINES, ClaimCheck, ClaimReview, grounding
 from .claim_grounding import source_label as _source_label
-from .config import DEFAULT_SOURCE_SERVICE_TIER
+from .config import DEFAULT_GENERAL_SERVICE_TIER, provider_options
 from .draft_claim_checks import is_request_scope_only, paragraph_claim_checks
 from .draft_repair import (
     PILOT_REPAIR_INSTRUCTIONS,
@@ -61,7 +61,7 @@ from .request_requirements import (
     draft_requirement_issues,
 )
 from .request_trace import build_request_trace, trace_repair_issues
-from .response_scope import RESPONSE_SCOPE_GUIDANCE
+from .response_scope import RESPONSE_SCOPE_GUIDANCE, scope_crosscheck
 from .source_assessment import _allowed_roles, _historical_document_status
 from .source_documents import requested_document
 from .source_scope import source_in_scope
@@ -606,6 +606,13 @@ conserve su pendiente concreto, aunque comparta fundamento con otros componentes
 Contrasta primero los datos expresamente pedidos con el texto del borrador, aunque
 el inventario haya omitido alguno. Si un inciso mezcla información y actuación
 futura, conservar fulfillment no cubre una omisión de esa información respondible.
+En scope_crosscheck confronta cada inciso con sus unidades obligatorias y opcionales.
+Si todas las obligatorias están contestadas, antes de marcar omitted o crear un issue
+de contenido identifica en la explicación las palabras del inciso que exigen ese
+otro dato o la condición aplicable cuya ausencia haría la respuesta incorrecta.
+Que haya más filas, modalidades o parágrafos en el fragmento no basta. Si solo
+quedó fuera contexto opcional, marca answered cuando el resto esté acreditado.
+El plan no limita la comprobación de incisos reales omitidos ni de contradicciones.
 En una discrepancia o comparación pedida, comprueba que el texto explique la
 relación entre ambos términos según los pasajes completos, aunque el inventario
 omita uno. Señala si falta una relación o un dato indispensable para comprenderla;
@@ -1049,7 +1056,7 @@ class OpenAIDraftEngine:
         model: str,
         *,
         procedure_scope_pilot: bool = False,
-        service_tier: str = DEFAULT_SOURCE_SERVICE_TIER,
+        service_tier: str = DEFAULT_GENERAL_SERVICE_TIER,
     ) -> None:
         self.model = model
         self.service_tier = service_tier
@@ -1084,7 +1091,7 @@ class OpenAIDraftEngine:
 
     def _call(self, instructions: str, context: dict, schema: type[StrictModel]) -> dict:
         tier = getattr(self, "service_tier", "default")
-        tier_options = {} if not tier or tier == "default" else {"service_tier": tier}
+        tier_options = provider_options(tier)
         try:
             response = provider_call(f"draft.{schema.__name__.lstrip('_').lower()}",
                 self.client.responses.parse,
@@ -1118,7 +1125,7 @@ class OpenAIDraftEngine:
             request,
             paragraphs,
             operation="draft.procedure_scope",
-            service_tier=getattr(self, "service_tier", DEFAULT_SOURCE_SERVICE_TIER),
+            service_tier=getattr(self, "service_tier", DEFAULT_GENERAL_SERVICE_TIER),
         )
 
     def plan(self, request: dict, finding: dict, *, review_coverage_refresh=False) -> dict:
@@ -1285,6 +1292,7 @@ class OpenAIDraftEngine:
             context, aliases = _api_context(request, finding, index)
             context["plan"] = _aliased(plan, "points", aliases)
             context["draft"] = _aliased(value, "paragraphs", aliases)
+            context["scope_crosscheck"] = scope_crosscheck(request, plan["coverage_units"])
             audit = grounding(finding, value["paragraphs"], aliases=aliases, request=request)
             if audit is not None:
                 context["statement_review"] = audit.prompt

@@ -30,7 +30,9 @@ def test_types_preserve_preanalysis_without_repeating_checks(payload):
     before = copy.deepcopy(payload)
     classifier = SimpleNamespace(classify=lambda _: {
         'P1': {'choice': 'information'}, 'P2': {'choice': 'documents'}})
-    engine = PetitionClassificationEngine(Settings(), classifier=classifier)
+    engine = PetitionClassificationEngine(
+        Settings(model="principal", fast_model="auxiliar"), classifier=classifier
+    )
     report = materialize(engine.assess(payload), payload)
     assert payload == before
     assert [r['petition_type'] for r in report['requests']] == ['information', 'documents']
@@ -38,6 +40,7 @@ def test_types_preserve_preanalysis_without_repeating_checks(payload):
     assert report['document']['checks'][0]['summary'] == 'Falta contacto.'
     assert not report['history_available']
     for row in report['requests']:
+        assert row["classification_model"] == "auxiliar"
         assert row['checks'][0]['state'] == 'unavailable'
         assert row['checks'][0]['pending'] == []
         assert 'no consultados' in row['checks'][0]['summary']

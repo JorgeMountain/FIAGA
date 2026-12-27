@@ -5,8 +5,8 @@ from types import SimpleNamespace
 import pytest
 
 from pqrs_claro.draft_claim_checks import paragraph_claim_checks
-from pqrs_claro.pool_integration import apply_contributions
-from pqrs_claro.receipt_dates import RECEIPT_REVIEW, receipt_conflict
+from pqrs_claro.pool_integration import IntegratedAnswer, OpenAIPoolIntegration, apply_contributions
+from pqrs_claro.receipt_dates import RECEIPT_REVIEW, needs_receipt_cutoff, receipt_conflict
 from pqrs_claro.source_context import build_source_requests, request_for_assessment
 
 RECEIVED = "2025-03-02"
@@ -83,3 +83,36 @@ def test_contribution_cannot_close_a_control_by_confusing_issue_and_receipt_date
     assert dates == [RECEIVED, FILED]
     assert row["gaps"] == [RECEIPT_REVIEW]
     assert row["gap_resolutions"][0]["gap"] == "Vigencia"
+
+
+@pytest.mark.parametrize("corrected", [True, False])
+def test_integration_rechecks_omitted_cutoff_before_closing_gap(corrected):
+    text = "Vigencia a la fecha de radicación de la solicitud"
+    row = dict(id="P1", text=text, answer="", gaps=[text, "Copia firmada"])
+    inputs = [dict(id="file", title="Acta", kind="attachment", text="Vigente durante 2025.")]
+    attempts = []
+
+    def call(request, context):
+        attempts.append(request["receipt_cutoff"])
+        answer = "El acta indica vigencia durante 2025."
+        if corrected and "receipt_correction" in request:
+            answer += " Fecha de recepción de la solicitud: 2025-03-02."
+        return IntegratedAnswer(answer=answer, gaps=[], citations=[
+            dict(input_id="A1", gap_id="F1", quote=context[0]["text"]),
+        ])
+
+    engine = object.__new__(OpenAIPoolIntegration)
+    engine._call = call
+    apply_contributions(engine, row, inputs, received=RECEIVED)
+    assert attempts == [RECEIVED, RECEIVED]
+    assert "Copia firmada" in row["gaps"]
+    assert (text in row["gaps"]) is not corrected
+    assert (RECEIPT_REVIEW in row["gaps"]) is not corrected
+    assert len(row["gap_resolutions"]) == int(corrected)
+    assert row["contribution_sources"][0]["quote"] == inputs[0]["text"]
+
+
+def test_unrelated_dates_do_not_trigger_receipt_correction():
+    assert not needs_receipt_cutoff("Fecha de recepción del informe técnico")
+    assert not needs_receipt_cutoff("Fecha de radicación de la factura")
+    assert needs_receipt_cutoff("Vigencia al momento de radicación, según el registro")

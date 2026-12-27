@@ -93,7 +93,7 @@ def select_records(plan, rows, cols):
     return filtered, start, {"outside_scope": len(rows) - len(filtered)}
 
 
-def records_paragraphs(s, cid):
+def records_paragraphs(s, cid, *, disputed=()):
     """Atribuir lo consignado en cada fila sin certificar ejecución ni pagos."""
     from .tabular_export import _clean
 
@@ -122,6 +122,13 @@ def records_paragraphs(s, cid):
         )
         if not party or not ref:
             return []
+        if row["excel_row_num"] in disputed:
+            lines.append(
+                f"{party}, instrumento {ref} (fila {row['excel_row_num']}). "
+                "Los datos de esta fila quedan pendientes de cotejo por una discrepancia "
+                "entre las fuentes."
+            )
+            continue
         value = (f"El valor reportado es de {pesos(amount)}." if amount is not None
                  else "La cuantía está por verificar.")
         lines.append(

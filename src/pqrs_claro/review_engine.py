@@ -24,7 +24,7 @@ from .answer_coverage import (
     validate_units,
 )
 from .claim_grounding import CHECK_LINES, ClaimCheck, grounding
-from .config import DEFAULT_SOURCE_SERVICE_TIER
+from .config import DEFAULT_GENERAL_SERVICE_TIER, provider_options
 from .draft_engine import OpenAIDraftEngine, aliased_sufficiency, citation_context
 from .models import DomainError, StrictModel
 from .performance_metrics import metrics_http_client, provider_call
@@ -600,7 +600,7 @@ class OpenAIReviewEngine:
         model: str,
         *,
         procedure_scope_pilot: bool = False,
-        service_tier: str = DEFAULT_SOURCE_SERVICE_TIER,
+        service_tier: str = DEFAULT_GENERAL_SERVICE_TIER,
     ) -> None:
         self.model = model
         self.service_tier = service_tier
@@ -620,7 +620,7 @@ class OpenAIReviewEngine:
             request,
             paragraphs,
             operation="review.procedure_scope",
-            service_tier=getattr(self, "service_tier", DEFAULT_SOURCE_SERVICE_TIER),
+            service_tier=getattr(self, "service_tier", DEFAULT_GENERAL_SERVICE_TIER),
         )
 
     def prepare_units(self, request: dict, review: dict) -> list[dict]:
@@ -651,7 +651,7 @@ class OpenAIReviewEngine:
         # Reuse the configured client without constructing a second key-bearing client.
         planner = object.__new__(OpenAIDraftEngine)
         planner.model, planner.client = self.model, self.client
-        planner.service_tier = getattr(self, "service_tier", DEFAULT_SOURCE_SERVICE_TIER)
+        planner.service_tier = getattr(self, "service_tier", DEFAULT_GENERAL_SERVICE_TIER)
         planner.procedure_scope_pilot = self.procedure_scope_pilot
         plan = planner.plan(request, finding, review_coverage_refresh=True)
         return validate_units(
@@ -695,7 +695,7 @@ class OpenAIReviewEngine:
                     "sin omitir la información necesaria para responder."
                 )
             tier = getattr(self, "service_tier", "default")
-            tier_options = {} if not tier or tier == "default" else {"service_tier": tier}
+            tier_options = provider_options(tier)
             try:
                 response = provider_call("review.assess", self.client.responses.parse,
                     model=self.model,

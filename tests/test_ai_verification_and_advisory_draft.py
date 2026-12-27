@@ -179,6 +179,18 @@ def test_ocr_vision_verifier_clears_verified_and_preserves_mismatched_with_cache
     assert checked[0]["ocr_verification"]["verified"] is False
     assert checked[0]["ocr_verification"]["mismatches"]
 
+    # Un cambio de esfuerzo requiere otra lectura aun con el mismo modelo y documento.
+    alternate = OcrVisionVerifier(
+        api_key="test", model=verifier.model, reasoning_effort="low",
+        data_dir=tmp_path / "data", library=library,
+        client=SimpleNamespace(responses=FakeResponses(bad_verdict)),
+    )
+    item, = alternate.verify_candidates("case-1", [candidate])
+    assert item["needs_review"] and item["ocr_verification"]["reasoning_effort"] == "low"
+    assert len(calls) == 3
+    assert verifier.verify_candidates("case-1", [candidate])[0]["ocr_vision_verified"]
+    assert len(calls) == 3
+
 
 def test_draft_ready_respects_strict_vs_advisory_checks_policy():
     row_validity = {

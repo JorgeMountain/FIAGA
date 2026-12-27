@@ -671,7 +671,9 @@ def table_paragraphs(finding):
         if s["mode"] == "grouped":
             return _grouped_paragraphs(s, cid)
         if s["mode"] == "records":
-            return records_paragraphs(s, cid)
+            from .contrast_records import matrix_conflicts
+
+            return records_paragraphs(s, cid, disputed=matrix_conflicts(finding))
         return []
     unit = s.get("unit") or ""
     origin = (

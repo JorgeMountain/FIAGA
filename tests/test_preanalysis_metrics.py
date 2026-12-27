@@ -1,5 +1,5 @@
 import json
-from threading import Lock
+from threading import Barrier, Lock
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -87,3 +87,37 @@ def test_preanalysis_incomplete_response_stops_before_grounding(preanalysis, tmp
     assert status["preanalysis.assess"] == "incomplete"
     assert status["preanalysis.validate"] == "raised"
     assert "preanalysis.ground" not in status
+
+
+@pytest.mark.parametrize("readable", [True, False])
+def test_only_client_setup_overlaps_extraction(preanalysis, monkeypatch, readable):
+    service, case_id, parse = preanalysis
+    barrier = Barrier(2, timeout=5)
+    engine = Mock()
+    events = []
+    extract = service.identification.extractor.extract
+
+    def prepare(settings):
+        barrier.wait()
+        return engine
+
+    def read(path):
+        barrier.wait()
+        if not readable:
+            raise ValueError("PDF inválido")
+        events.append("read")
+        return extract(path)
+
+    def assess(pages):
+        assert pages
+        events.append("assess")
+        raise ValueError("Respuesta simulada.")
+
+    monkeypatch.setattr("pqrs_claro.preanalysis.OpenAIPreanalysisEngine", prepare)
+    service.identification.extractor.extract = read
+    engine.assess.side_effect = assess
+    service.run(case_id)
+    assert events == (["read", "assess"] if readable else [])
+    assert service.view(case_id)["error"] == ("Respuesta simulada." if readable else "PDF inválido")
+    engine.close.assert_called_once_with()
+    parse.assert_not_called()

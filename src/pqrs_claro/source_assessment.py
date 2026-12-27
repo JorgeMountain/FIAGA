@@ -754,11 +754,13 @@ class OpenAISourceAssessor:
         provenance_checker=None, compact_assessment=False,
         low_reasoning: bool = False, adaptive_assessment=False,
         fast_model: str | None = None,
+        auxiliary_reasoning_effort: str | None = None,
     ) -> None:
         assessment_profile(compact_assessment=compact_assessment, low_reasoning=low_reasoning,
                            adaptive_assessment=adaptive_assessment)
         self.model = model
         self.fast_model = (fast_model or "").strip() or model
+        self.auxiliary_reasoning_effort = auxiliary_reasoning_effort
         self.service_tier = service_tier
         self.provenance_checker = provenance_checker
         self.compact_assessment = compact_assessment

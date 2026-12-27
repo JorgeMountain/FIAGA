@@ -170,6 +170,20 @@ def test_disputed_extension_uses_published_days_once_and_does_not_infer_local_da
         assert not DraftService._draft_option(*args)
 
 
+def test_a_matched_internal_row_does_not_hide_or_add_to_published_extensions():
+    view, f = _extensions()
+    row = dict(f["supports"][1], source_id="mat", chunk_id="mat:s1:r12",
+               lane="tabular", quote=f"Contrato {A} | 233 días sin cotejar",
+               extraction_status="ready", retrieval_metadata={"contract_match": "exact"})
+    f["supports"].append(row)
+    view["pending"][0]["linked_chunk_ids"].append(row["chunk_id"])
+    result, text = _partial(view, f)
+    assert "53 días" in text and "233" not in text
+    assert all(row["chunk_id"] not in p["cited_chunk_ids"] for p in result["draft"]["paragraphs"])
+    row["quote"] = f"Contrato {B}"
+    assert not DraftService._draft_option(view, f)
+
+
 def _matrix(payment="Total del contrato $3.200.000."):
     view, f = _example(
         DESCRIPTION,
@@ -214,3 +228,67 @@ def test_matrix_does_not_truncate_payment_context(source, expected):
     _, text = _partial(view, finding)
     assert expected in text and "512.000" not in text
     assert set(matrix_conflicts(finding)) == {12}
+
+
+def _row_dispute(message="Contrato N° 812 – 2022. Agencia Ambiental. Vigencia 2021."):
+    # La consulta completa incluye dos filas. Solo una está vinculada al cotejo.
+    view, f = _example(DESCRIPTION, [
+        ("s", "Matriz", "Contrato: 812 de 2022 | Contraparte: Agencia Ambiental"),
+        ("doc", "Informe", message),
+    ])
+    trace = _matrix()[1]["supports"][-1]["tabular_query"]
+    f["tabular_result"] = trace["summary"]
+    cid = "s:s1:r12"
+    f["supports"][0].update(chunk_id=cid, line_start=12, line_end=12,
+                            extraction_status="ready", lane="tabular", tabular_query=trace,
+                            retrieval_metadata={"lane": "tabular", "row_example": True})
+    f["sufficiency"]["coverage"][0]["citations"][0]["chunk_id"] = cid
+    f["citation_locations"][0].update(chunk_id=cid, chunk_line_start=12, chunk_line_end=12)
+    f["missing"][0]["linked_chunk_ids"][0] = cid
+    return view, f
+
+
+def test_only_the_linked_matrix_row_is_withheld_for_a_nonmonetary_discrepancy(monkeypatch):
+    from pqrs_claro.annexes import _disputed_rows
+
+    view, f = _row_dispute()
+    result, text = _partial(view, f)
+    assert "812 de 2022 (fila 12)" in text and "$4.000.000" not in text
+    assert "837 de 2022 (fila 15)" in text and "$3.500" in text
+    assert "Vigencia 2021" not in text
+    assert result["draft"]["paragraphs"][-1]["cited_chunk_ids"] == ["doc-id", "s:s1:r12"]
+    assert _disputed_rows(view, f["supports"][0]) == (12,)
+    calls = []
+    monkeypatch.setattr("pqrs_claro.tabular_answers.report_for_attachment",
+                        lambda *args, **kwargs: calls.append(args[1]))
+    engine = _GuardedEngine(None, None)
+    reviewed = DraftService._reviewed_finding(f, view)
+    state = engine.check_partial(None, "test", view["request_snapshot"], reviewed, result)
+    assert calls == ["test"]
+    assert [c["code"] for c in state["checks"]["local_checks"]] == [
+        "contrasting_passages_verified", "tabular_report_verified", "matrix_statements_verified",
+    ]
+    result["draft"]["paragraphs"][1]["text"] += " Vigencia confirmada."
+    with pytest.raises(ValueError, match="discrepancia"):
+        engine.check_partial(None, "test", view["request_snapshot"], reviewed, result)
+
+
+@pytest.mark.parametrize("message", [
+    "Contrato 837 de 2022 con Agencia Ambiental.",
+    "Contrato 812 de 2023 con Agencia Ambiental.",
+    "Contrato 812 de 2022 con Otra Entidad.",
+    "Contrato 812 de 2022 y contrato 837 de 2022 con Agencia Ambiental.",
+])
+def test_disputed_matrix_record_requires_matching_number_year_and_party(message):
+    assert not DraftService._draft_option(*_row_dispute(message))
+
+
+@pytest.mark.parametrize("change", [
+    dict(collection_id="privada"), dict(is_latest=False), dict(case_id="otro"),
+    dict(page=2), dict(line_start=13), dict(needs_review=True), dict(method="ocr"),
+    dict(retrieval_metadata={"review_only": True}),
+])
+def test_disputed_record_requires_exact_current_row(change):
+    view, finding = _row_dispute()
+    finding["supports"][0].update(change)
+    assert not DraftService._draft_option(view, finding)

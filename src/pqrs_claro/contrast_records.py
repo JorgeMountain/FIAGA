@@ -15,11 +15,17 @@ from .partial_records import _AMOUNT, receipt_fields
 from .retrieval_local import _CHANGE, _EXTENSION, _SECOP, _secop_ids
 from .secop_partial import pesos
 from .source_scope import _plain_lexical_text as plain
-from .source_scope import tokenize
+from .source_scope import source_in_scope, tokenize
 from .source_validity import parse_date_text
+from .tabular_report import norm
 
 # Número y vigencia del instrumento. No confundir el número con el de una cuenta.
 _NUMBER_YEAR = re.compile(r"(?<![\w.-])(\d{1,8})\s+(?:de|del)\s+(20\d\d)\b", re.I)
+_INSTRUMENT = re.compile(
+    r"\b(?:contrato|convenio|instrumento)(?: interadministrativo)?\s+"
+    r"(?:n(?:\.?[º°]|ro\.?|o\.?|umero|\.)?\s*)?(\d{1,8})\s*(?:del?|[-–—/])\s*(20\d\d)\b",
+    re.I,
+)
 _MONEY_FIELD = re.compile(
     r"\b(?:valor (?:inicial|final|total)|total del (?:contrato|convenio))\s*:?\s*"
     r"(\$\s*\d{1,3}(?:\.\d{3})+(?:,\d{2})?)(?!\d|[.,]\d)", re.I,
@@ -45,6 +51,30 @@ def _disputes(items):
     return [p for p in items if p.get("basis") == "contradiction"]
 
 
+def _tabular(source):
+    return (source.get("lane") or (source.get("retrieval_metadata") or {}).get("lane")) == "tabular"
+
+
+def _linked_record(anchor, source, rows, cols):
+    """Vincular solo una fila de la misma hoja y versión de la consulta reproducida."""
+    if any(not source.get(k) or source[k] != anchor.get(k)
+           for k in ("source_id", "sha256", "version", "page")):
+        return None
+    number = source.get("line_start")
+    prefix = f"{source['source_id']}:s{source['page']}:r"
+    if (not anchor["chunk_id"].startswith(prefix) or not number or not source.get("quote")
+            or source["chunk_id"] != f"{prefix}{number}" or source.get("line_end") != number):
+        return None
+    for matches in rows.values():
+        if len(matches) != 1 or matches[0]["excel_row_num"] != number:
+            continue
+        row = matches[0]
+        cells = set(source["quote"].splitlines()[-1].split(" | "))
+        if all(f"{cols[k]}: {row['data'][cols[k]]}" in cells for k in ("id", "party")):
+            return row
+    return None
+
+
 def _matrix_pairs(finding, pending):
     report = finding.get("tabular_result") or {}
     if report.get("mode") != "records":
@@ -56,9 +86,16 @@ def _matrix_pairs(finding, pending):
         if match := _NUMBER_YEAR.fullmatch(str(ref).strip()):
             rows[match.groups()].append(row)
     supports = {s["chunk_id"]: s for s in finding["supports"]}
+    anchors = [s for s in supports.values() if s.get("tabular_query")]
     for gap in _disputes(pending):
         linked = set(gap.get("linked_chunk_ids") or [])
         if not linked or not linked <= supports.keys():
+            continue
+        direct = [supports[cid] for cid in linked if _tabular(supports[cid])]
+        if direct:
+            if len(anchors) == len(direct) == 1 and len(linked) > 1:
+                if row := _linked_record(anchors[0], direct[0], rows, cols):
+                    yield row, linked
             continue
         # Las referencias del título solo se usan para descartar cruces o
         # ambigüedad. El número que se muestra debe estar también en la matriz.
@@ -86,16 +123,57 @@ def matrix_conflicts(finding):
     }
 
 
-def _matrix_contrast(finding, pending, documents):
+def _matches_instrument(passages, row, cols):
+    """No usar un título ni una mención de otro contrato en el mismo documento."""
+    ref = _NUMBER_YEAR.fullmatch(str(row["data"][cols["id"]]).strip()).groups()
+    party = norm(row["data"][cols["party"]])
+    return any(
+        set(_INSTRUMENT.findall(plain(quote))) == {ref}
+        and f" {party} " in f" {norm(quote)} "
+        for quote in passages
+    )
+
+
+def _matrix_contrast(request, finding, pending, documents):
+    from .independent_support import secondary_source_ids
     from .tabular_answers import table_paragraphs
     from .tabular_engine import parse_amount
 
     tables = table_paragraphs(finding)
     pairs = list(_matrix_pairs(finding, pending))
-    if not tables or len(pairs) != len(_disputes(pending)):
+    if (not tables or len(pairs) != len(_disputes(pending))
+            or {row["excel_row_num"] for row, _ in pairs} != set(matrix_conflicts(finding))):
         return None
     cols = finding["tabular_result"]["columns"]
     for row, linked in pairs:
+        direct = [s for s in finding["supports"] if s["chunk_id"] in linked and _tabular(s)]
+        if direct:
+            # row_example solo identifica la fila en disputa. Las demás filas
+            # proceden de la consulta completa, reproducida antes de publicar.
+            source, = direct
+            meta = source.get("retrieval_metadata") or {}
+            other = linked - {source["chunk_id"]}
+            if (source.get("category") != "historical_attachment"
+                    or source.get("role") != "historical_evidence"
+                    or not source_in_scope(request, source) or source.get("origin_case_id")
+                    or source.get("origin_selection") == "candidate"
+                    or source.get("source_id") in secondary_source_ids(finding)
+                    or not source.get("is_latest") or source.get("needs_review")
+                    or source.get("validity") in ("superseded", "repealed")
+                    or source.get("method") != "native"
+                    or source.get("extraction_status") != "ready"
+                    or meta.get("review_only") or meta.get("partial_extract")
+                    or not all(_matches_instrument(documents.get(cid, []), row, cols)
+                               for cid in other)):
+                return None
+            tables.append(dict(
+                text=f"Queda pendiente cotejar la fila {row['excel_row_num']} de la matriz "
+                     "con el documento citado antes de confirmar los datos del instrumento.",
+                cited_chunk_ids=sorted(linked | {tables[0]["cited_chunk_ids"][0]}),
+            ))
+            continue
+        if not linked <= documents.keys():
+            return None
         fields = {}
         for cid in sorted(linked):
             for quote in documents.get(cid, []):
@@ -195,7 +273,6 @@ def _status_contrast(query, receipts, documents, disputed, restricted):
 def _overlap_context(request, finding, sources, linked, code):
     """La ficha verifica identidad. Una fila del control interno nunca aporta texto."""
     from .independent_support import secondary_source_ids
-    from .source_scope import source_in_scope
 
     logs = [x for x in finding.get("secop_lookups", []) if x.get("query") == code]
     if (len(logs) != 1 or logs[0].get("status") != "verified" or logs[0].get("listing")
@@ -217,7 +294,7 @@ def _overlap_context(request, finding, sources, linked, code):
     for cid in linked - sources.keys():
         row = controls.get(cid) or {}
         meta = row.get("retrieval_metadata") or {}
-        if (meta.get("lane") != "tabular" or meta.get("contract_match") != "exact"
+        if (not _tabular(row) or meta.get("contract_match") != "exact"
                 or row.get("category") != "historical_attachment" or row.get("needs_review")
                 or row.get("role") != "historical_evidence" or not row.get("is_latest")
                 or row.get("validity") in ("superseded", "repealed")
@@ -252,9 +329,7 @@ def contrast_paragraphs(request, finding, pending, sources, passages, restricted
             != "institutional_locator")
     }
     if finding.get("tabular_result"):
-        if not linked <= sources.keys():
-            return None
-        return _matrix_contrast(finding, pending, documents)
+        return _matrix_contrast(request, finding, pending, documents)
     query = request["description"]
     codes = _secop_ids(query)
     original = " ".join(r.get("quote") or "" for r in request.get("source_refs", []))
@@ -266,9 +341,10 @@ def contrast_paragraphs(request, finding, pending, sources, passages, restricted
         if not linked <= sources.keys() or code not in receipts:
             if len(checks) != 1 or not _overlap_context(request, finding, sources, linked, code):
                 return None
-            return extension_paragraphs(
-                code, None, documents, linked, restricted, overlap_only=True,
-            )
+            if code not in receipts:
+                return extension_paragraphs(
+                    code, None, documents, linked, restricted, overlap_only=True,
+                )
         return extension_paragraphs(code, receipts[code], documents, linked, restricted)
     if receipts.keys() != codes or not linked <= sources.keys():
         return None

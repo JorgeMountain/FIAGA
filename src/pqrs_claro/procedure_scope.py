@@ -15,7 +15,7 @@ from typing import Literal
 from openai import OpenAIError
 from pydantic import Field, StrictInt, ValidationError, create_model
 
-from .config import DEFAULT_SOURCE_SERVICE_TIER
+from .config import DEFAULT_GENERAL_SERVICE_TIER, provider_options
 from .models import DomainError, StrictModel
 from .performance_metrics import provider_call
 
@@ -476,7 +476,7 @@ def assess_procedure_scope(
     paragraphs,
     *,
     operation="draft.procedure_scope",
-    service_tier: str = DEFAULT_SOURCE_SERVICE_TIER,
+    service_tier: str = DEFAULT_GENERAL_SERVICE_TIER,
 ):
     """One blind pass; never change text/pending and never accept a partial review."""
     payload = _payload(request, paragraphs)
@@ -490,9 +490,7 @@ def assess_procedure_scope(
             "input_hash": input_hash,
             "policy_hash": PROCEDURE_SCOPE_POLICY_HASH,
         }
-    tier_options = {} if not service_tier or service_tier == "default" else {
-        "service_tier": service_tier
-    }
+    tier_options = provider_options(service_tier)
     try:
         response = provider_call(
             operation,

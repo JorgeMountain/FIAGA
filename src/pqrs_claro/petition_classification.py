@@ -5,7 +5,7 @@ import json
 from openai import OpenAI, OpenAIError
 from pydantic import Field, ValidationError
 
-from .config import DEFAULT_SOURCE_SERVICE_TIER
+from .config import DEFAULT_GENERAL_SERVICE_TIER, provider_options
 from .intake_models import PetitionType
 from .jev_classification import MODEL as JEV_MODEL
 from .jev_classification import JevPetitionClassifier
@@ -43,23 +43,26 @@ def original_requests(payload):
     } for row in payload["identification"]["requests"]]
 
 
+def classification_model(settings):
+    if settings.initial_classification_provider == "jev":
+        return JEV_MODEL
+    return getattr(settings, "resolved_fast_model", settings.model)
+
+
 class OpenAIPetitionClassifier:
     def __init__(self, settings):
         self.model = getattr(settings, "resolved_fast_model", settings.model)
-        self.service_tier = getattr(settings, "source_service_tier", DEFAULT_SOURCE_SERVICE_TIER)
-        self.reasoning_effort = "low"
+        self.service_tier = getattr(settings, "general_service_tier", DEFAULT_GENERAL_SERVICE_TIER)
+        self.reasoning_effort = getattr(settings, "auxiliary_reasoning_effort", None)
         self.client = OpenAI(api_key=settings.api_key, timeout=120, max_retries=1,
                              http_client=metrics_http_client())
 
     def classify(self, payload):
         requests = original_requests(payload)
-        api_options = {}
-        tier = getattr(self, "service_tier", "default")
-        if tier and tier != "default":
-            api_options["service_tier"] = tier
-        effort = getattr(self, "reasoning_effort", None)
-        if effort:
-            api_options["reasoning"] = {"effort": effort}
+        api_options = provider_options(
+            getattr(self, "service_tier", DEFAULT_GENERAL_SERVICE_TIER),
+            getattr(self, "reasoning_effort", None),
+        )
         try:
             response = provider_call(
                 "identification.classify", self.client.responses.parse,
@@ -148,8 +151,7 @@ class PetitionClassificationEngine:
     def __init__(self, settings, *, classifier=None):
         if settings.initial_classification_provider not in {"openai", "jev"}:
             raise DomainError("Proveedor de clasificación no válido.")
-        self.model = (JEV_MODEL if settings.initial_classification_provider == "jev"
-                      else settings.model)
+        self.model = classification_model(settings)
         self.classifier = classifier or (
             JevPetitionClassifier() if settings.initial_classification_provider == "jev"
             else OpenAIPetitionClassifier(settings))

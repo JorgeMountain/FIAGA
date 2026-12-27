@@ -143,7 +143,7 @@ def test_same_contracts_reviewed_once_with_different_scopes_and_delayed_storage(
         SecopIIConnector(http_get=http, app_token=""),
         "case",
         [a, b],
-        assessor=SimpleNamespace(classify_secop=review, model="modelo"),
+        assessor=SimpleNamespace(classify_secop=review, model="modelo", fast_model="auxiliar"),
     )
 
     def evaluate(req):
@@ -165,6 +165,8 @@ def test_same_contracts_reviewed_once_with_different_scopes_and_delayed_storage(
         for entry, expected, amount in ((first, 2, "3"), (second, 3, "6")):
             meta = entry["listing"]
             stats = meta["classification"]
+            assert stats["model"] == "auxiliar"
+            assert "Modelo: auxiliar" in summary_text(meta)
             assert stats["reviewed"] == meta["scanned"] == 6
             assert stats["included"] == meta["count"] == expected
             assert stats["excluded"] == 1 and stats["pending"] == 5 - expected

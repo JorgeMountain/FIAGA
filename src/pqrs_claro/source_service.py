@@ -63,10 +63,10 @@ from .storage import Conflict, now
 
 SOURCE_ANALYSIS_VERSION = 39
 # Version the prompt, schema and validation policy used by a reader checkpoint.
-SOURCE_READER_POLICY_VERSION = 27
+SOURCE_READER_POLICY_VERSION = 28
 # Compatibilidad solo para visualizar resultados terminados. Una política
 # futura debe confirmar expresamente que conserva el contrato de lectura.
-_SAVED_READER_POLICIES = (17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27)
+_SAVED_READER_POLICIES = (17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28)
 # Only searches whose catalog includes a bounded edition depend on this policy.
 VALIDITY_PERIOD_POLICY_VERSION = 2
 INTERACTIVE_SEMANTIC_BUDGET_SECONDS = 15
@@ -295,6 +295,10 @@ class SourceService:
         from .corpus_vectors import index_signature
         from .unified_retriever import UNIFIED_RETRIEVER_VERSION
 
+        planner = bool(getattr(self.settings, "unified_ai_planner", True) and self.settings.api_key)
+        reranker = bool(
+            getattr(self.settings, "unified_ai_reranker", True) and self.settings.api_key
+        )
         return {
             **base,
             "mode": "unified_v2",
@@ -304,12 +308,9 @@ class SourceService:
                 if getattr(self.settings, "unified_vectors", True) else {"status": "disabled"}
             ),
             "corpus": self.library.corpus.fingerprint(),
-            "ai_planner": bool(
-                getattr(self.settings, "unified_ai_planner", True) and self.settings.api_key
-            ),
-            "ai_reranker": bool(
-                getattr(self.settings, "unified_ai_reranker", True) and self.settings.api_key
-            ),
+            "ai_planner": planner,
+            "ai_reranker": reranker,
+            **(self.settings.auxiliary_profile if planner or reranker else {}),
         }
 
     def _corpus_eligible_count(self, case_id, collections) -> int:
@@ -354,19 +355,16 @@ class SourceService:
             use_reranker = bool(
                 getattr(self.settings, "unified_ai_reranker", True) and self.settings.api_key
             )
-            fast_model = getattr(self.settings, "resolved_fast_model", self.settings.model)
-            service_tier = getattr(self.settings, "source_service_tier", "fast")
+            model = self.settings.resolved_fast_model
+            options = dict(service_tier=self.settings.general_service_tier,
+                           reasoning_effort=self.settings.auxiliary_reasoning_effort)
             planner = (
-                OpenAIQueryPlanner(
-                    self.settings.api_key, fast_model, service_tier=service_tier
-                )
+                OpenAIQueryPlanner(self.settings.api_key, model, **options)
                 if use_planner
                 else None
             )
             reranker = (
-                OpenAIReranker(
-                    self.settings.api_key, fast_model, service_tier=service_tier
-                )
+                OpenAIReranker(self.settings.api_key, model, **options)
                 if use_reranker
                 else None
             )
@@ -595,6 +593,8 @@ class SourceService:
                 policy["assessment_profile"] = profile
         if getattr(self.settings, "ocr_vision_verify", False) or self.ocr_verifier is not None:
             policy["ocr_vision_verify"] = True
+        if self.assessor is None or policy.get("ocr_vision_verify"):
+            policy.update(getattr(self.settings, "auxiliary_profile", {}))
         return policy
 
     def verification_fingerprint(self, case_id, sources):
@@ -1325,7 +1325,8 @@ class SourceService:
                 owned_assessor = assessor = OpenAISourceAssessor(
                     self.settings.api_key, self.settings.model,
                     service_tier=self.settings.source_service_tier,
-                    fast_model=getattr(self.settings, "resolved_fast_model", self.settings.model),
+                    fast_model=self.settings.resolved_fast_model,
+                    auxiliary_reasoning_effort=self.settings.auxiliary_reasoning_effort,
                     provenance_checker=getattr(self.library, "provenance_receipt", None),
                     **assessment_options(self.settings),
                 )
@@ -1340,10 +1341,11 @@ class SourceService:
 
                 owned_ocr_verifier = ocr_verifier = OcrVisionVerifier(
                     self.settings.api_key,
-                    getattr(self.settings, "resolved_fast_model", self.settings.model),
+                    self.settings.resolved_fast_model,
                     self.settings.data_dir,
                     self.library,
-                    service_tier=self.settings.source_service_tier,
+                    service_tier=self.settings.general_service_tier,
+                    reasoning_effort=self.settings.auxiliary_reasoning_effort,
                 )
             check_scope()
             catalog = [s for s in catalog

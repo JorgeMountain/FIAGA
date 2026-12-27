@@ -8,7 +8,18 @@ from dotenv import dotenv_values
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_SOURCE_SERVICE_TIER = "fast"
+DEFAULT_GENERAL_SERVICE_TIER = "default"
 MAX_SOURCE_CONCURRENCY = 5
+
+
+def provider_options(service_tier: str | None, effort: str | None = None) -> dict:
+    """El nivel de servicio y el esfuerzo de razonamiento son independientes."""
+    options = {}
+    if service_tier and service_tier != "default":
+        options["service_tier"] = service_tier
+    if effort:
+        options["reasoning"] = {"effort": effort}
+    return options
 
 
 @dataclass(frozen=True)
@@ -16,7 +27,6 @@ class Settings:
     data_dir: Path = ROOT / "data"
     api_key: str = field(default="", repr=False)
     model: str = "gpt-6-luna"
-    fast_model: str = ""
     port: int = 8770
     max_upload_mb: int = 20
     max_pages: int = 40
@@ -43,16 +53,22 @@ class Settings:
     adaptive_assessment: bool = False
     adaptive_preanalysis: bool = False
     low_assessment: bool = False
+    # Opciones independientes y por nombre para preservar la firma posicional.
+    fast_model: str = field(default="", kw_only=True)
+    auxiliary_reasoning_effort: str | None = field(default=None, kw_only=True)
+    general_service_tier: str = field(default=DEFAULT_GENERAL_SERVICE_TIER, kw_only=True)
 
     @property
     def resolved_fast_model(self) -> str:
         return (self.fast_model or "").strip() or self.model
 
     @property
-    def service_tier_options(self) -> dict[str, str]:
-        return {} if self.source_service_tier == "default" else {
-            "service_tier": self.source_service_tier
-        }
+    def auxiliary_profile(self) -> dict:
+        """Solo existen diferencias de caché si cambia el procesamiento real."""
+        if self.resolved_fast_model == self.model and not self.auxiliary_reasoning_effort:
+            return {}
+        return {"auxiliary_model": self.resolved_fast_model,
+                "auxiliary_reasoning_effort": self.auxiliary_reasoning_effort}
 
     @property
     def resolved_corpus_dir(self) -> Path:
@@ -101,6 +117,20 @@ class Settings:
             or local.get("PQRS_CLARO_FAST_MODEL")
             or ""
         ).strip()
+        auxiliary_effort = (
+            os.environ.get("PQRS_CLARO_AUXILIARY_REASONING_EFFORT")
+            or local.get("PQRS_CLARO_AUXILIARY_REASONING_EFFORT")
+            or "default"
+        ).strip().lower()
+        if auxiliary_effort not in {"default", "low"}:
+            raise ValueError("PQRS_CLARO_AUXILIARY_REASONING_EFFORT debe ser default o low.")
+        general_tier = (
+            os.environ.get("PQRS_CLARO_GENERAL_SERVICE_TIER")
+            or local.get("PQRS_CLARO_GENERAL_SERVICE_TIER")
+            or DEFAULT_GENERAL_SERVICE_TIER
+        ).strip().lower()
+        if general_tier not in {"default", "fast"}:
+            raise ValueError("PQRS_CLARO_GENERAL_SERVICE_TIER debe ser default o fast.")
         data = Path(
             os.environ.get("PQRS_CLARO_DATA_DIR")
             or local.get("PQRS_CLARO_DATA_DIR")
@@ -218,6 +248,8 @@ class Settings:
         if raw_advisory_draft not in {"0", "1", "false", "true"}:
             raise ValueError("PQRS_CLARO_DRAFT_WITH_ADVISORY_CHECKS debe indicar 1 o 0.")
         return cls(data_dir=data, api_key=key, model=model, fast_model=fast_model, port=port,
+                   general_service_tier=general_tier,
+                   auxiliary_reasoning_effort="low" if auxiliary_effort == "low" else None,
                    source_concurrency=source_concurrency, draft_concurrency=draft_concurrency,
                    initial_classification_provider=classifier,
                    semantic_matrix_cache_mb=matrix_cache_mb,

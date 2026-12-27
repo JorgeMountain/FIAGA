@@ -9,7 +9,7 @@ import unicodedata
 from openai import OpenAI, OpenAIError
 from pydantic import Field, PrivateAttr, ValidationError
 
-from .config import DEFAULT_SOURCE_SERVICE_TIER
+from .config import DEFAULT_GENERAL_SERVICE_TIER, provider_options
 from .models import (
     DomainError,
     Identification,
@@ -153,7 +153,7 @@ class OpenAIIdentifier:
     """Salida estructurada de Responses API, sin almacenar respuestas en OpenAI."""
 
     def __init__(
-        self, api_key: str, model: str, *, service_tier: str = DEFAULT_SOURCE_SERVICE_TIER
+        self, api_key: str, model: str, *, service_tier: str = DEFAULT_GENERAL_SERVICE_TIER
     ) -> None:
         self.model = model
         self.service_tier = service_tier
@@ -182,7 +182,7 @@ class OpenAIIdentifier:
             ]
         }
         tier = getattr(self, "service_tier", "default")
-        tier_options = {} if not tier or tier == "default" else {"service_tier": tier}
+        tier_options = provider_options(tier)
         try:
             response = provider_call("identification", self.client.responses.parse,
                 model=self.model,

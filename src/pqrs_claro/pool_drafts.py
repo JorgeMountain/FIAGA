@@ -2,10 +2,9 @@
 
 import hashlib
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
 from copy import deepcopy
-from functools import partial
 from typing import TypedDict
 from uuid import uuid4
 
@@ -195,14 +194,12 @@ class PoolDrafts:
         checks = None
         checks_key = None
         if checker is not None or settings.api_key:
-            if checker is None:
-                checker = OpenAIPreanalysisEngine(settings)
-                stack.callback(checker.close)
+            checker_type = type(checker) if checker is not None else OpenAIPreanalysisEngine
             profile = (
                 ":adaptive-v1" if getattr(settings, "adaptive_preanalysis", False)
                 else ":low-v1" if getattr(settings, "low_preanalysis", False) else ""
             )
-            checks_key = thread + ":checks:" + digest(type(checker).__qualname__) + profile
+            checks_key = thread + ":checks:" + digest(checker_type.__qualname__) + profile
             saved_checks = _peek_cached_result(saver, checks_key)
             if saved_checks is not None:
                 with progress_step("checks") as output:
@@ -215,7 +212,7 @@ class PoolDrafts:
                 if "identification" not in projection:
                     identifier = _provider(
                         stack, identifier, settings, OpenAIIdentifier,
-                        service_tier=settings.source_service_tier,
+                        service_tier=settings.general_service_tier,
                     )
                     projection = _checkpoint(
                         build_graph(extractor, identifier, saver), thread, {}, "identification"
@@ -229,50 +226,43 @@ class PoolDrafts:
                 report_requests(ident["requests"])
                 return ident
 
-        if checks is None and checks_key is not None and "identification" not in projection:
-            # Preanálisis e identificación leen las mismas páginas y no dependen entre sí.
-            # Las escrituras al checkpointer SQLite permanecen en el hilo principal.
-            def _compute_checks():
+        def _run_checks():
+            if checks_key is not None:
+                report_step("checks", "running")
                 try:
-                    return materialize(checker.assess(pages), pages), None
-                except ValueError as exc:
-                    return None, exc
-
-            report_step("checks", "running")
-            ident_failed = False
-            computed, check_err = None, None
-            with ThreadPoolExecutor(max_workers=1, thread_name_prefix="fiaga-checks") as pool:
-                checks_future = submit_context(pool, _compute_checks)
-                try:
-                    identification = _run_identification()
-                except BaseException:
-                    ident_failed = True
-                    raise
-                finally:
-                    try:
-                        computed, check_err = checks_future.result()
-                    except BaseException:
-                        if not ident_failed:
-                            raise
-            if check_err is None and computed is not None:
-                checks = _cached_result(saver, checks_key, lambda: computed)
-                report_step("checks", "done", result=checks)
-        else:
-            if checks is None and checks_key is not None:
-                try:
-                    with progress_step("checks") as output:
-                        checks = _cached_result(
-                            saver, checks_key, lambda: materialize(checker.assess(pages), pages)
-                        )
-                        output.update(checks)
+                    with ExitStack() as resources:
+                        engine = checker
+                        if engine is None:
+                            engine = OpenAIPreanalysisEngine(settings)
+                            resources.callback(engine.close)
+                        result = materialize(engine.assess(pages), pages)
                 except ValueError:
-                    checks = None
+                    pass  # El fallo recuperable se muestra sin guardar un éxito en caché.
+                except Exception:
+                    report_step("checks", "error")
+                    raise
+                else:
+                    # El pool guarda el resultado con la revisión del trabajo. Publicarlo
+                    # sin esperar a identificación permite verlo mientras ésta sigue activa.
+                    report_step("checks", "done", result=result)
+                    return _cached_result(saver, checks_key, lambda: result)
+            fallback = {key: {"state": "unverified", "refs": [], "summary":
+                        "La comprobación automática quedó pendiente. Revisa el PDF original."}
+                        for key in ("requester", "respect", "integrity")}
+            report_step("checks", "error", result=fallback)
+            return fallback
+
+        if checks is None and checks_key is not None and "identification" not in projection:
+            # SqliteSaver serializa las escrituras y cada rama usa su propio thread_id.
+            # El executor espera el guardado de los controles incluso si falla identificar.
+            with ThreadPoolExecutor(max_workers=1, thread_name_prefix="fiaga-checks") as pool:
+                checks_future = submit_context(pool, _run_checks)
+                identification = _run_identification()
+                checks = checks_future.result()
+        else:
+            if checks is None:
+                checks = _run_checks()
             identification = _run_identification()
-        if checks is None:
-            checks = {key: {"state": "unverified", "refs": [], "summary":
-                      "La comprobación automática quedó pendiente. Revisa el PDF original."}
-                      for key in ("requester", "respect", "integrity")}
-            report_step("checks", "error", result=checks)
         identified = {**case, "pages": projection["pages"],
                       "reading": reading, "identification": identification}
         return identified, checks, search_titles(identified, projection.get("ra_titles", {}))
@@ -309,13 +299,14 @@ class PoolDrafts:
                 assessor = _provider(
                     stack, self.sources.assessor, self.settings, OpenAISourceAssessor,
                     service_tier=self.settings.source_service_tier,
-                    fast_model=getattr(self.settings, "resolved_fast_model", self.settings.model),
+                    fast_model=self.settings.resolved_fast_model,
+                    auxiliary_reasoning_effort=self.settings.auxiliary_reasoning_effort,
                     **assessment_options(self.sources.settings))
                 writer = self.drafts.engine
                 if writer is None and self.settings.api_key:
                     writer = _provider(stack, writer, self.settings, OpenAIDraftEngine,
                                        procedure_scope_pilot=self.settings.procedure_scope_pilot,
-                                       service_tier=self.settings.source_service_tier)
+                                       service_tier=self.settings.general_service_tier)
                 audit_catalog = [
                     s for s in catalog if s.get("sha256") != case["sha256"] and not is_constancia(s)
                 ]
@@ -551,7 +542,7 @@ class PoolDrafts:
         with ExitStack() as stack:
             engine = _provider(
                 stack, self.integration_engine, self.settings, OpenAIPoolIntegration,
-                service_tier=self.settings.source_service_tier,
+                service_tier=self.settings.general_service_tier,
             )
             saver = stack.enter_context(SqliteSaver.from_conn_string(str(
                 self.settings.data_dir / "draft_checkpoints.sqlite")))
@@ -561,16 +552,56 @@ class PoolDrafts:
                 apply_contributions(engine, revised, inputs, received=received)
                 return revised
 
-            for row in affected:
-                with progress_step("integration", row["id"]):
-                    self._require_scope(case_id, collections)
-                    inputs = by_request[row["id"]]
-                    key = digest(["per-gap-citations-v3", received, self.settings.model,
-                                  type(engine).__qualname__, collections, row, inputs])
-                    revised = _cached_result(saver, f"{case_id}:pool:integration:{key}",
-                                             partial(integrate_row, row, inputs))
-                    row.clear()
-                    row.update(revised)
+            # Solo se solapan aportes de peticiones distintas. El hilo coordinador
+            # conserva el orden del expediente y es el único que escribe checkpoints.
+            limit = min(3, max(1, self.settings.draft_concurrency))
+            if not getattr(engine, "parallel_requests", False):
+                limit = 1
+            with ThreadPoolExecutor(max_workers=limit, thread_name_prefix="fiaga-aporte") as pool:
+                for offset in range(0, len(affected), limit):
+                    pending = {}
+                    for row in affected[offset:offset + limit]:
+                        self._require_scope(case_id, collections)
+                        inputs = by_request[row["id"]]
+                        key = digest(["per-gap-citations-v4", received, self.settings.model,
+                                      type(engine).__qualname__, collections, row, inputs])
+                        thread = f"{case_id}:pool:integration:{key}"
+                        if limit == 1:
+                            with progress_step("integration", row["id"]):
+                                saved = _cached_result(
+                                    saver, thread,
+                                    lambda r=row, items=inputs: integrate_row(r, items),
+                                )
+                                row.clear()
+                                row.update(saved)
+                            continue
+                        saved = _peek_cached_result(saver, thread)
+                        if saved is not None:
+                            row.clear()
+                            row.update(saved)
+                            report_step("integration", "done", row["id"])
+                            continue
+                        report_step("integration", "running", row["id"])
+                        pending[submit_context(pool, integrate_row, row, inputs)] = (row, thread)
+                    # Si un punto falla, guardar los demás resultados ya solicitados
+                    # antes de propagar el error. No se publica una revisión parcial.
+                    error = None
+                    for future in as_completed(pending):
+                        row, thread = pending[future]
+                        try:
+                            revised = future.result()
+                            self._require_scope(case_id, collections)
+                            saved = _cached_result(saver, thread, lambda value=revised: value)
+                        except Exception as exc:
+                            report_step("integration", "error", row["id"])
+                            if error is None:
+                                error = exc
+                        else:
+                            row.clear()
+                            row.update(saved)
+                            report_step("integration", "done", row["id"])
+                    if error is not None:
+                        raise error
         self._require_scope(case_id, collections)
         current = self.cases.get(case_id)
         latest = effective_case_reference_date(current, self.cases)

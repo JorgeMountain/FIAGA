@@ -1,5 +1,6 @@
 """Live FIAGA progress and checkpoint recovery with synthetic documents and engines."""
 
+from contextlib import ExitStack
 from copy import deepcopy
 from threading import Event
 
@@ -32,6 +33,53 @@ def stored_automatic_case(pool, cid):
         db.execute("UPDATE case_pool SET stage='preparing', "
                    "body=json_set(body,'$.stage','preparing') "
                    "WHERE case_id=?", (cid,))
+
+
+@pytest.mark.parametrize("checks_finish_first", [True, False])
+def test_failed_identification_keeps_completed_checks_for_retry(
+    engine_and_case, checks_finish_first,  # noqa: F811
+):
+    _, case, drafts = engine_and_case
+    checks_published, id_failed = Event(), Event()
+    events = []
+
+    def observe(progress, **kwargs):
+        events.append(progress["steps"].copy())
+        if progress["steps"]["checks"] == "done":
+            checks_published.set()
+        if progress["steps"]["identification"] == "error":
+            id_failed.set()
+
+    class DelayedChecks(FakePreanalysis):
+        def assess(self, pages):
+            if not checks_finish_first:
+                assert id_failed.wait(5)
+            return super().assess(pages)
+
+    class FailOnce(TwoRequestsIdentifier):
+        attempts = 0
+
+        def identify(self, pages):
+            self.attempts += 1
+            if self.attempts == 1:
+                if checks_finish_first:
+                    assert checks_published.wait(5)
+                raise DomainError("Identificación interrumpida.")
+            return super().identify(pages)
+
+    checker = drafts.preanalysis_engine = DelayedChecks()
+    identifier = drafts.identification.identifier = FailOnce()
+    with observe_progress("preparing", observe), ExitStack() as stack:
+        with pytest.raises(DomainError, match="Identificación interrumpida"):
+            drafts._read(case, stack)
+    assert events[-1]["checks"] == "done"
+    assert events[-1]["identification"] == "error"
+    with ExitStack() as stack:
+        identified, checks, _ = drafts._read(case, stack)
+    assert identified["identification"]["requests"]
+    assert checks["integrity"]["state"] == "pass"
+    assert checker.calls == 1
+    assert identifier.attempts == 2
 
 
 def test_http_progress_survives_failed_request_and_restart(tmp_path, pdf_bytes):  # noqa: F811
@@ -200,6 +248,44 @@ def test_integration_reuses_only_completed_answers(engine_and_case):  # noqa: F8
     assert calls == ["P1", "P2", "P2"]
     assert [r["integration"] for r in events[-1]["requests"]] == ["done", "done"]
     assert all(r["answer"] for r in revised["requests"])
+
+
+def test_parallel_integration_keeps_success_on_failure_and_isolates_inputs(engine_and_case):  # noqa: F811
+    from threading import Barrier
+
+    _, case, drafts = engine_and_case
+    initial = drafts.initial(case["id"])
+    original = deepcopy(initial)
+    tasks = [{
+        "id": rid, "request_id": rid, "department": "Archivo", "instruction": "Cotejar",
+        "contributions": [{"actor_id": "archivo", "files": [
+            {"id": rid, "filename": "acta.txt", "text": f"Acta del punto {rid}."}]}],
+    } for rid in ("P1", "P2")]
+    both = Barrier(2, timeout=10)
+    calls = []
+    integrate = drafts.integration_engine.integrate
+
+    def concurrent(row, inputs):
+        rid = row["id"]
+        assert [i["id"] for i in inputs] == ["A1"]
+        assert inputs[0]["text"] == f"Acta del punto {rid}."
+        calls.append(rid)
+        if calls.count(rid) == 1:
+            both.wait()
+            if rid == "P1":
+                raise DomainError("Fallo transitorio")
+        return integrate(row, inputs)
+
+    drafts.integration_engine.parallel_requests = True
+    drafts.integration_engine.integrate = concurrent
+    with pytest.raises(DomainError, match="transitorio"):
+        drafts.integrate(case["id"], initial, tasks)
+    assert initial == original
+    revised = drafts.integrate(case["id"], initial, tasks)
+    assert sorted(calls) == ["P1", "P1", "P2"]
+    assert [r["id"] for r in revised["requests"]] == ["P1", "P2"]
+    for row in revised["requests"]:
+        assert row["contribution_sources"][0]["id"] == row["id"]
 
 
 def test_replaced_worker_cannot_publish_or_overwrite_progress(setup_pool):  # noqa: F811

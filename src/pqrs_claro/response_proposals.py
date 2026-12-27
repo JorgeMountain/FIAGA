@@ -140,7 +140,7 @@ class ResponseProposalService:
                 owned_engine = engine = OpenAIResponseProposalEngine(
                     self.settings.api_key,
                     self.settings.model,
-                    service_tier=self.settings.source_service_tier,
+                    service_tier=self.settings.general_service_tier,
                 )
 
             def write(state):

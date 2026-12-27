@@ -54,7 +54,7 @@ class CaseService:
             identifier = OpenAIIdentifier(
                 self.settings.api_key,
                 self.settings.model,
-                service_tier=self.settings.source_service_tier,
+                service_tier=self.settings.general_service_tier,
             )
             owned.append(identifier)
         return build_graph(self.extractor, identifier, saver), owned

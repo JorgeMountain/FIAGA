@@ -467,6 +467,10 @@ class DraftService:
                         "review_only", "partial_extract", "row_example", "article_status",
                         "article_number", "inferred_doc_status",
                     ) if k in metadata}
+                    if (chunk.get("lane") == "tabular" and metadata.get("lane") == "tabular"
+                            and metadata.get("contract_match") == "exact"):
+                        # El contraste vuelve a comprobar el ID sobre la fila íntegra.
+                        limits["contract_match"] = "exact"
                     if limits:
                         extra["retrieval_metadata"] = {**(chunk.get("retrieval_metadata") or {}),
                                                        **limits}
@@ -1018,7 +1022,7 @@ class DraftService:
                 owned_engine = engine = OpenAIDraftEngine(
                     self.settings.api_key, self.settings.model,
                     procedure_scope_pilot=self.settings.procedure_scope_pilot,
-                    service_tier=self.settings.source_service_tier,
+                    service_tier=self.settings.general_service_tier,
                 )
             with SqliteSaver.from_conn_string(
                 str(self.settings.data_dir / "draft_checkpoints.sqlite")

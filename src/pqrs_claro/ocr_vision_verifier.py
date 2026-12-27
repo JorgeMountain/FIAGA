@@ -26,7 +26,7 @@ import pymupdf
 from openai import OpenAI, OpenAIError
 from pydantic import Field
 
-from .config import DEFAULT_SOURCE_SERVICE_TIER
+from .config import DEFAULT_GENERAL_SERVICE_TIER, provider_options
 from .models import StrictModel
 from .performance_metrics import metrics_http_client, provider_call
 
@@ -68,8 +68,12 @@ def _quote_hash(text: str) -> str:
     return hashlib.sha256(" ".join((text or "").split()).encode("utf-8")).hexdigest()
 
 
-def _cache_key(source_sha256: str, page: int, quote: str, model: str) -> str:
-    payload = f"{source_sha256}|{page}|{_quote_hash(quote)}|{model}|{_PROMPT_VERSION}"
+def _cache_key(source_sha256: str, page: int, quote: str, model: str,
+               reasoning_effort: str | None = None) -> str:
+    # Los registros anteriores no identificaban el esfuerzo con el que fueron revisados.
+    payload = json.dumps([
+        source_sha256, page, _quote_hash(quote), model, _PROMPT_VERSION, reasoning_effort
+    ])
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
@@ -116,8 +120,8 @@ class OcrVisionVerifier:
         min_confidence: float = 0.85,
         timeout: float = 35.0,
         client: Any = None,
-        service_tier: str = DEFAULT_SOURCE_SERVICE_TIER,
-        reasoning_effort: str | None = "low",
+        service_tier: str = DEFAULT_GENERAL_SERVICE_TIER,
+        reasoning_effort: str | None = None,
     ) -> None:
         self.api_key = api_key
         self.model = model
@@ -247,13 +251,10 @@ class OcrVisionVerifier:
                 "image_url": f"data:image/png;base64,{image_b64}",
             },
         ]
-        api_options: dict[str, Any] = {}
-        tier = getattr(self, "service_tier", DEFAULT_SOURCE_SERVICE_TIER)
-        if tier and tier != "default":
-            api_options["service_tier"] = tier
-        effort = getattr(self, "reasoning_effort", "low")
-        if effort:
-            api_options["reasoning"] = {"effort": effort}
+        api_options = provider_options(
+            getattr(self, "service_tier", DEFAULT_GENERAL_SERVICE_TIER),
+            getattr(self, "reasoning_effort", None),
+        )
         try:
             with _VISION_CAPACITY:
                 response = provider_call(
@@ -374,7 +375,7 @@ class OcrVisionVerifier:
                 continue
             sha = str(cand.get("sha256") or sid)
             quote = str(cand.get("quote") or "")
-            key = _cache_key(sha, page_no, quote, self.model)
+            key = _cache_key(sha, page_no, quote, self.model, self.reasoning_effort)
             if key in verdicts or key in pending:
                 continue
             cached = self._get_cached(key)
@@ -425,7 +426,9 @@ class OcrVisionVerifier:
             sid = cand.get("source_id")
             page_no = int(cand.get("page") or 0)
             sha = str(cand.get("sha256") or sid)
-            key = _cache_key(sha, page_no, str(cand.get("quote") or ""), self.model)
+            key = _cache_key(
+                sha, page_no, str(cand.get("quote") or ""), self.model, self.reasoning_effort
+            )
             verdict = verdicts.get(key)
             if verdict is None:
                 updated.append(cand)
@@ -438,6 +441,7 @@ class OcrVisionVerifier:
             audit = {
                 "method": "openai_vision",
                 "model": self.model,
+                "reasoning_effort": self.reasoning_effort,
                 "status": verdict["status"],
                 "confidence": verdict["confidence"],
                 "mismatches": verdict.get("mismatches", []),

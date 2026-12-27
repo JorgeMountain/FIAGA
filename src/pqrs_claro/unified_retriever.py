@@ -34,7 +34,7 @@ from typing import Any, Literal
 from openai import OpenAI, OpenAIError
 from pydantic import Field
 
-from .config import DEFAULT_SOURCE_SERVICE_TIER
+from .config import DEFAULT_GENERAL_SERVICE_TIER, provider_options
 from .corpus_entities import extract_entities_and_dossiers, fold_ascii
 from .corpus_master import open_corpus_master
 from .corpus_tabular import open_tabular_store
@@ -94,30 +94,33 @@ class RetrievalResult:
 
 _EXACT_ANCHOR_TYPES = frozenset({"secop_id", "project_code", "contract_no", "order_no"})
 _RE_SECOP_EXACT_ID = re.compile(r"\bCO1\.(?:PCCNTR|BDOS|NTC|REQ)\.?\d{5,12}\b", re.IGNORECASE)
+_LABELLED_ORDER = re.compile(
+    r"\b(?:pedido|orden(?: de compra)?|sap)\s+(?:sap\s+)?(?:n[.º°o]*\s*)?"
+    r"[:#-]?\s*((?:45|80)\d{8})\b(?!\s*(?:pesos|cop|usd|d[oó]lares)\b)", re.I,
+)
 
 
 def _should_skip_ai_planner(query_text: str, base_plan: QueryPlan) -> str | None:
     """Omite la llamada extra del planificador cuando ya existen anclas inequívocas."""
-    if _RE_SECOP_EXACT_ID.search(query_text or "") or any(
-        kind in _EXACT_ANCHOR_TYPES for kind, _ in base_plan.exact_entities
-    ):
+    text = query_text or ""
+    anchors = {(kind, value.upper()) for kind, value in base_plan.exact_entities
+               if kind in _EXACT_ANCHOR_TYPES}
+    anchors.update(("secop_id", code.upper()) for code in _RE_SECOP_EXACT_ID.findall(text))
+    norms = set(_extract_norm_title_refs([text]))
+    # El índice también reconoce importes sin separadores como pedidos y años
+    # como números de contrato. No basta esa señal para omitir la expansión.
+    if len(anchors) == 1 and not norms:
+        kind, code = next(iter(anchors))
+        if kind == "contract_no" or (
+            kind == "order_no" and code not in _LABELLED_ORDER.findall(text)
+        ):
+            return None
         return "exact_identifier"
-    if _extract_norm_title_refs([query_text]) and _extract_requested_articles(
-        [query_text], lists=True
-    ):
-        return "explicit_norm_article"
+    if not anchors and len(norms) == 1:
+        _, _, year = next(iter(norms))
+        if year and _extract_requested_articles([text], lists=True):
+            return "explicit_norm_article"
     return None
-
-
-def _mechanical_api_options(
-    service_tier: str | None, reasoning_effort: str | None
-) -> dict[str, Any]:
-    options: dict[str, Any] = {}
-    if service_tier and service_tier != "default":
-        options["service_tier"] = service_tier
-    if reasoning_effort:
-        options["reasoning"] = {"effort": reasoning_effort}
-    return options
 
 
 class OpenAIQueryPlanner:
@@ -129,8 +132,8 @@ class OpenAIQueryPlanner:
         model: str,
         *,
         timeout: float = 20.0,
-        service_tier: str = DEFAULT_SOURCE_SERVICE_TIER,
-        reasoning_effort: str | None = "low",
+        service_tier: str = DEFAULT_GENERAL_SERVICE_TIER,
+        reasoning_effort: str | None = None,
     ) -> None:
         self.model = model
         self.service_tier = service_tier
@@ -159,9 +162,9 @@ class OpenAIQueryPlanner:
             "valor / monto / presupuesto, liquidación / acta de cierre). "
             "No inventes números de contrato ni normas que no aparezcan en la pregunta."
         )
-        api_options = _mechanical_api_options(
-            getattr(self, "service_tier", DEFAULT_SOURCE_SERVICE_TIER),
-            getattr(self, "reasoning_effort", "low"),
+        api_options = provider_options(
+            getattr(self, "service_tier", DEFAULT_GENERAL_SERVICE_TIER),
+            getattr(self, "reasoning_effort", None),
         )
         try:
             response = provider_call(
@@ -225,8 +228,8 @@ class OpenAIReranker:
         model: str,
         *,
         timeout: float = 25.0,
-        service_tier: str = DEFAULT_SOURCE_SERVICE_TIER,
-        reasoning_effort: str | None = "low",
+        service_tier: str = DEFAULT_GENERAL_SERVICE_TIER,
+        reasoning_effort: str | None = None,
     ) -> None:
         self.model = model
         self.service_tier = service_tier
@@ -291,9 +294,9 @@ class OpenAIReranker:
             {"solicitud": query_text[:2500], "candidatos": compact_items},
             ensure_ascii=False,
         )
-        api_options = _mechanical_api_options(
-            getattr(self, "service_tier", DEFAULT_SOURCE_SERVICE_TIER),
-            getattr(self, "reasoning_effort", "low"),
+        api_options = provider_options(
+            getattr(self, "service_tier", DEFAULT_GENERAL_SERVICE_TIER),
+            getattr(self, "reasoning_effort", None),
         )
         try:
             response = provider_call(
@@ -1129,12 +1132,14 @@ def main(argv: list[str] | None = None) -> int:
             planner = OpenAIQueryPlanner(
                 settings.api_key,
                 settings.resolved_fast_model,
-                service_tier=settings.source_service_tier,
+                service_tier=settings.general_service_tier,
+                reasoning_effort=settings.auxiliary_reasoning_effort,
             )
             reranker = OpenAIReranker(
                 settings.api_key,
                 settings.resolved_fast_model,
-                service_tier=settings.source_service_tier,
+                service_tier=settings.general_service_tier,
+                reasoning_effort=settings.auxiliary_reasoning_effort,
             )
     lanes = tuple(x.strip() for x in args.lanes.split(",") if x.strip()) if args.lanes else None
     with UnifiedRetriever(args.corpus_dir, planner=planner, reranker=reranker) as retriever:

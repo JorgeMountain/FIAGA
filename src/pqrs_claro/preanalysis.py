@@ -11,7 +11,7 @@ from pydantic import Field, StrictBool
 
 from .management import ManagementAction
 from .models import Page, StrictModel, validate_pages
-from .performance_metrics import operation, track_case
+from .performance_metrics import operation, submit_context, track_case
 from .preanalysis_engine import (
     CHECK_VERSION,
     COMPACT_INSTRUCTIONS,
@@ -185,27 +185,44 @@ class PreanalysisService:
                 raise
             return {k: v for k, v in record.items() if k not in ("pages", "_adaptive_signature")}
 
+    def _read_document(self, case_id):
+        with operation("preanalysis.document"):
+            record = self.saved(case_id)
+            self.original_matches(case_id, record["sha256"])
+            cached = self.adaptive and record.get("pages")
+            with operation("preanalysis.document.recheck") if cached else nullcontext():
+                pages = self._pages(case_id, record)
+            if not pages:
+                pages = self.identification.extractor.extract(str(self.store.original(case_id)))
+                validate_pages(pages)
+            return record, pages
+
     @track_case("preanalysis", "case_id")
     def run(self, case_id):
         pages = []
         owned_engine = None
+
+        def prepare_client():
+            nonlocal owned_engine
+            owned_engine = OpenAIPreanalysisEngine(self.settings)
+
         try:
-            with operation("preanalysis.document"):
-                record = self.saved(case_id)
-                self.original_matches(case_id, record["sha256"])
-                cached = self.adaptive and record.get("pages")
-                with operation("preanalysis.document.recheck") if cached else nullcontext():
-                    pages = self._pages(case_id, record)
-                if not pages:
-                    fresh = self.identification.extractor.extract(str(self.store.original(case_id)))
-                    validate_pages(fresh)
-                    pages = fresh
-            if self.engine is None and not self.settings.api_key:
+            engine = self.engine
+            if engine is None and self.settings.api_key and not self.adaptive:
+                # Preparar el transporte local mientras se lee el PDF. La primera
+                # llamada al proveedor sigue requiriendo páginas validadas.
+                with ThreadPoolExecutor(max_workers=1, thread_name_prefix="pre-client") as pool:
+                    client = submit_context(pool, prepare_client)
+                    record, pages = self._read_document(case_id)
+                    client.result()
+                    engine = owned_engine
+            else:
+                record, pages = self._read_document(case_id)
+            if engine is None and not self.settings.api_key:
                 raise ValueError(
                     "La revisión automática no está disponible. "
                     "Revisa los tres puntos en el documento y confirma cada verificación."
                 )
-            engine = self.engine
             if engine is None and self.adaptive:
                 # Only the single worker uses this client. Neither messages nor prior
                 # model responses are retained or supplied to subsequent documents.
@@ -213,8 +230,6 @@ class PreanalysisService:
                     if self._shared_engine is None:
                         self._shared_engine = OpenAIPreanalysisEngine(self.settings)
                     engine = self._shared_engine
-            elif engine is None:
-                owned_engine = engine = OpenAIPreanalysisEngine(self.settings)
             assessment = engine.assess(pages)
             with operation("preanalysis.ground"):
                 checks = materialize(assessment, pages)

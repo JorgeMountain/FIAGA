@@ -30,6 +30,24 @@ RECEIPT_REVIEW = (
     "Cotejar la fecha de recepción de la petición con el registro del expediente. "
     "La fecha del escrito no acredita la radicación."
 )
+_RECEIPT_CUTOFF = re.compile(
+    r"\b(?:fecha|d[ií]a|momento)\s+(?:de (?:la |su )?|en que se )"
+    r"(?:recepci[oó]n|radicaci[oó]n|recibi[oó]|radic[oó])\b"
+    rf"(?=\s+de {_REQUEST}\b|(?!\s+(?:del?|de la)\b))"
+    r"|\bal (?:recibir|radicar)(?:se)? (?:la |esta |su )?(?:petici[oó]n|solicitud|pqrsd?)\b",
+    re.I,
+)
+
+
+def needs_receipt_cutoff(text):
+    """La fecha de un documento aportado no sustituye la recepción de la petición."""
+    return bool(_RECEIPT_CUTOFF.search(" ".join(text.split())))
+
+
+def mentions_receipt(text, received):
+    """Exigir una atribución explícita, no una fecha suelta dentro del intervalo."""
+    return bool(received and _LABEL.search(" ".join(text.split()))
+                and not receipt_conflict(text, received))
 
 
 def receipt_conflict(text, received):

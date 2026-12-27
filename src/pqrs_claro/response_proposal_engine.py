@@ -6,7 +6,7 @@ from copy import deepcopy
 from openai import OpenAI, OpenAIError
 from pydantic import Field, ValidationError
 
-from .config import DEFAULT_SOURCE_SERVICE_TIER
+from .config import DEFAULT_GENERAL_SERVICE_TIER, provider_options
 from .models import DomainError, StrictModel
 from .performance_metrics import metrics_http_client, provider_call
 from .review_engine import _context, validate_review_input
@@ -42,7 +42,7 @@ breve y legible de los cambios) y paragraphs según el esquema."""
 
 
 class OpenAIResponseProposalEngine:
-    def __init__(self, api_key, model, *, service_tier=DEFAULT_SOURCE_SERVICE_TIER):
+    def __init__(self, api_key, model, *, service_tier=DEFAULT_GENERAL_SERVICE_TIER):
         self.model = model
         self.service_tier = service_tier
         self.client = OpenAI(api_key=api_key, timeout=80.0, max_retries=2,
@@ -60,7 +60,7 @@ class OpenAIResponseProposalEngine:
         if len(serialized) > 600000:
             raise DomainError("La respuesta supera el contexto admitido para proponer un ajuste.")
         tier = getattr(self, "service_tier", "default")
-        tier_options = {} if not tier or tier == "default" else {"service_tier": tier}
+        tier_options = provider_options(tier)
         try:
             result = provider_call("proposal.write", self.client.responses.parse,
                 model=self.model,
