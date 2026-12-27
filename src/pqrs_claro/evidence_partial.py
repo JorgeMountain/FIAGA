@@ -366,8 +366,6 @@ def evidence_partial(request, finding, pending):
         or finding.get("error")
         or "analysis_error" in finding.get("evidence_states", [])
         or not pending
-        or any(p.get("basis") == "contradiction" for p in pending)
-        or has_contradiction(finding)
         or not any(
             p.get("blocks_approval", True)
             and p.get("basis") != "metadata_only"
@@ -423,6 +421,25 @@ def evidence_partial(request, finding, pending):
     }
     if locations.keys() != expected:
         return None
+    if has_contradiction(finding) or any(p.get("basis") == "contradiction" for p in pending):
+        # Las discrepancias no pasan al redactor ni al generador de extractos sueltos.
+        # Solo se pueden presentar juntas las versiones cotejadas del mismo instrumento.
+        from .contrast_records import contrast_paragraphs
+
+        passages = defaultdict(list)
+        for i, aspect in enumerate(summary["coverage"]):
+            if not links.get(i) or aspect["use"] not in {"attributed_content", "verified_fact"}:
+                continue
+            for j, c in enumerate(aspect["citations"]):
+                source = sources.get(c.get("chunk_id"))
+                if not source or aspect["use"] not in coverage_uses(source, source.get("role")):
+                    continue
+                quote = _passage(locations, i, j, c, source)
+                if not quote:
+                    return None
+                passages[source["chunk_id"]].append(quote)
+        paragraphs = contrast_paragraphs(request, finding, pending, sources, passages, _RESTRICTED)
+        return _partial_state(paragraphs, pending) if paragraphs else None
     positions = {r["id"]: n for n, r in enumerate(request["request_requirements"])}
     candidates = []
     receipts = defaultdict(list)
@@ -512,6 +529,10 @@ def evidence_partial(request, finding, pending):
         paragraphs[-1]["text"] += " " + COPY_CONDITION
         if awaiting_condition(request, pending):
             paragraphs[-1]["text"] += " " + COPY_PENDING
+    return _partial_state(paragraphs, pending)
+
+
+def _partial_state(paragraphs, pending):
     return {
         "draft": dict(
             status="needs_evidence", paragraphs=paragraphs, pending=pending, evidence_partial=True

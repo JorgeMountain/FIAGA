@@ -114,7 +114,9 @@ def build_draft_graph(engine: DraftEngine, checkpointer: Any):
     graph.add_conditional_edges("comprobar", siguiente, ["ajustar_citas", END])
     graph.add_conditional_edges(
         "ajustar_citas",
-        lambda state: END if state["repair"].get("status") == "rejected" else "recomprobar",
+        # Un ajuste vacío o rechazado conserva el control fallido del mismo texto.
+        # Solo un cambio en el borrador o sus referencias exige un nuevo cotejo.
+        lambda state: "recomprobar" if state["repair"]["changed"] else END,
         ["recomprobar", END],
     )
     graph.add_edge("recomprobar", END)

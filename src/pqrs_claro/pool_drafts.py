@@ -15,8 +15,8 @@ from langgraph.graph import END, START, StateGraph
 from .draft_engine import OpenAIDraftEngine
 from .draft_graph import build_draft_graph
 from .draft_service import _GuardedEngine, _secop_partial_state
-from .evidence_contract import apply_evidence_contract, catalog_audit
-from .evidence_partial import evidence_partial
+from .evidence_contract import apply_evidence_contract, catalog_audit, normalize_pending
+from .evidence_partial import evidence_partial, has_contradiction
 from .identification import OpenAIIdentifier
 from .models import DomainError, Page
 from .performance_metrics import submit_context, track_case
@@ -385,14 +385,17 @@ class PoolDrafts:
                     # Los candidatos sin vínculo documental e identificadores
                     # provisionales solo se muestran en el seguimiento de fuentes.
                     result = _secop_partial_state(request, finding)
-                    if result is None and not finding.get("tabular_result"):
-                        result = evidence_partial(request, finding, finding.get("checks", []))
-                    finding.pop("secop_lookups", None)
+                    dispute = has_contradiction(finding)
+                    if result is None and (dispute or not finding.get("tabular_result")):
+                        pending = (normalize_pending(request, finding, []) if dispute
+                                   else finding.get("checks", []))
+                        result = evidence_partial(request, finding, pending)
                     if result is not None:
                         result = _GuardedEngine(writer, check_scope).check_partial(
                             self.library, case_id, request, finding, result, staged=secop.staged
                         )
-                    elif not finding.get("secop_pending"):
+                    finding.pop("secop_lookups", None)
+                    if result is None and not dispute and not finding.get("secop_pending"):
                         if draft_graph is None:
                             raise DomainError("Configura la clave de OpenAI para redactar.")
                         policy = getattr(writer, "cache_key", type(writer).__qualname__)

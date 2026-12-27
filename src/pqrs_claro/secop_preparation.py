@@ -21,7 +21,7 @@ from .secop_listing import inventory_scope_gap, listing_query, matrix_only
 from .secop_lookup import SecopLookups
 from .secop_review import ReviewJobs
 from .source_library import make_chunks
-from .source_scope import _plain_lexical_text
+from .source_scope import _plain_lexical_text, source_in_scope
 
 # Solo identificadores o vocabulario contractual acotado. Nunca se envía el escrito,
 # el texto de una cláusula, una respuesta libre del modelo ni el nombre del ciudadano.
@@ -320,6 +320,63 @@ def is_constancia(row):
     return bool(row.get("case_id") and row.get("filename", "").startswith("SECOP_II_"))
 
 
+def _project_hint(request, finding, logs):
+    """Tras una búsqueda fallida, dos originales pueden sugerir un ID, nunca probar el cruce."""
+    from .claim_grounding import _passages
+    from .retrieval_local import _identifiers
+
+    if len(logs) != 1 or logs[0].get("status") != "not_found":
+        return None
+    reference = logs[0]["query"]
+    project = _identifiers(reference).get("project_code")
+    if not project or len(project) != 1:
+        return None
+    original = "\n".join(r.get("quote") or "" for r in request.get("source_refs", []))
+    raw = _strip_contacts(original.strip() or request.get("description", ""))
+    if (_identifiers(raw).get("project_code") != project or _references(raw) != [reference]
+            or contract_ids(raw) or _excluded(_plain_lexical_text(raw))):
+        return None
+    sources = {}
+    for row in finding.get("supports", []):
+        meta = row.get("retrieval_metadata") or {}
+        if (row.get("category") not in {"historical_attachment", "case_evidence"}
+                or not source_in_scope(request, row) or is_constancia(row)
+                or not row.get("is_latest") or "superseded" in (
+                    row.get("validity"), meta.get("catalog_validity"))
+                or row.get("needs_review") or row.get("sheet_name") or row.get("tabular_query")
+                or meta.get("lane") == "tabular" or meta.get("sheet_name")
+                or meta.get("review_only") or meta.get("partial_extract") or meta.get("row_example")
+                or not re.fullmatch("[a-f0-9]{64}", row.get("sha256") or "")):
+            continue
+        sources[row["chunk_id"]] = row
+    ids, documents, hashes, agencies = set(), set(), set(), set()
+    for key, passage in _passages(finding, sources):
+        if passage["use"] != "attributed_content":
+            continue
+        row = sources[key]
+        title = _identifiers(_strip_contacts(row.get("title", "")))
+        if title.get("project_code") != project:
+            continue
+        quote = _strip_contacts(row["quote"])
+        linked = _identifiers(quote)
+        if linked.get("project_code", project) != project:
+            return None
+        ids.update(linked.get("secop_id", ()))
+        ids.update(title.get("secop_id", ()))
+        if len(ids) > 1:
+            return None
+        cited = contract_ids(_strip_contacts(passage["text"]))
+        if not cited or set(cited) != linked.get("secop_id"):
+            continue
+        documents.add(row.get("document_id") or row["source_id"])
+        hashes.add(row["sha256"])
+        agencies.update(_agencies(quote))
+    if (len(ids) == 1 and len(documents) >= 2 and len(hashes) >= 2
+            and _agencies(raw) <= agencies):
+        return ids.pop()
+    return None
+
+
 def _discard_withdrawn(finding, withdrawn):
     """Una pista posterior puede invalidar el enlace aceptado durante la primera lectura."""
     result = dict(finding)
@@ -479,9 +536,15 @@ class AutomaticSecop:
             and s.get("category") not in {"historical_petition", "historical_response"}
             and not s.get("needs_review")
         ]
-        if not needs_check and not (_CONTRACT.search(text) and _FACT.search(text)):
-            return []
         before = len(self._handles[rid])
+        hint = _project_hint(request, finding, self._logs.get(rid, []))
+        if hint:
+            with self._lock:
+                # Un código de proyecto no identifica inequívocamente un contrato.
+                self._links[rid].setdefault(hint, set()).add("candidate")
+                self._submit(rid, hint, "", "ID citado en dos documentos del proyecto")
+        if not needs_check and not (_CONTRACT.search(text) and _FACT.search(text)):
+            return self.enrich(request, []) if hint else []
         self.discover(request, supports)
         if not _references(raw):
             # Aceptar un ID solo si aparece en un soporte seleccionado por el lector

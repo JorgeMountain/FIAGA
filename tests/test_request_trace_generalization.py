@@ -88,15 +88,16 @@ def test_new_domain_complete_omission_is_restored_without_rewriting_or_closing_c
                for p in result["draft"]["paragraphs"])
 
 
-def test_new_domain_failed_recheck_keeps_omission_and_does_not_loop():
+def test_new_domain_empty_repair_keeps_omission_and_does_not_loop():
     label, first, second = EXAMPLES[0]
     request, found, plan, draft = scenario(label, first, second)
     worker, calls = engine(plan, draft, review(True), {
-        "paragraphs": [], "omitted_unit_paragraphs": []}, review(True))
+        "paragraphs": [], "omitted_unit_paragraphs": []})
     graph = build_draft_graph(worker, InMemorySaver())
     result = graph.invoke({"request": request, "finding": found},
                           {"configurable": {"thread_id": "independent-still-omitted"}})
-    assert len(calls) == 5
+    assert len(calls) == 4
+    assert result["checks"] == result["repair"]["before_checks"]
     assert result["checks"]["status"] == "needs_changes"
     assert [p["text"] for p in result["draft"]["paragraphs"]] == [first]
     assert result["draft"]["pending"]

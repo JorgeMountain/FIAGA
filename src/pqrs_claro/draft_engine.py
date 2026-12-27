@@ -382,6 +382,11 @@ conclusiones de finding.summary/sufficiency pueden ser parciales: no son el inve
 exhaustivo ni sustituyen esos pasajes. Cada soporte aporta numbered_lines con números
 LOCALES al fragmento. En citations selecciona alias S y line_start/line_end locales;
 Python copiará ese texto. No inventes citas ni uses candidate_documents como evidencia.
+Si un soporte tiene authorized_ranges, cada cita de unidad y detalle debe estar
+dentro de uno de esos rangos [inicio, fin]. Las demás líneas solo permiten detectar
+límites o conflictos. No conviertas autoridades del encabezado o de la firma en
+detalles obligatorios si no figuran en los rangos autorizados. Si se pregunta por
+ellas y no tienen respaldo, conserva esa brecha en points.
 Cada unidad relaciona un requirement_id R con UNA proposición comprobable (claim).
 Elige un solo role y explica en reason cómo se relaciona con ese inciso. Usa
 required_answer, required_condition, required_exception, required_basis o
@@ -1110,8 +1115,14 @@ class OpenAIDraftEngine:
                 ][:20],
             }
         context, aliases = _api_context(request, finding, index)
+        audit = grounding(finding, [], aliases=aliases)
         for source in context["finding"]["supports"]:
             source["numbered_lines"] = numbered_detail_lines(source.pop("quote"))
+            if audit is not None:
+                source["authorized_ranges"] = sorted({
+                    (p["start"], p["end"]) for p in audit.passages.values()
+                    if p["source"] == source["chunk_id"] and "start" in p
+                })
         for attempt in range(2):
             result = self._call(_PLAN_INSTRUCTIONS, context, _PlanSelection)
             try:

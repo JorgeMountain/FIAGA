@@ -146,11 +146,11 @@ def test_unresolved_ambiguity_after_the_only_repair_still_blocks():
     request, found, plan = inputs()
     engine, calls = worker(plan,
         {"paragraphs": [{"text": AMBIGUOUS, "cited_chunk_ids": ["S1"]}], "pending": []},
-        ambiguous_check(), source_check("ambiguous"), {"paragraphs": []},
-        ambiguous_check(), source_check("ambiguous"))
+        ambiguous_check(), source_check("ambiguous"), {"paragraphs": []})
     result = build_draft_graph(engine, InMemorySaver()).invoke(
         {"request": request, "finding": found}, {"configurable": {"thread_id": "still-ambiguous"}})
-    assert len(calls) == 7 and result["checks"]["status"] == "needs_changes"
+    assert len(calls) == 5 and result["checks"]["status"] == "needs_changes"
+    assert result["checks"] == result["repair"]["before_checks"]
     assert result["draft"] == result["repair"]["before_draft"]
     assert result["repair"]["attempts"] == 1
 

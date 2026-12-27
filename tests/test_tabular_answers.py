@@ -253,6 +253,79 @@ def test_scoped_matrix_keeps_the_original_citation_and_rechecks_its_rows(sample)
         assert attach_tables(lib, different, _finding()) == _finding()
 
 
+def _row_assessment(lib, **changes):
+    from pqrs_claro.evidence_contract import normalize_item
+
+    req = dict(_request(), description=_GROUPED)
+    anchor = attach_tables(lib, req, _finding())["supports"][0]
+    anchor.pop("tabular_query")
+    item = dict(kind="fact", basis="content_gap", stage="evidence",
+                description="Agrupar las filas por contraparte y sumar el valor de 2024.",
+                affected_claim="Valor total por entidad", why_unresolved="Solo se vio una fila.",
+                reason_code="fact_confirmation", linked_chunk_ids=[anchor["chunk_id"]],
+                linked_source_ids=[anchor["source_id"]])
+    item.update(changes)
+    check = normalize_item(req, item, [anchor])
+    gap = dict(item, source_chunk_ids=item["linked_chunk_ids"])
+    finding = dict(_finding(), status="needs_evidence", checks=[check], missing=[check],
+                   supports=[anchor], sufficiency=dict(evaluated_gaps=[gap]),
+                   analysis_diagnostic={"code": "validated"})
+    return req, finding
+
+
+def test_grouping_replaces_only_the_reproduced_task_and_keeps_residual_controls(sample):
+    from pqrs_claro.evidence_contract import normalize_pending
+
+    lib, *_ = sample
+    req, finding = _row_assessment(lib)
+    original = deepcopy(finding)
+    result = attach_tables(lib, req, finding)
+    assert original == finding
+    assert result["status"] == "needs_evidence"
+    assert result["sufficiency"] == original["sufficiency"]
+    replacement, = normalize_pending(req, result, [])
+    assert replacement["blocks_approval"] and replacement["resolution"]["status"] == "open"
+    assert "1 de 2 filas" in replacement["description"]
+    assert "modalidad" in replacement["description"] and "cobertura" in replacement["description"]
+    assert "Agrupar" not in replacement["description"]
+    decision, = result["gap_decisions"]
+    assert decision["original"] == original["checks"][0]
+    assert decision["report_hash"] == result["supports"][0]["tabular_query"]["report_hash"]
+    assert decision["replacement"] == replacement["check_key"]
+    state = _secop_partial_state(req, result)
+    assert state["checks"]["issues"][0]["description"] == replacement["description"]
+
+
+@pytest.mark.parametrize("change", [
+    {"basis": "contradiction"}, {"linked_source_ids": ["otra"], "linked_chunk_ids": ["otra:1"]},
+    {"description": "Agrupar filas por entidad y contrastar valor con el acta de pagos."},
+    {"description": "Agrupar por entidad las filas de 2021 para comprobar el total."},
+    {"description": "Confirmar si el valor total de la matriz es el contractual o el ejecutado."},
+])
+def test_reproduction_never_drops_mixed_checks_or_a_different_scope(sample, change):
+    lib, *_ = sample
+    req, finding = _row_assessment(lib, **change)
+    result = attach_tables(lib, req, finding)
+    assert result.get("tabular_result")
+    assert finding["checks"][0] in result["missing"]
+    assert not result.get("gap_decisions")
+
+
+def test_grouping_cannot_supersede_changes_in_source_or_failed_reproduction(sample, monkeypatch):
+    lib, *_ = sample
+    req, finding = _row_assessment(lib)
+    other = deepcopy(finding)
+    other["checks"][0]["source_versions"][0]["sha256"] = "a" * 64
+    assert not attach_tables(lib, req, other).get("gap_decisions")
+
+    def failed(*args, **kwargs):
+        raise ValueError("La matriz ha cambiado.")
+
+    monkeypatch.setattr("pqrs_claro.tabular_answers.report_for_attachment", failed)
+    result = attach_tables(lib, req, finding)
+    assert not result.get("tabular_result") and result["missing"] == finding["missing"]
+
+
 @pytest.mark.parametrize("restriction", [
     "con el Municipio de Apartadó", "en ejecución", "vigentes", "liquidados",
     "durante el segundo semestre", "con firma en febrero", "después de mayo",

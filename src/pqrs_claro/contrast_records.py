@@ -1,0 +1,214 @@
+"""Atribuir versiones documentadas sin decidir cuál debe prevalecer.
+
+El texto libre del lector y el de los pendientes nunca son fuente para escribir.
+Los vínculos del pendiente solo delimitan los fragmentos que deben cotejarse.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from decimal import Decimal
+
+from .contract_modifications import extension_paragraphs
+from .partial_records import _AMOUNT, receipt_fields
+from .retrieval_local import _CHANGE, _EXTENSION, _SECOP, _secop_ids
+from .secop_partial import pesos
+from .source_scope import _plain_lexical_text as plain
+from .source_scope import tokenize
+from .source_validity import parse_date_text
+
+# Número y vigencia del instrumento. No confundir el número con el de una cuenta.
+_NUMBER_YEAR = re.compile(r"(?<![\w.-])(\d{1,8})\s+(?:de|del)\s+(20\d\d)\b", re.I)
+_MONEY_FIELD = re.compile(
+    r"\b(?:valor (?:inicial|final|total)|total del (?:contrato|convenio))\s*:?\s*"
+    r"(\$\s*\d{1,3}(?:\.\d{3})+(?:,\d{2})?)(?!\d|[.,]\d)", re.I,
+)
+
+
+def _disputes(items):
+    return [p for p in items if p.get("basis") == "contradiction"]
+
+
+def _matrix_pairs(finding, pending):
+    report = finding.get("tabular_result") or {}
+    if report.get("mode") != "records":
+        return
+    cols = report["columns"]
+    rows = defaultdict(list)
+    for row in report["records"]:
+        ref = row["data"].get(cols["id"]) or ""
+        if match := _NUMBER_YEAR.fullmatch(str(ref).strip()):
+            rows[match.groups()].append(row)
+    supports = {s["chunk_id"]: s for s in finding["supports"]}
+    for gap in _disputes(pending):
+        linked = set(gap.get("linked_chunk_ids") or [])
+        if not linked or not linked <= supports.keys():
+            continue
+        # Las referencias del título solo se usan para descartar cruces o
+        # ambigüedad. El número que se muestra debe estar también en la matriz.
+        shared = set(rows)
+        for cid in linked:
+            source = supports[cid]
+            refs = set(_NUMBER_YEAR.findall(" ".join(
+                (source.get("title") or "", source["quote"])
+            )))
+            if len(refs) != 1:
+                shared.clear()
+                break
+            shared &= refs
+        if len(shared) == 1:
+            matched = rows[shared.pop()]
+            if len(matched) == 1:
+                yield matched[0], linked
+
+
+def matrix_conflicts(finding):
+    """Señalar exclusivamente filas inequívocas en el anexo ya reproducido."""
+    return {
+        row["excel_row_num"]: "Hay información discrepante. Cotejar antes de confirmar."
+        for row, _ in _matrix_pairs(finding, finding.get("missing") or finding.get("checks", []))
+    }
+
+
+def _matrix_contrast(finding, pending, documents):
+    from .tabular_answers import table_paragraphs
+    from .tabular_engine import parse_amount
+
+    tables = table_paragraphs(finding)
+    pairs = list(_matrix_pairs(finding, pending))
+    if not tables or len(pairs) != len(_disputes(pending)):
+        return None
+    cols = finding["tabular_result"]["columns"]
+    for row, linked in pairs:
+        fields = {}
+        for cid in sorted(linked):
+            for quote in documents.get(cid, []):
+                for match in _MONEY_FIELD.finditer(" ".join(quote.split())):
+                    amount = parse_amount(match[1])
+                    if amount is not None:
+                        # Una misma acta puede repetir un importe inicial y final.
+                        if amount not in fields or plain(match[0]).startswith("valor final"):
+                            fields[amount] = match[0], cid
+        reported = parse_amount(row["data"].get(cols["value"]))
+        if (len(fields) != 2 or reported not in fields
+                or {cid for _, cid in fields.values()} != linked):
+            return None
+        literals = " y ".join(f"«{value}»" for value, _ in fields.values())
+        tables.append(dict(
+            text=f"Para el instrumento {row['data'][cols['id']]} de la fila "
+                 f"{row['excel_row_num']}, los documentos consignan {literals}. "
+                 "Queda pendiente cotejar ambos registros y el concepto de cada importe "
+                 "antes de confirmar el valor contractual.",
+            cited_chunk_ids=[tables[0]["cited_chunk_ids"][0], *sorted(linked)],
+        ))
+    return tables
+
+
+def _receipts(request, passages, sources, lookups, codes):
+    """Exigir una única constancia verificada por cada ID de la petición."""
+    facts = {}
+    for cid, quotes in passages.items():
+        source = sources[cid]
+        if source.get("case_id") != request["case_id"]:
+            continue
+        logs = [x for x in lookups if x.get("source_id") == source["source_id"]]
+        if len(logs) != 1:
+            continue
+        code = logs[0].get("query")
+        fields = receipt_fields(source, quotes, logs[0])
+        if code in codes and fields:
+            if code in facts:
+                return {}
+            facts[code] = cid, fields
+    return facts
+
+
+def _status_contrast(query, receipts, documents, disputed, restricted):
+    requested = set(tokenize(query))
+    if not requested.intersection({"estado", "estados"}):
+        return None
+    paragraphs = []
+    values = []
+    for code, (cid, fields) in sorted(receipts.items()):
+        state = fields.get("Estado del contrato", "")
+        if (not re.fullmatch(r"[A-Za-zÁÉÍÓÚÑáéíóúñ ]{3,55}", state)
+                or restricted.search(plain(state)) or plain(state).startswith("no ")):
+            return None
+        line = f"Para {code}, SECOP II registra «Estado del contrato: {state}»"
+        value = fields.get("Valor del contrato", "")
+        if (requested.intersection({"valor", "valores", "monto", "cuantia"})
+                and _AMOUNT.fullmatch(value)):
+            values.append(Decimal(value[1:-4].replace(".", "").replace(",", ".")))
+            line += f" y «Valor del contrato: {value}»"
+        paragraphs.append(dict(text=line + ".", cited_chunk_ids=[cid]))
+    if (len(values) == len(receipts) > 1
+            and requested.intersection({"acumulado", "total", "suma"})):
+        paragraphs.append(dict(
+            text=f"Los valores publicados para estos instrumentos suman {pesos(sum(values))}.",
+            cited_chunk_ids=[cid for cid, _ in receipts.values()],
+        ))
+    # El oficio debe nombrar exactamente los identificadores solicitados en
+    # el mismo pasaje. No convertir el texto en certificación del estado real.
+    for cid in sorted(documents):
+        if cid not in disputed:
+            continue
+        for quote in documents[cid]:
+            literal = " ".join(quote.split())
+            if (_secop_ids(literal) != receipts.keys() or not 40 <= len(literal) <= 700
+                    or not re.search(r"\b(?:ejecuci\w*|termin\w*|conclu\w*|liquid\w*|"
+                                     r"finaliz\w*|suspend\w*|vigente\w*)\b", plain(literal))
+                    or restricted.search(plain(_SECOP.sub("", literal)))
+                    or any(c in literal for c in '«»"')):
+                continue
+            # Identificar la comunicación por su fecha únicamente si también está citada.
+            headers = [" ".join(q.split()) for q in documents[cid] if len(q.strip()) <= 65
+                       and parse_date_text(q) and not restricted.search(plain(q))
+                       and not any(c in q for c in '«»"')]
+            header = f" con fecha «{headers[0]}»" if len(headers) == 1 else ""
+            suffix = "" if literal.endswith(".") else " […]"
+            paragraphs.append(dict(
+                text=f"En el documento{header} se lee «{literal.rstrip('.')}{suffix}». "
+                     "Queda pendiente cotejar esta información con el estado que figura "
+                     "en SECOP II antes de confirmar la situación actual.",
+                cited_chunk_ids=[cid],
+            ))
+            return paragraphs
+    return None
+
+
+def contrast_paragraphs(request, finding, pending, sources, passages, restricted):
+    """Reconstruir una discrepancia acotada, manteniendo todos los bloqueos."""
+    checks = _disputes(pending)
+    linked = {cid for p in checks for cid in p.get("linked_chunk_ids", [])}
+    if (not linked or not linked <= sources.keys()
+            or not finding["sufficiency"].get("attribution_only_allowed")
+            or any(p.get("reason_code") in {"source_identity", "provenance"} for p in pending)
+            or any(not p.get("blocks_approval") or not p.get("linked_chunk_ids")
+                   or p.get("state") != "confirmation_pending"
+                   or p.get("request_ids") != [request["id"]]
+                   or p.get("resolution") not in (None, {"status": "open"})
+                   for p in checks)):
+        return None
+    documents = {
+        cid: quotes for cid, quotes in passages.items()
+        if (sources[cid]["category"] == "historical_attachment"
+            and sources[cid].get("role") == "historical_evidence"
+            and (sources[cid].get("doc_family")
+                 or (sources[cid].get("retrieval_metadata") or {}).get("doc_family"))
+            != "institutional_locator")
+    }
+    if finding.get("tabular_result"):
+        return _matrix_contrast(finding, pending, documents)
+    query = request["description"]
+    codes = _secop_ids(query)
+    original = " ".join(r.get("quote") or "" for r in request.get("source_refs", []))
+    if not codes or (original and _secop_ids(original) != codes):
+        return None
+    receipts = _receipts(request, passages, sources, finding.get("secop_lookups", []), codes)
+    if receipts.keys() != codes:
+        return None
+    if len(codes) == 1 and (_CHANGE.search(plain(query)) or _EXTENSION.search(plain(query))):
+        code = next(iter(codes))
+        return extension_paragraphs(code, receipts[code], documents, linked, restricted)
+    return _status_contrast(query, receipts, documents, linked, restricted)

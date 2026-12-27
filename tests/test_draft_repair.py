@@ -101,6 +101,22 @@ def test_graph_repairs_once_and_rechecks_entire_draft():
     assert json.loads(calls[-1]["input"])["draft"]["paragraphs"][0]["text"] == patch()["text"]
 
 
+@pytest.mark.parametrize("empty", [True, False])
+def test_unchanged_repair_keeps_the_original_failure_without_a_second_verdict(empty):
+    failed = proposed_check(status="needs_changes", issues=[issue()])
+    draft = proposed_draft()
+    patches = [] if empty else [dict(paragraph_index=0, **draft["paragraphs"][0])]
+    worker, calls = engine(proposed_plan(), draft, failed, {"paragraphs": patches})
+    graph = build_draft_graph(worker, InMemorySaver())
+    result = graph.invoke({"request": inquiry(), "finding": finding()},
+                          {"configurable": {"thread_id": "unchanged-repair"}})
+    assert len(calls) == 4
+    assert result["repair"]["changed"] is False
+    assert result["checks"] == result["repair"]["before_checks"]
+    assert result["checks"]["status"] == "needs_changes"
+    assert result["draft"] == result["repair"]["before_draft"]
+
+
 def test_recheck_failure_resumes_without_rewriting_or_repairing_again():
     worker, calls = engine(proposed_plan(), proposed_draft(),
                            proposed_check(status="needs_changes", issues=[issue()]),

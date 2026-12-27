@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from .document_links import _CODE, _CONTRACT
 from .external_connectors import _strip_contacts
-from .secop_preparation import _references, contract_ids, request_text
+from .secop_preparation import _references, contract_ids, is_constancia, request_text
 from .source_scope import _plain_lexical_text, source_in_scope, tokenize
 
 _DOCUMENT = re.compile(
@@ -14,7 +14,7 @@ _DOCUMENT = re.compile(
     r"acta (?:de )?(?:inicio|recibo|suspension|reinicio|liquidacion|terminacion)|"
     r"informes? (?:de )?(?:supervision|interventoria)|minuta|liquidacion|"
     r"acta (?:de )?posesion|acta (?:de )?evaluacion|criterios de evaluacion|"
-    r"plan de actividades|anexo\s+\d+|articulo\s+\d{1,4})\b"
+    r"relacion de cobros?|plan de actividades|anexo\s+\d+|articulo\s+\d{1,4})\b"
 )
 _NORM = re.compile(
     r"\b(ley|acuerdo(?: superior| academico)?|decreto|resolucion(?: rectoral| decanal)?)"
@@ -54,10 +54,13 @@ class LocalProbe:
 
     anchor: str
     hints: tuple[str, ...]
+    order_only: bool = False
 
     @property
     def query(self):
         key = f"contrato {self.anchor}" if self.anchor.isdigit() else self.anchor
+        if self.order_only:
+            key = f"pedido SAP {self.anchor}"
         return " ".join((key, *self.hints))
 
     def select(self, request, rows, candidates, seen):
@@ -81,6 +84,62 @@ class LocalProbe:
             if len(selected) == 4:
                 break
         return selected
+
+
+def contract_review(request, finding, feedback):
+    """Separar cotejos de originales ya encontrados de una búsqueda documental pendiente."""
+    if (not feedback or feedback.get("matrix") or not feedback.get("verified_secop")
+            or finding.get("status") != "needs_evidence"):
+        return None, None
+    raw = request_text(request)
+    ids = set(contract_ids(raw))
+    gaps = finding.get("missing") or []
+    summary = finding.get("sufficiency") or {}
+    checks = summary.get("requirement_checks") or []
+    if (len(ids) != feedback["verified_secop"] or not gaps or finding.get("checks") != gaps
+            or not checks or not all(c.get("coverage_indexes") for c in checks)
+            or not all(g.get("blocks_approval") and g.get("stage") == "evidence" for g in gaps)):
+        return None, None
+    from .claim_grounding import _passages
+
+    sources = {s["chunk_id"]: s for s in finding.get("supports", []) if _eligible(request, s)}
+    cited = {key for key, _ in _passages(finding, sources) if key in sources}
+    official = {k for k in cited if is_constancia(sources[k])
+                and sources[k].get("retrieval_channel") == "secop_ii"}
+    if {cid for k in official for cid in contract_ids(sources[k]["quote"])} != ids:
+        return None, None
+    # La ficha de otra entidad no debe propagar sus códigos de proceso a una segunda
+    # consulta. Un pedido adicional explícito conserva su propia búsqueda local.
+    if (len(ids) == 1 and len(official) == len(finding["supports"]) == 1
+            and any(g.get("reason_code") == "source_identity" and g.get("basis") == "contradiction"
+                    and set(g.get("linked_chunk_ids", [])) == official for g in gaps)):
+        original = "\n".join(r.get("quote") or "" for r in request.get("source_refs", []))
+        own = original.strip() or request.get("description", "")
+        refs = _references(raw)
+        if (len(refs) == 1 and re.fullmatch(r"45\d{8}", refs[0])
+                and re.search(r"\b(?:sap|pedido)\s+(?:sap\s+)?45\d{8}\b", own, re.I)
+                and _literal_refs(own) == {refs[0]}):
+            return LocalProbe(refs[0], (), order_only=True), None
+        if not refs and not _literal_refs(own) and all(g.get("linked_chunk_ids") for g in gaps):
+            return None, "identity_review"
+        return None, None
+    if _references(raw):
+        return None, None
+    for gap in gaps:
+        linked = set(gap.get("linked_chunk_ids", []))
+        if (not linked <= sources.keys() or not linked.intersection(cited)
+                or gap.get("reason_code") not in {"fact_confirmation", "applicability"}):
+            return None, None
+        if gap.get("basis") == "contradiction":
+            if len({sources[k]["source_id"] for k in linked}) < 2:
+                return None, None
+            continue
+        text = _plain_lexical_text(gap.get("description", ""))
+        if (gap.get("basis") != "content_gap" or not linked - official
+                or not re.search(r"\bfirmas?\b", text)
+                or not re.search(r"\b(?:original|pdf|paginas?|bloques?)\b", text)):
+            return None, None
+    return None, "document_review"
 
 
 def local_probe(request, finding, feedback=None):
@@ -172,7 +231,10 @@ def followup_query(request, finding, *, feedback=None):
                 and not (s.get("retrieval_metadata") or {}).get("row_example")
             ]
             if not feedback.get("matrix"):
-                keys = {k for s in sources for k in _keys(s.get("quote", ""))}
+                # Los campos contractuales no vuelven a introducir normas incidentales
+                # que ya se descartaron por no corresponder al faltante.
+                keys = {k for s in sources for k in _keys(s.get("quote", ""))
+                        if not _NORM.fullmatch(k)}
                 if len(keys) == 1:
                     anchors = list(keys)
         if query := field_followup(request, finding, feedback, anchors):

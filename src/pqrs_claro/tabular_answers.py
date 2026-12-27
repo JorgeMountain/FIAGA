@@ -460,7 +460,22 @@ def attach_tables(
     if not purpose or not getattr(library, "corpus", None) or finding.get("status") == "error":
         return finding
     try:
-        return _attach(library, request, finding, input_sha, staged, purpose, reports, sap_cache)
+        result = _attach(library, request, finding, input_sha, staged, purpose, reports, sap_cache)
+        if (purpose == "grouped" and "tabular_result" not in finding
+                and result.get("tabular_result")):
+            from .matrix_checks import reconcile_grouping
+
+            # El último control es el de alcance genérico añadido por _attach.
+            # Sustituirlo por el residual concreto solo si se reprodujo el libro original.
+            before = {**result, "missing": finding.get("missing", [])}
+            verified = reconcile_grouping(
+                request, before,
+                lambda: report_for_attachment(library, request["case_id"], result["supports"][0],
+                                              staged=staged),
+            )
+            if verified is not before:
+                return verified
+        return result
     except (KeyError, ValueError, OSError, sqlite3.Error) as exc:
         _LOG.info("Consulta de matriz omitida (%s).", type(exc).__name__)
         return {

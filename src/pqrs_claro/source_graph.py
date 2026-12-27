@@ -9,7 +9,7 @@ from typing import Any, Protocol, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
-from .directed_search import _covered, followup_query, local_probe, supplement
+from .directed_search import _covered, contract_review, followup_query, local_probe, supplement
 from .independent_support import assess_with_independent_support
 from .performance_metrics import operation
 from .source_library import digest
@@ -108,11 +108,17 @@ def build_source_graph(
         local_only = False
         for number in (2, 3):
             feedback = field_preview(request, finding) if field_preview else None
-            query = (followup_query(request, finding, feedback=feedback)
-                     if followup is not None and not local_only else None)
             probe = None
+            if not external and not local_only and local_followup is not None:
+                probe, reason = contract_review(request, finding, feedback)
+                if reason:
+                    stop = reason
+                    break
+            query = (followup_query(request, finding, feedback=feedback)
+                     if followup is not None and not local_only and not probe else None)
             if not query and not external and local_followup is not None:
-                probe, reason = local_probe(request, finding, feedback)
+                if not probe:
+                    probe, reason = local_probe(request, finding, feedback)
                 if not probe:
                     stop = reason
                     break

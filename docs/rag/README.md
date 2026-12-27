@@ -22,6 +22,7 @@ En cada punto, `directed_search.attempts` indica cuántas rondas adicionales se 
 
 - `local_literal` usa una referencia inequívoca de la petición o de líneas citadas que coincida con el vacío. Recupera localmente y selecciona hasta cuatro pasajes nuevos por ronda. No lanza consultas a SECOP ni envía la consulta al planificador o al reordenador de IA. Cuando existen pasajes pertinentes, el lector puede volver a evaluarlos.
 - `no_new_candidates` indica que ningún fragmento adicional pasó los filtros. No se repite la lectura en esa ronda.
+- `document_review` conserva la verificación sobre el original recuperado o el cotejo entre documentos ya citados. `identity_review` evita ampliar la búsqueda con referencias de una ficha cuya identidad está en duda. Un pedido explícito puede seguir buscándose localmente.
 - `no_new_evidence` indica que la búsqueda dirigida sí devolvió fragmentos pero no aportó información nueva sobre el ejercicio actual de un cargo. Si se cumplen los controles de continuidad, FIAGA conserva la primera lectura y sus citas, mantiene pendientes la confirmación del cargo y la aplicabilidad temporal y registra `skipped_assessment`. Un nuevo acto pertinente, una posible contradicción o una duda de identificación requieren cotejo.
 - `retained` conserva la evaluación previa cuando no se puede demostrar que se mantienen las citas, los controles y la cobertura. `no_progress` detiene la expansión cuando no aparecen soportes o incisos adicionales.
 
@@ -39,5 +40,13 @@ Para una matriz autorizada y con columnas inequívocas, FIAGA distingue dos cons
 - `records` relaciona instrumentos de las contrapartes pedidas con inicio documentado en el periodo. No presume ejecución por la fecha de firma, por el año del número contractual ni por una fecha de otra hoja. Queda pendiente el cotejo de los contratos que pudieron empezar antes o carecen de inicio verificable.
 
 El anexo conserva las filas incluidas y los motivos de exclusión. Para cotejar estos párrafos se reproduce la consulta sobre el original autorizado, se comprueban las huellas del informe y su resumen y se compara la redacción con el resultado. La fila de referencia permite localizar la hoja. Por sí sola no acredita un subtotal. Los controles `tabular_report_verified` y `matrix_statements_verified` se cuentan aparte de las citas por línea del lector.
+
+Si el lector solo vio una fila y pidió agrupar esa misma hoja, `matrix_calculated` registra la comprobación original, la huella del informe reproducido y el control que sigue abierto. Se conservan las verificaciones de modalidad, cobertura y cuantías faltantes. El cálculo nunca confirma un pago.
+
+Cuando los pasajes permiten identificar el mismo instrumento y localizar el desacuerdo, el borrador puede exponer por separado las versiones de la prórroga, el estado contractual o el importe. El control `contrasting_passages_verified` comprueba que se pueden reconstruir los párrafos y que siguen pendientes los cotejos. En una matriz por fecha de inicio se marca la fila en conflicto. Si el vínculo es ambiguo, FIAGA se abstiene de atribuirlo.
+
+Si la referencia interna de un proyecto no da resultado en SECOP II, la coincidencia del identificador oficial en los rangos citados de dos documentos distintos puede motivar otra consulta automática. El resultado sigue siendo candidato mientras falte verificar la relación con el proyecto.
+
+En paráfrasis se admiten formatos equivalentes de fechas, pesos y porcentajes. Las citas entre comillas se cotejan literalmente. Un intento de reparación que deja el borrador intacto conserva los avisos y el bloqueo anterior sin repetir la evaluación.
 
 [Documentación](../README.md) · [Fuentes externas](../integraciones/README.md) · [Modelo de datos](../bases-de-datos/MODELO.md)

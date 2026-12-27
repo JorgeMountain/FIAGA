@@ -69,8 +69,8 @@ def record_excerpt(query, source, passage, *, supported, restricted):
             "Queda pendiente verificar los demás aspectos de la solicitud.")
 
 
-def receipt_excerpt(query, source, passages, log, *, restricted):
-    """Un único ID oficial citado y solo campos íntegros de la constancia verificada."""
+def receipt_fields(source, passages, log):
+    """Los campos y el identificador deben proceder de la misma ficha y estar citados."""
     code = log.get("query") or ""
     if (log.get("status") != "verified" or log.get("listing") or log.get("incomplete")
             or log.get("source_id") != source["source_id"]
@@ -78,13 +78,36 @@ def receipt_excerpt(query, source, passages, log, *, restricted):
             or not re.fullmatch(r"CO1\.PCCNTR\.\d{5,12}", code)
             or source.get("category") != "case_evidence" or source.get("role") != "fact"
             or not (source.get("origin") or "").startswith("SECOP II (datos.gov.co)")
-            or _secop_ids(query) != {code} or _secop_ids(source["quote"]) != {code}):
+            or _secop_ids(source["quote"]) != {code}):
         return None
     lines = source["quote"].splitlines()
     cited = {line for passage in passages for line in passage.splitlines()}
     identifier = f"ID del contrato SECOP II: {code}"
     if (identifier not in cited or lines.count(identifier) != 1
             or sum(line.startswith("ID del contrato SECOP II:") for line in lines) != 1):
+        return None
+    fields = {}
+    for label in ("Estado del contrato", "Valor del contrato", "Fecha de terminación",
+                  "Objeto del contrato"):
+        prefix = label + ":"
+        matches = [line for line in lines if line.startswith(prefix)]
+        if len(matches) != 1 or matches[0] not in cited:
+            continue
+        field = matches[0]
+        if label == "Objeto del contrato":
+            # El objeto cierra la constancia. No unir dos citas ni cortar una condición.
+            field = "\n".join(lines[lines.index(field):])
+            if not any(field in p.replace("\r\n", "\n") for p in passages):
+                continue
+        fields[label] = " ".join(field.removeprefix(prefix).split())
+    return fields
+
+
+def receipt_excerpt(query, source, passages, log, *, restricted):
+    """Un único ID oficial citado y solo campos íntegros de la constancia verificada."""
+    code = log.get("query") or ""
+    fields = receipt_fields(source, passages, log)
+    if _secop_ids(query) != {code} or not fields:
         return None
     words = set(tokenize(query))
     details = []
@@ -93,18 +116,9 @@ def receipt_excerpt(query, source, passages, log, *, restricted):
         ({"valor", "monto", "cuantia"}, "Valor del contrato"),
         ({"objeto"}, "Objeto del contrato"),
     ):
-        prefix = label + ":"
-        fields = [line for line in lines if line.startswith(prefix)]
-        if not words.intersection(terms) or len(fields) != 1 or fields[0] not in cited:
+        value = fields.get(label)
+        if not words.intersection(terms):
             continue
-        line = fields[0]
-        value = line.removeprefix(prefix).strip()
-        if label == "Objeto del contrato":
-            # El objeto cierra la constancia. No unir dos citas ni cortar una condición.
-            tail = "\n".join(lines[lines.index(line):])
-            if not any(tail in p.replace("\r\n", "\n") for p in passages):
-                continue
-            value = " ".join(tail.removeprefix(prefix).split())
         if not value or len(value) > 600 or plain(value).startswith(("no registr", "no report")):
             continue
         if label == "Valor del contrato":
@@ -112,7 +126,7 @@ def receipt_excerpt(query, source, passages, log, *, restricted):
                 continue
         elif restricted.search(plain(value)) or any(c in value for c in "«»"):
             continue
-        details.append(f"«{prefix} {value}»")
+        details.append(f"«{label}: {value}»")
     if not details:
         return None
     return (f"Para {code}, la consulta de SECOP II registra " + ", ".join(details)

@@ -10,10 +10,11 @@ from typing import Literal
 from pydantic import Field
 
 from .claim_attribution import Attribution, local_attributions
+from .claim_values import claim_values
 from .models import StrictModel
 from .source_sufficiency import coverage_uses
 
-LINE_POLICY = 2
+LINE_POLICY = 3
 
 WRITE_LINES = """
 Cuando haya authorized_passages, usa exclusivamente esos pasajes para afirmar hechos
@@ -21,6 +22,10 @@ o transcribir el documento. Respeta los límites, condiciones y negaciones de ca
 Cada texto entre comillas, incluidas sus partes separadas por […], debe estar dentro
 de UN pasaje de la fuente citada y en el mismo orden. Nunca completes una oración con
 las líneas vecinas. Si falta el final o una condición esencial, deja la cuestión pendiente.
+Conserva las denominaciones, los verbos y las condiciones del pasaje al explicar
+reglas, beneficios y obligaciones. No añadas acciones a un requisito, no sustituyas
+el beneficio por su plazo ni amplíes el nombre de una entidad con datos de contexto.
+Al corregir una frase conserva las demás condiciones en sus términos originales.
 """
 
 CHECK_LINES = """
@@ -39,6 +44,12 @@ cita documental. Verifica solo los identificadores de statements. Los enunciados
 verified_context ya se cotejaron localmente. El alcance expresa lo solicitado, no
 certifica que ocurrió. Una cautela de FIAGA no confirma identidad, consulta externa,
 ejecución ni entrega. Ningún enunciado contextual respalda hechos de otro enunciado.
+Incluye en passage_ids todos los pasajes que en conjunto sustentan cada enunciado,
+también los que acreditan la fecha, el número de artículo o la denominación institucional.
+Admite en la paráfrasis fechas ISO expresadas en español, porcentajes con o sin espacio
+y montos en pesos con formato equivalente. Exige igual valor, signo, moneda y sentido.
+Solo admite una denominación desarrollada si los pasajes permitidos identifican de
+forma inequívoca a la misma entidad en ese rol. Las transcripciones siguen siendo literales.
 Sin statement_review devuelve claim_checks vacío.
 """
 
@@ -55,7 +66,6 @@ class ClaimReview(StrictModel):
 
 
 _QUOTE = re.compile(r'«([^«»]*)»|“([^“”]*)”|"([^"]*)"')
-_NUMBER = re.compile(r"(?<!\w)[+-]?\d+(?:[.,:/-]\d+)*(?:\s*%)?(?!\w)")
 _BOUNDARY = re.compile(
     r"(?<=[.!?;])\s+|\n+|\s+(?=(?:pero|sin embargo|(?:y|e) (?:el|la|se|los|las|no))\b)", re.I,
 )
@@ -104,8 +114,8 @@ def _problem(text, evidence):
         if not any(_contains(item["text"], literal) for item in evidence):
             return "quote_outside_lines"
     # Whole values only. A year or an amount cannot be assembled from other numbers.
-    values = {n for item in evidence for n in _NUMBER.findall(item["text"])}
-    if any(n not in values for n in _NUMBER.findall(text)):
+    values = {n for item in evidence for n in claim_values(item["text"])}
+    if not claim_values(text) <= values:
         return "number_outside_lines"
     return None
 
@@ -225,7 +235,7 @@ class Grounding:
                 elif status == "supported":
                     reason = _problem(text, [self.passages[p] for p in selected])
                 elif (status != "limitation" or selected or not _LIMIT.search(text)
-                      or _QUOTE.search(text) or _NUMBER.search(text)):
+                      or _QUOTE.search(text) or claim_values(text)):
                     reason = "claim_unverified"
                     detail = " " + verdict["explanation"].strip()
             head = f"Párrafo {number + 1}, enunciado {sid}. "

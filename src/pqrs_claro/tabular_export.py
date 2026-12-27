@@ -201,17 +201,21 @@ def _notes(report, period, pending):
     return notes
 
 
-def _scoped_workbook(report, period):
+def _scoped_workbook(report, period, disputed):
     """Matriz depurada. Las exclusiones se documentan sin entregar filas ajenas."""
     records = report["mode"] == "records"
     key = "inicio" if records else "suscripción"
     scope = f"{period} · {report['unit']} · Cobertura parcial"
     fields = report["fields"]
     rows = []
+    review = (("Cotejo pendiente", 54),) if disputed else ()
     for item in report["rows"]:
         data = item["data"]
         protected = _role_names(data)
         values = [_detail_value(f, data.get(f), report["columns"], protected) for f in fields]
+        if disputed:
+            values.append("Discrepancia entre fuentes. Verificar antes de certificar."
+                          if item["excel_row_num"] in disputed else None)
         rows.append([item["excel_row_num"], *values])
     sheets = {}
     if not records:
@@ -227,7 +231,7 @@ def _scoped_workbook(report, period):
         )
     sheets["En período"] = (
         f"Registros con fecha de {key} verificada", scope,
-        (("Fila fuente", 14), *((field, _width(field)) for field in fields)), rows,
+        (("Fila fuente", 14), *((field, _width(field)) for field in fields), *review), rows,
     )
     labels = {
         "outside_scope": "Otra dependencia o contraparte",
@@ -257,9 +261,12 @@ def _scoped_workbook(report, period):
     return _deterministic(_workbook(sheets))
 
 
-def export_report(report: dict) -> bytes:
+def export_report(report: dict, *, disputed=()) -> bytes:
     """Construir un solo libro para los recuentos y el listado, sin volver a consultar."""
     included = [r for r in report["rows"] if not r.get("reason")]
+    if disputed and (report.get("mode") != "records" or
+                     not set(disputed) <= {r["excel_row_num"] for r in included}):
+        raise DomainError("Las filas en discrepancia no corresponden a la consulta.")
     pending = [r for r in report["rows"] if r.get("reason")]
     fields = list(dict.fromkeys(report["fields"]))
     if not fields or report["totals"]["count"] != len(included):
@@ -274,7 +281,7 @@ def export_report(report: dict) -> bytes:
     if report.get("mode"):
         if pending:
             raise DomainError("El anexo acotado contiene filas excluidas.")
-        return _scoped_workbook(report, period)
+        return _scoped_workbook(report, period, disputed)
     subtitle = f"{period}  ·  Cobertura parcial  ·  No sumar al inventario de SECOP II"
     _, by_party = reference_counts(report)
     sheets = {

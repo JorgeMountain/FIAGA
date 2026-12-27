@@ -138,6 +138,22 @@ class _GuardedEngine:
 
     def check_partial(self, library, case_id, request, finding, partial, *, staged=()):
         """Mismos controles en la bandeja y en la preparación por lotes."""
+        contrast = None
+        if has_contradiction(finding):
+            # Regenerar el contraste desde las líneas y las comprobaciones originales.
+            # Ni un texto editado ni el cierre de un control pueden heredar esta vía.
+            draft = partial["draft"]
+            pending = draft.get("pending", [])
+            contrast = evidence_partial(request, finding, pending)
+            if (not contrast or contrast["draft"] != draft
+                    or partial["checks"]["status"] != "needs_changes"
+                    or not DraftService._same_controls(request, finding, draft)):
+                raise ValueError("No se pudo reproducir la discrepancia y sus controles.")
+            partial = contrast
+            partial["checks"]["local_checks"].append({
+                "code": "contrasting_passages_verified", "passed": True,
+                "description": "Se reprodujeron las versiones atribuidas. El cotejo sigue abierto.",
+            })
         _recheck_tables(library, case_id, finding, partial, staged=staged)
         if (finding.get("tabular_result") or {}).get("mode") in {"grouped", "records"}:
             # Los agregados proceden de la reproducción completa realizada arriba.
@@ -148,11 +164,15 @@ class _GuardedEngine:
             anchors = [r for r in finding["supports"] if r.get("tabular_query")]
             allowed = request.get("allowed_collection_ids", [])
             expected = table_paragraphs(finding)
+            paragraphs = partial["draft"]["paragraphs"]
             if (not plan or len(anchors) != 1 or not expected
                     or finding.get("request_id") != request.get("id")
                     or request.get("case_id") != case_id
                     or anchors[0].get("collection_id") not in allowed
-                    or partial["draft"]["paragraphs"] != expected
+                    or paragraphs[:len(expected)] != expected
+                    or (contrast is None and paragraphs != expected)
+                    or (contrast is not None and (plan["mode"] != "records"
+                                                   or len(paragraphs) <= len(expected)))
                     or partial["draft"]["status"] != "needs_evidence"
                     or not partial["draft"].get("pending")):
                 raise ValueError("No se pudo verificar la respuesta contra la matriz.")
@@ -165,7 +185,10 @@ class _GuardedEngine:
                                "párrafo con la matriz autorizada.",
             })
             return partial
+        if contrast is not None:
+            return partial
         # Un parcial sin localización no puede heredar el trato de un lector antiguo.
+        finding = {k: v for k, v in finding.items() if k != "secop_lookups"}
         draft = partial["draft"]
         finding.setdefault("citation_locations", [])
         audit = grounding(finding, draft["paragraphs"], request=request)
@@ -563,8 +586,7 @@ class DraftService:
         ]
 
     @staticmethod
-    def _same_partial(request, finding, draft):
-        """Reproducir sin IA el texto y los controles antes de cambiar de mapa."""
+    def _same_controls(request, finding, draft):
         def controls(items):
             return [
                 {k: v for k, v in item.items() if k not in {"resolution", "origins"}}
@@ -572,10 +594,15 @@ class DraftService:
             ]
 
         pending = normalize_pending(request, finding, [])
-        if (controls(pending) != controls(draft.get("pending", []))
-                or any(not DraftService._is_open_pending(p) for p in draft["pending"])):
+        return (controls(pending) == controls(draft.get("pending", []))
+                and all(DraftService._is_open_pending(p) for p in draft.get("pending", [])))
+
+    @staticmethod
+    def _same_partial(request, finding, draft):
+        """Reproducir sin IA el texto y los controles antes de cambiar de mapa."""
+        if not DraftService._same_controls(request, finding, draft):
             return False
-        refreshed = evidence_partial(request, finding, pending)
+        refreshed = evidence_partial(request, finding, draft.get("pending", []))
         return bool(refreshed and refreshed["draft"]["paragraphs"] == draft.get("paragraphs"))
 
     def _retained_draft_results(
@@ -804,14 +831,18 @@ class DraftService:
         """Un parcial ya cotejado no habilita el paso al redactor de texto libre."""
         if (
             row.get("stale")
-            or any(p.get("basis") == "contradiction" and DraftService._is_open_pending(p)
-                   for p in row.get("pending", []))
             or (row.get("paragraphs") and not (force_redraft and not row.get("edited_by")))
             or row.get("status") == "approved"
             or finding.get("status") == "error"
             or "analysis_error" in finding.get("evidence_states", [])
         ):
             return False
+        if any(p.get("basis") == "contradiction" and DraftService._is_open_pending(p)
+               for p in row.get("pending", [])):
+            if (row.get("edited_by") or not has_contradiction(finding)
+                    or any(not DraftService._is_open_pending(p) for p in row["pending"])):
+                return False
+            return evidence_partial(row.get("request_snapshot"), finding, row["pending"]) or False
         allow_advisory = bool(allow_advisory_checks and finding.get("supports"))
         # Si la vigencia en el cargo sigue abierta, redactar solo los hechos de
         # designación/posesión ya verificados. No gastar otra lectura para afirmar
@@ -1080,15 +1111,15 @@ class DraftService:
                     partial = finding.pop("_checked_partial", None) or _secop_partial_state(
                         request, finding
                     )
-                    # Las coincidencias ambiguas solo pertenecen al seguimiento
-                    # de fuentes, nunca a las entradas del redactor ni a su caché.
-                    finding.pop("secop_lookups", None)
                     if partial is not None:
                         state = guarded.check_partial(
                             self.library, case["id"], request, finding, partial
                         )
                         check_inputs()
                         return result_with_timings()
+                    # El cotejo local necesita la traza de identidad de SECOP. El
+                    # redactor de texto libre y su caché nunca reciben candidatos.
+                    finding.pop("secop_lookups", None)
                     with SqliteSaver.from_conn_string(
                         str(self.settings.data_dir / "draft_checkpoints.sqlite")
                     ) as saver:
@@ -1121,7 +1152,11 @@ class DraftService:
                                         "planificar": "redactar",
                                         "redactar": "comprobar",
                                         "comprobar": None,
-                                        "ajustar_citas": "recomprobar",
+                                        "ajustar_citas": (
+                                            "recomprobar" if (state.get("repair") or {}).get(
+                                                "changed"
+                                            ) else None
+                                        ),
                                         "recomprobar": None,
                                     }.get(node)
                                     if (

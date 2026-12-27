@@ -1,12 +1,17 @@
 """El alcance y cada párrafo se deben poder reproducir sin una evaluación de IA."""
 
 from copy import deepcopy
+from io import BytesIO
+from xml.etree import ElementTree
+from zipfile import ZipFile
 
 import pytest
 
 from pqrs_claro.draft_service import _GuardedEngine
 from pqrs_claro.matrix_records import records_paragraphs, records_plan, select_records
+from pqrs_claro.models import DomainError
 from pqrs_claro.tabular_answers import _hash, scoped_plan
+from pqrs_claro.tabular_export import export_report
 
 DESCRIPTION = (
     "Listar los convenios interadministrativos ejecutados por la Facultad de Ciencias "
@@ -92,3 +97,25 @@ def test_only_reproduced_paragraphs_of_this_request_use_the_scoped_report(monkey
     state["draft"]["paragraphs"][1]["text"] += " El valor se pagó."
     with pytest.raises(ValueError):
         check(None, "C", REQUEST, finding, state)
+
+
+def test_disputed_value_is_flagged_only_on_the_matching_row_of_the_reproduced_sheet():
+    rows = [row(), dict(row(Contrato="B-23"), excel_row_num=13)]
+    report = dict(
+        rows=rows, columns={**COLS, "date": "Fecha de inicio"},
+        fields=["Contrato", "Fecha de inicio", "Valor total"], mode="records",
+        totals={"count": len(rows)}, filename="fuente.xlsx", sheet_name="Convenios",
+        unit="Facultad de Ciencias", start="2022-01-01", end="2023-12-31",
+        exclusions={}, sha256="e" * 64,
+    )
+    workbook = export_report(report, disputed=(13,))
+    assert workbook == export_report(report, disputed=(13,))
+    assert workbook != export_report(report)
+    with ZipFile(BytesIO(workbook)) as z:
+        data = ElementTree.fromstring(z.read("xl/worksheets/sheet1.xml"))
+        lines = [" ".join(r.itertext()) for r in data.findall(".//{*}row")]
+        marked, = [line for line in lines if "Discrepancia" in line]
+        assert "B-23" in marked and "A-23" not in marked
+        assert any("A-23" in line for line in lines)
+    with pytest.raises(DomainError):
+        export_report(report, disputed=(14,))
