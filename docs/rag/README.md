@@ -22,6 +22,7 @@ En cada punto, `directed_search.attempts` indica cuántas rondas adicionales se 
 
 - `local_literal` usa una referencia inequívoca de la petición o de líneas citadas que coincida con el vacío. Recupera localmente y selecciona hasta cuatro pasajes nuevos por ronda. No lanza consultas a SECOP ni envía la consulta al planificador o al reordenador de IA. Cuando existen pasajes pertinentes, el lector puede volver a evaluarlos.
 - `no_new_candidates` indica que ningún fragmento adicional pasó los filtros. No se repite la lectura en esa ronda.
+- `no_new_evidence` indica que la búsqueda dirigida sí devolvió fragmentos pero no aportó información nueva sobre el ejercicio actual de un cargo. Si se cumplen los controles de continuidad, FIAGA conserva la primera lectura y sus citas, mantiene pendientes la confirmación del cargo y la aplicabilidad temporal y registra `skipped_assessment`. Un nuevo acto pertinente, una posible contradicción o una duda de identificación requieren cotejo.
 - `retained` conserva la evaluación previa cuando no se puede demostrar que se mantienen las citas, los controles y la cobertura. `no_progress` detiene la expansión cuando no aparecen soportes o incisos adicionales.
 
 Para incorporar un respaldo de una dependencia, consulta la [guía de entradas por expediente](../integraciones/ENTRADAS_POR_EXPEDIENTE.md).

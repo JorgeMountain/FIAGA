@@ -40,6 +40,7 @@ const fieldStates = new Map([
 const searchStates = new Map([
   ['completed', 'Completada'],
   ['no_new_candidates', 'Sin nuevos fragmentos'],
+  ['no_new_evidence', 'Sin evidencia nueva sobre el ejercicio del cargo. Se conservó la evaluación previa.'],
   ['retained', 'Se conservó la primera evaluación'],
   ['failed', 'No se completó. Se conservó la primera evaluación'],
 ]);

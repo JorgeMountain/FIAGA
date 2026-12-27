@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from .document_links import _CODE, _CONTRACT
 from .external_connectors import _strip_contacts
 from .secop_preparation import _references, contract_ids, request_text
-from .source_scope import _plain_lexical_text, source_in_scope
+from .source_scope import _plain_lexical_text, source_in_scope, tokenize
 
 _DOCUMENT = re.compile(
     r"\b(?:otrosi(?:es)?|adicion(?:es)?|modificacion(?:es)?|prorrogas?|"
@@ -270,6 +270,109 @@ def _controls(finding):
     return controls
 
 
+_OFFICE_CHANGE = re.compile(
+    r"\b(?:actual\w*|vigente|vigencia|ejer\w*|continu\w*|retir\w*|ces[aeo]\w*|vacan\w*|"
+    r"renunci\w*|revoc\w*|suspend\w*|suspension|encarg\w*|supl\w*|reemplaz\w*|"
+    r"termin\w*|prorrog\w*|remov\w*|remocion|anul\w*|corrig\w*|titular\w*|"
+    r"asum\w*|sustitu\w*|relev\w*|dejo|desvincul\w*|fin del cargo|insubsisten\w*|"
+    r"sin efecto\w*|no (?:tom\w*|surte|asum\w*|se posesion\w*))\b"
+)
+_OFFICE_ACT = re.compile(r"\b(?:nombr\w*|design\w*|posesion\w*|cargo\w*|empleo\w*)\b")
+_SIGNATURE_LOG_LINE = re.compile(
+    r"(?:\d{4}-\d{1,2}-\d{1,2}\s+-?\s*\d{1,2}:\d\d:\d\d\b|fecha de firma\b|"
+    r"(?=.*@\S+).*\b(?:visualiz\w*|firm\w*|documento|correo)\b|"
+    r"(?:documento completado|para su firma)\.?$)"
+)
+
+
+def _signature_log(body):
+    """Solo avisos y sellos horarios de la auditoría de firma, nunca un texto mixto."""
+    lines = [line.strip() for line in body.splitlines() if line.strip()]
+    return ("@" in body and "firm" in body and re.search(r"\d{1,2}:\d\d:\d\d", body)
+            and all(_SIGNATURE_LOG_LINE.match(line) for line in lines))
+
+
+def _repeated_act(item, body, supports, shared):
+    from .source_validity import extract_date_intervals, parse_date_text
+
+    sha = item.get("sha256") or ""
+    if (not re.fullmatch("[a-f0-9]{64}", sha) or not shared
+            or not body.lstrip().startswith("acta de posesion")
+            or not shared <= set(tokenize(body)) or re.search(r"\bmodific\w*", body)):
+        return False
+    for source in supports:
+        meta = source.get("retrieval_metadata") or {}
+        # Los extractos de posesión conservan el prefijo de la huella del original.
+        # La coincidencia solo orienta la comparación, no prueba ningún hecho.
+        if (meta.get("logical_path") or "").endswith(f"-{sha[:20]}.txt") and (
+            item.get("page") == source.get("page") == 1
+        ):
+            known = _plain_lexical_text(source["quote"])
+            issued = parse_date_text(meta.get("issued_on"))
+            dates = extract_date_intervals(body)
+            refs = _NORM.findall(known)
+            return bool(issued and dates and all(d[:2] == issued[:2] for d in dates)
+                        and refs and _NORM.findall(body) == refs
+                        and extract_date_intervals(body, mask_norm_citations=False)
+                        == extract_date_intervals(known, mask_norm_citations=False))
+    return False
+
+
+def _continuity_only(request, finding, new):
+    """Descartar solo ruido o el mismo acto ya extractado, nunca dar por vigente el cargo."""
+    from .evidence_contract import normalize_item
+    from .institutional_acts import _OFFICE, current_office_gap
+
+    gaps = finding.get("missing") or []
+    summary = finding.get("sufficiency") or {}
+    supports = finding.get("supports") or []
+    if (finding.get("status") != "needs_evidence" or len(gaps) != 1
+            or gaps[0].get("reason_code") != "fact_confirmation"
+            or gaps[0].get("basis") != "content_gap" or not gaps[0].get("blocks_approval")
+            or len(summary.get("requirement_checks", [])) != 1 or summary.get("uncertainties")
+            or not finding.get("citation_locations") or finding.get("checks") != gaps):
+        return None
+    # current_office_gap actualiza su argumento de cobertura. Nunca mutar la lectura previa.
+    gap = current_office_gap(request, supports, {}, [])
+    if not gap or len(supports) < 2:
+        return None
+    offices = set(_OFFICE.findall(_plain_lexical_text(request["description"])))
+    anchors = set().union(*(_NORM.findall(_plain_lexical_text(s["quote"])) for s in supports))
+    shared = set.intersection(*(
+        {t for t in tokenize(s["quote"]) if t.isalpha() and len(t) >= 4} for s in supports
+    ))
+    shared -= {"extracto", "pagina", "resolucion", "rectoral", "fecha", "partir"}
+    for item in new:
+        if item.get("category") not in {"national_norm", "institutional_norm",
+                                       "historical_attachment"} or item.get("needs_review"):
+            return None
+        body = _plain_lexical_text(item.get("quote", ""))
+        text = _plain_lexical_text(item.get("title", "")) + " " + body
+        if not body.strip() or _OFFICE_CHANGE.search(text):
+            return None
+        if item["category"] == "historical_attachment" and _repeated_act(
+            item, body, supports, shared
+        ):
+            continue
+        if (offices.intersection(_OFFICE.findall(text)) or _OFFICE_ACT.search(text)
+                or anchors.intersection(_NORM.findall(text))
+                or shared.intersection(tokenize(text))):
+            return None
+        if _signature_log(body):
+            continue
+        # Solo descartar glosarios y relaciones de otras normas. Ante la duda, releer.
+        if item["category"] == "historical_attachment" or not (
+            body.lstrip().startswith("abreviaturas") or len(_NORM.findall(body)) >= 2
+        ):
+            return None
+    # No dejar a la segunda lectura la responsabilidad de abrir el cotejo temporal.
+    check = normalize_item(request, {
+        **gap, "reason_code": "applicability",
+        "description": "Comprobar la aplicabilidad de los actos en la fecha solicitada.",
+    }, supports)
+    return {**finding, "checks": [*finding["checks"], check], "missing": [*gaps, check]}
+
+
 def supplement(
     request, first, candidates, query, retrieve, assess, check_scope, *,
     external=(), accepted=None, seen=(), local=False,
@@ -302,6 +405,9 @@ def supplement(
         trace["added_candidates"] = sum(r["chunk_id"] not in old for r in merged)
         if check_scope:
             check_scope()
+        if not external and not local and (verified := _continuity_only(request, first, new)):
+            trace.update(status="no_new_evidence", skipped_assessment=True)
+            return {**verified, "second_search": trace}
         updated = assess(request, merged)
         if check_scope:
             check_scope()
