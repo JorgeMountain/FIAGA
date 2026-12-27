@@ -443,6 +443,7 @@ def evidence_partial(request, finding, pending):
     positions = {r["id"]: n for n, r in enumerate(request["request_requirements"])}
     candidates = []
     receipts = defaultdict(list)
+    documents = defaultdict(list)
     for i, aspect in enumerate(summary.get("coverage", [])):
         checks = links.get(i)
         if not checks or aspect.get("use") not in {"attributed_content", "verified_fact", "rule"}:
@@ -482,6 +483,9 @@ def evidence_partial(request, finding, pending):
                         and (aspect.get("application") or {}).get("status") == "not_requested"):
                     receipts[position, query, source["chunk_id"]].append((quote, loc))
                 continue
+            if (source["category"] == "historical_attachment"
+                    and source.get("role") == "historical_evidence"):
+                documents[source["chunk_id"]].append(quote)
             if multiple:
                 family = source.get("doc_family") or (source.get("retrieval_metadata") or {}).get(
                     "doc_family"
@@ -522,6 +526,15 @@ def evidence_partial(request, finding, pending):
         paragraphs.append(dict(text=text, cited_chunk_ids=list(chunk_ids)))
         if len(paragraphs) == 4:
             break
+    if (not paragraphs and documents and not finding.get("tabular_result")
+            and summary.get("attribution_only_allowed")
+            and not any(p.get("reason_code") in {"source_identity", "provenance"}
+                        for p in pending)):
+        # Un pendiente de contenido, documento o aplicabilidad de otro inciso
+        # tampoco invalida los campos verificados del documento original.
+        from .independent_records import independent_paragraphs
+
+        paragraphs = independent_paragraphs(request, finding, [], sources, documents, _RESTRICTED)
     if not paragraphs:
         return None
     # La condición pertenece al escrito, incluso si la tarea pasó a cumplimiento.

@@ -111,3 +111,34 @@ def test_existing_count_citation_not_duplicated_and_unchanged_sentences_stay_cov
                answer=ANSWER + " " + ISSUER)
     assert row["gaps"] == ["Entregar copia."]
     assert [s["quote"] for s in row["contribution_sources"]] == [ISSUER]
+
+
+@pytest.mark.parametrize("prefix", [
+    "La constancia técnica aportada acredita que ",
+    "Con base en el documento adjunto, ",
+    "El anexo hace constar que ",
+    "La dependencia informó que ",
+])
+@pytest.mark.parametrize("direct", [False, True])
+def test_simple_affirmative_attribution_preserves_count_and_predicate(prefix, direct):
+    answer = prefix + "las cuatro mesas de ensayo quedaron habilitadas para uso docente."
+    extra = [dict(input_id="A1", quote=DETAIL)] if direct else []
+    row = _run(_item(ISSUER + " " + DETAIL), answer=answer, additional=extra)
+    assert row["answer"] == answer and row["gaps"] == ["Entregar copia."]
+    assert [s["quote"] for s in row["contribution_sources"]] == [ISSUER, DETAIL]
+
+
+@pytest.mark.parametrize("prefix", [
+    "El acta de 2031 acredita que ",
+    "Según la constancia de 2031, ",
+    "El acta de 2031 indica que ",
+    "La constancia no acredita que ",
+    "Con base en el documento provisional, ",
+    "La constancia acredita que si procede ",
+    "El anexo hace constar que solamente ",
+])
+def test_qualified_attribution_cannot_clear_count_control(prefix):
+    answer = prefix + "las cuatro mesas de ensayo quedaron habilitadas para uso docente."
+    row = _run(_item(ISSUER + " " + DETAIL), answer=answer,
+               additional=[dict(input_id="A1", quote=DETAIL)])
+    assert COUNT_REVIEW in row["gaps"] and not row["answer"]

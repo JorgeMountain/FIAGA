@@ -24,9 +24,17 @@ _COUNT = re.compile(
 )
 _COMPOUND = re.compile(r"\b\w+nta\s+y\s+$", re.I)
 _BOUNDARY = re.compile(r"(?<=[.!?;])\s+|\n\s*\n")
+# Only remove a short affirmative source label. Never skip a date, actor,
+# qualification or subordinate clause between the source and the predicate.
+_DOCUMENT = (
+    r"(?:el|la)\s+(?:constancia|acta|anexo|documento|informe|soporte|certificado|comunicación)"
+    r"(?:\s+(?:técnic[oa]|aportad[oa]|adjunt[oa]|presentad[oa]|remitid[oa])){0,2}"
+)
 _ATTRIBUTION = re.compile(
-    r"^(?:(?:según|conforme a|de acuerdo con)\b[^,]{1,140},\s*|"
-    r".{1,160}?\b(?:informa|indica|señala|confirma|certifica)\s+que\s+)", re.I,
+    rf"^(?:(?:según|conforme a|de acuerdo con|con base en)\s+{_DOCUMENT},\s*|"
+    rf"{_DOCUMENT}\s+(?:acredita|reporta|precisa|hace constar|deja constancia de|"
+    r"informa|indica|señala|confirma|certifica)\s+que\s+|"
+    r"la dependencia\s+(?:informó|informa)\s+que\s+)", re.I,
 )
 _QUALIFIED = re.compile(
     r"\b(?:no|sin|si|nunca|tampoco|excepto|salvo|hasta|menos|más|mínimo|máximo|"

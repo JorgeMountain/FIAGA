@@ -16,7 +16,12 @@ class ApplicationAssessment(StrictModel):
 
 class SourceUncertainty(StrictModel):
     requirement_ids: list[str] = Field(min_length=1, max_length=64)
-    coverage_indexes: list[StrictInt] = Field(min_length=1, max_length=20)
+    coverage_indexes: list[StrictInt] = Field(
+        min_length=1, max_length=20,
+        description="Posiciones desde cero de las afirmaciones afectadas por esta incertidumbre. "
+                    "Cada una debe tener application.status='unresolved'. Vincula solo las "
+                    "afectadas y enlázalas también a los incisos del control.",
+    )
     basis: Literal["contradiction", "content_gap"] = Field(
         description="contradiction exige dos pasajes literales distintos en la cobertura "
                     "enlazada, uno por cada afirmación incompatible. Si falta corroborar "

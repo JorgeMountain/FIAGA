@@ -2,30 +2,48 @@
 
 from __future__ import annotations
 
+import re
+
+from .act_evidence import kind
 from .corpus_entities import detect_role_in_dossier
-from .partial_records import record_excerpt
-from .retrieval_local import _CHANGE, _EXTENSION, _SECOP, _identifiers, _secop_ids
+from .partial_records import _ACT_ID, record_excerpt
+from .retrieval_local import _CHANGE, _DATE, _EXTENSION, _SECOP, _identifiers, _secop_ids
 from .source_scope import _plain_lexical_text as plain
 from .source_scope import tokenize
-from .source_validity import extract_date_intervals
+from .source_validity import extract_date_intervals, parse_date_text
 
 
 def _independent_checks(summary, disputes):
     """Un vínculo de contexto de un control no determina el inciso al que se refiere."""
     gaps = summary.get("evaluated_gaps") or []
     pending = [c for c in summary["requirement_checks"] if c["status"] == "pending"]
-    if not pending or summary.get("uncertainties") or summary.get("coverage_complete") is not False:
+    uncertainties = summary.get("uncertainties") or []
+    if not pending or summary.get("coverage_complete") is not False or not (gaps or uncertainties):
+        return
+    pending_ids = {c["requirement_id"] for c in pending}
+    if any(not c.get("missing_indexes") and not c.get("uncertainty_indexes") for c in pending):
+        return
+    if any(not u.get("requirement_ids") or not set(u["requirement_ids"]) <= pending_ids
+           for u in uncertainties):
+        return
+    controls = {i for c in pending for i in c.get("uncertainty_indexes", [])}
+    if any(type(i) is not int for i in controls) or controls != set(range(len(uncertainties))):
         return
     unresolved = {i for c in pending for i in c.get("missing_indexes", [])}
     if any(type(i) is not int for i in unresolved) or unresolved != set(range(len(gaps))):
         return
     linked = [g.get("source_chunk_ids") for g in gaps if g.get("basis") == "contradiction"]
+    linked.extend([p["chunk_id"] for p in u.get("passages", [])] for u in uncertainties
+                  if u.get("basis") == "contradiction")
     if (len(linked) != len(disputes) or any(not ids for ids in linked)
             or {frozenset(ids) for ids in linked} != {
                 frozenset(p["linked_chunk_ids"]) for p in disputes
             }):
         return
     disputed = {i for c in pending for i in c["coverage_indexes"]}
+    if any(not u.get("coverage_indexes") or not set(u["coverage_indexes"]) <= disputed
+           for u in uncertainties):
+        return
     blocked = {c["chunk_id"] for i in disputed for c in summary["coverage"][i]["citations"]}
     if any(not blocked.intersection(ids) for ids in linked):
         return
@@ -41,6 +59,49 @@ def _independent_checks(summary, disputes):
         citations = [c for a in aspects for c in a["citations"]]
         if not any(c["chunk_id"] in blocked for c in citations):
             yield check["requirement_id"], citations
+
+
+def _act_fields(query, fragments, disputed, restricted):
+    """El identificador debe estar en la cabecera y la fecha en su propio campo literal."""
+    target = kind(query)
+    if not target or "fecha" not in tokenize(query):
+        return None
+    headers, fields = [], []
+    for source, quote in fragments:
+        meta = source.get("retrieval_metadata") or {}
+        if ((source.get("doc_family") or meta.get("doc_family")) != "act"
+                or source["source_id"] in disputed or source["page"] != 1
+                or kind(quote) != target or meta.get("dossier_role") != "acta_" + target):
+            continue
+        lines = [" ".join(s.split()) for s in quote.splitlines() if s.strip()]
+        if (source["line_start"] == 1 and len(lines) >= 2 and _ACT_ID.fullmatch(lines[-1])
+                and plain(lines[-2]) == "acta de " + target):
+            headers.append((source, lines[-2], lines[-1]))
+            continue
+        text = " ".join(lines)
+        date = re.search(_DATE, plain(text))
+        if not date or len(plain(text)) != len(text):
+            continue
+        label = plain(text)[:date.start()] + " " + plain(text)[date.end():]
+        if (restricted.search(label) or tokenize(label) != ["fecha", "suscripcion", "acta", target]
+                or "no" in label.split()):
+            continue
+        fields.append((source, text[date.start():date.end()]))
+    if len(headers) != 1 or len(fields) != 1:
+        return None
+    header, heading, code = headers[0]
+    field, date = fields[0]
+    if (header["line_end"] >= field["line_start"]
+            or any(header.get(k) != field.get(k) for k in
+                   ("source_id", "document_id", "version", "sha256", "collection_id"))
+            or not parse_date_text(date)):
+        return None
+    return dict(
+        text=f"El {heading.lower()} identifica «{code}» y consigna «{date}» "
+             "como fecha de suscripción. Queda pendiente verificar los demás "
+             "aspectos de la solicitud.",
+        cited_chunk_ids=[header["chunk_id"], field["chunk_id"]],
+    )
 
 
 def _corroborated(query, fragments, disputed, restricted):
@@ -93,6 +154,7 @@ def independent_paragraphs(request, finding, disputes, sources, documents, restr
     queries = {r["id"]: r["text"] for r in request["request_requirements"]}
     original = " ".join(r.get("quote") or "" for r in request.get("source_refs", []))
     identifiers = _identifiers(original or request["description"])
+    cutoff = parse_date_text(request.get("reference_date"))
     result = []
     for rid, citations in _independent_checks(summary, disputes):
         query = queries[rid]
@@ -110,6 +172,11 @@ def independent_paragraphs(request, finding, disputes, sources, documents, restr
                 break
             source = sources[cid]
             meta = source.get("retrieval_metadata") or {}
+            if (meta.get("identity_conflict") or meta.get("mention_only")
+                    or meta.get("contract_match") == "unverified"
+                    or cutoff and any(d[1] > cutoff[0] for d in extract_date_intervals(
+                        quote, mask_norm_citations=False))):
+                break
             title = " ".join(source.get(k) or "" for k in ("title", "filename"))
             catalog = _identifiers(title)
             if (not source.get("sha256") or not source.get("version")
@@ -125,7 +192,8 @@ def independent_paragraphs(request, finding, disputes, sources, documents, restr
         if (len(fragments) != len(citations) or len(codes) != 1
                 or (identifiers.get("secop_id") and codes != identifiers["secop_id"])):
             continue
-        paragraph = _corroborated(query, fragments, disputed, restricted)
+        paragraph = (_act_fields(query, fragments, disputed, restricted)
+                     or _corroborated(query, fragments, disputed, restricted))
         if paragraph:
             result.append(paragraph)
             continue
