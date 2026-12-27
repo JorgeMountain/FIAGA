@@ -16,7 +16,8 @@ def _calculation(item, request, finding, anchor):
         and s["chunk_id"].startswith(sheet + ":r") and not s.get("needs_review")
     }
     if (item.get("basis") != "content_gap" or item.get("kind") != "fact"
-            or item.get("stage") != "evidence" or item.get("reason_code") != "fact_confirmation"
+            or item.get("stage") != "evidence"
+            or item.get("reason_code") not in {"fact_confirmation", "document_search"}
             or item.get("resolution") != {"status": "open"}
             or item.get("request_ids") != [request["id"]]
             or item.get("scope_key") != request_scope(request)
@@ -50,7 +51,9 @@ def _calculation(item, request, finding, anchor):
             r"liquida\w*|actas?|secop|legal\w*|certifi\w*|expediente\w*|semestre\w*|"
             r"trimestre\w*|mensual\w*|moneda\w*|excep\w*|exclu\w*|adjudic\w*|"
             r"compar\w*|contrast\w*|concilia\w*|diferenci\w*|idoneidad|entreg\w*|"
-            r"soportes?|acredit\w*|anex\w*|impuest\w*|presupuest\w*|firmas? digitales?)\b",
+            r"soportes?|acredit\w*|anex\w*|impuest\w*|presupuest\w*|firmas? digitales?|"
+            r"localiz\w*|buscar|obten\w* (?:el |la )?(?:archivo|documento|original|copia)|"
+            r"documentos?|archivos?|original(?:es)?|copias?)\b",
             task,
         )
     )

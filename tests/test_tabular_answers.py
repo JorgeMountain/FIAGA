@@ -273,11 +273,12 @@ def _row_assessment(lib, **changes):
     return req, finding
 
 
-def test_grouping_replaces_only_the_reproduced_task_and_keeps_residual_controls(sample):
+@pytest.mark.parametrize("reason", ["fact_confirmation", "document_search"])
+def test_grouping_replaces_only_the_reproduced_task_and_keeps_residual_controls(sample, reason):
     from pqrs_claro.evidence_contract import normalize_pending
 
     lib, *_ = sample
-    req, finding = _row_assessment(lib)
+    req, finding = _row_assessment(lib, reason_code=reason)
     original = deepcopy(finding)
     result = attach_tables(lib, req, finding)
     assert original == finding
@@ -297,6 +298,9 @@ def test_grouping_replaces_only_the_reproduced_task_and_keeps_residual_controls(
 
 
 @pytest.mark.parametrize("change", [
+    {"reason_code": "document_search", "kind": "document"},
+    {"reason_code": "document_search",
+     "description": "Localizar la hoja y su copia original y agrupar las filas por contraparte."},
     {"basis": "contradiction"}, {"linked_source_ids": ["otra"], "linked_chunk_ids": ["otra:1"]},
     {"description": "Agrupar filas por entidad y contrastar valor con el acta de pagos."},
     {"description": "Agrupar por entidad las filas de 2021 para comprobar el total."},

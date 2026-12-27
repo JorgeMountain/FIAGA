@@ -95,6 +95,24 @@ def test_id_hint_ignores_generated_text_missing_lines_and_conflicting_documents(
     assert not _project_hint(req, first, logs)
 
 
+def test_id_hint_can_use_a_second_original_with_id_in_title_and_body_for_search_only():
+    req, first = project()
+    logs = [dict(query=PROJECT, status="not_found")]
+    first["citation_locations"].pop()
+    other = first["supports"][1]
+    other.update(category="historical_attachment", title=f"Adición {PROJECT} {CID}")
+    assert _project_hint(req, first, logs) == CID
+    for change in (dict(title=PROJECT), dict(quote="Sin ID en el texto"), dict(needs_review=True),
+                   dict(case_id="other"), dict(sha256="a" * 64), dict(is_latest=False),
+                   dict(quote="CO1.PCCNTR.1234568"),
+                   dict(retrieval_metadata={"review_only": True})):
+        changed = deepcopy(first)
+        changed["supports"][1].update(change)
+        assert not _project_hint(req, changed, logs)
+    first["supports"][0].update(category="historical_attachment", title=f"Acta {PROJECT} {CID}")
+    assert not _project_hint(req, dict(first, citation_locations=[]), logs)
+
+
 def official():
     return doc("a", f"Contrato {CID} del proceso CO1.BDOS.1234567", case_id="case",
                filename="SECOP_II_a.txt", retrieval_channel="secop_ii")

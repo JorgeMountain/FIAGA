@@ -45,7 +45,9 @@ Si el lector solo vio una fila y pidió agrupar esa misma hoja, `matrix_calculat
 
 Cuando los pasajes permiten identificar el mismo instrumento y localizar el desacuerdo, el borrador puede exponer por separado las versiones de la prórroga, el estado contractual o el importe. El control `contrasting_passages_verified` comprueba que se pueden reconstruir los párrafos y que siguen pendientes los cotejos. En una matriz por fecha de inicio se marca la fila en conflicto. Si el vínculo es ambiguo, FIAGA se abstiene de atribuirlo.
 
-Si la referencia interna de un proyecto no da resultado en SECOP II, la coincidencia del identificador oficial en los rangos citados de dos documentos distintos puede motivar otra consulta automática. El resultado sigue siendo candidato mientras falte verificar la relación con el proyecto.
+Si la referencia interna de un proyecto no da resultado en SECOP II, se puede buscar el ID oficial de una cita cuando lo corrobora un segundo documento del proyecto, con otra huella. El segundo documento debe incluir el ID en otra cita o en el título y texto de un anexo histórico autorizado. Si hay identificadores en conflicto se descarta la pista. El resultado sigue siendo candidato mientras falte verificar la relación con el proyecto.
+
+El contraste de importes conserva el contexto del pago porcentual. Si una prórroga y una terminación publicadas coinciden en días y fecha, se pueden mostrar las filas citadas sin sumar dos veces el plazo. El cotejo del concepto y del plazo queda abierto.
 
 En paráfrasis se admiten formatos equivalentes de fechas, pesos y porcentajes. Las citas entre comillas se cotejan literalmente. Un intento de reparación que deja el borrador intacto conserva los avisos y el bloqueo anterior sin repetir la evaluación.
 

@@ -170,11 +170,11 @@ def test_disputed_extension_uses_published_days_once_and_does_not_infer_local_da
         assert not DraftService._draft_option(*args)
 
 
-def _matrix():
+def _matrix(payment="Total del contrato $3.200.000."):
     view, f = _example(
         DESCRIPTION,
         [("act", "Acta 812 de 2022", "VALOR FINAL: $4.000.000"),
-         ("pago", "Giro", "Instrumento 812 de 2022. Total del contrato $3.200.000.")],
+         ("pago", "Giro", f"Instrumento 812 de 2022. {payment}")],
     )
     plan = dict(scoped_plan(view["request_snapshot"]), sheet_id="sheet")
     columns = COLS.copy()
@@ -201,3 +201,16 @@ def test_matrix_keeps_both_rows_and_marks_only_the_disputed_instrument():
     f["supports"][0]["title"] = "Acta 837 de 2022"
     assert not matrix_conflicts(f)
     assert not DraftService._draft_option(view, f)
+
+
+@pytest.mark.parametrize(("source", "expected"), [
+    ("Abono del 80% del valor total del contrato $3.200.000.",
+     "«Abono del 80% del valor total del contrato $3.200.000»"),
+    ("Pago correspondiente al 80PTO del valor 512.000 0 43.500\ntotal del contrato $3.200.000.",
+     "«Pago correspondiente al 80PTO del valor» […] «total del contrato $3.200.000»"),
+])
+def test_matrix_does_not_truncate_payment_context(source, expected):
+    view, finding = _matrix(source)
+    _, text = _partial(view, finding)
+    assert expected in text and "512.000" not in text
+    assert set(matrix_conflicts(finding)) == {12}

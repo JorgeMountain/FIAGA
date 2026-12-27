@@ -349,11 +349,17 @@ def _project_hint(request, finding, logs):
                 or not re.fullmatch("[a-f0-9]{64}", row.get("sha256") or "")):
             continue
         sources[row["chunk_id"]] = row
-    ids, documents, hashes, agencies = set(), set(), set(), set()
-    for key, passage in _passages(finding, sources):
-        if passage["use"] != "attributed_content":
-            continue
-        row = sources[key]
+    # El lector puede citar el ID una sola vez y omitirlo al describir el
+    # otro documento. Para buscar (nunca para acreditar) admitir corroboración
+    # por título y cuerpo del segundo original en el mismo alcance autorizado.
+    cited = {
+        key: set(matches) for key, passage in _passages(finding, sources)
+        if passage["use"] == "attributed_content"
+        and (matches := contract_ids(_strip_contacts(passage["text"])))
+    }
+    ids, documents, hashes, agencies = set(), set(), set(), {}
+    has_citation = False
+    for key, row in sources.items():
         title = _identifiers(_strip_contacts(row.get("title", "")))
         if title.get("project_code") != project:
             continue
@@ -365,14 +371,20 @@ def _project_hint(request, finding, logs):
         ids.update(title.get("secop_id", ()))
         if len(ids) > 1:
             return None
-        cited = contract_ids(_strip_contacts(passage["text"]))
-        if not cited or set(cited) != linked.get("secop_id"):
+        document = row.get("document_id") or row["source_id"]
+        agencies.setdefault(document, set()).update(_agencies(quote))
+        body = linked.get("secop_id")
+        if not body:
             continue
-        documents.add(row.get("document_id") or row["source_id"])
+        if cited.get(key) == body:
+            has_citation = True
+        elif (row["category"] != "historical_attachment" or title.get("secop_id") != body
+              or set(contract_ids(quote)) != body):
+            continue
+        documents.add(document)
         hashes.add(row["sha256"])
-        agencies.update(_agencies(quote))
-    if (len(ids) == 1 and len(documents) >= 2 and len(hashes) >= 2
-            and _agencies(raw) <= agencies):
+    if (has_citation and len(ids) == 1 and len(documents) >= 2 and len(hashes) >= 2
+            and _agencies(raw) <= set().union(*(agencies[d] for d in documents))):
         return ids.pop()
     return None
 
@@ -542,7 +554,7 @@ class AutomaticSecop:
             with self._lock:
                 # Un código de proyecto no identifica inequívocamente un contrato.
                 self._links[rid].setdefault(hint, set()).add("candidate")
-                self._submit(rid, hint, "", "ID citado en dos documentos del proyecto")
+                self._submit(rid, hint, "", "ID localizado en dos documentos del proyecto")
         if not needs_check and not (_CONTRACT.search(text) and _FACT.search(text)):
             return self.enrich(request, []) if hint else []
         self.discover(request, supports)

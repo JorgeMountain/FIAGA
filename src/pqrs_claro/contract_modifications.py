@@ -30,13 +30,7 @@ def _records(passage):
             yield row
 
 
-def extension_paragraphs(code, receipt, documents, disputed, restricted):
-    """Sumar solo días de prórrogas publicadas distintas, sin zanjar fechas en conflicto."""
-    receipt_id, fields = receipt
-    try:
-        finish = date.fromisoformat(fields.get("Fecha de terminación", ""))
-    except ValueError:
-        return None
+def _by_id(code, documents):
     records = {}
     for cid, passages in documents.items():
         for quote in passages:
@@ -47,8 +41,61 @@ def extension_paragraphs(code, receipt, documents, disputed, restricted):
                 if not re.fullmatch(r"CO1\.CTRMOD\.\d{5,12}", str(key)):
                     continue
                 if key in records and records[key][0] != row:
-                    return None
+                    return {}
                 records[key] = row, cid
+    return records
+
+
+def _overlap(records, disputed, restricted):
+    """Separar dos actos con el mismo plazo sin inferir que uno duplica al otro."""
+    matches = {}
+    for key, (row, cid) in records.items():
+        purpose = row.get("proposito_modificacion")
+        end = row.get("fecha_fin_contrato")
+        days = re.fullmatch(r"([1-9]\d{0,4})(?:\.0+)?", str(row.get("dias_extendidos")))
+        if (cid not in disputed or row.get("estado_modificacion") != "Publicado"
+                or not days or not isinstance(purpose, str) or not isinstance(end, str)
+                or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?", end)
+                or len(purpose) > 400 or restricted.search(plain(purpose))
+                or any(c in purpose for c in '«»"\r\n') or _secop_ids(purpose)
+                or re.search(r"\b(?:no (?!\d)|sin |cancel\w* |anul\w* )", plain(purpose))):
+            continue
+        try:
+            datetime.fromisoformat(end)
+        except ValueError:
+            continue
+        extension = bool(_EXTENSION.search(plain(purpose)))
+        closing = bool(re.search(r"\b(?:terminacion|se termina)\b", plain(purpose)))
+        if extension != closing:
+            matches.setdefault((days[1], end), []).append((extension, key, cid, purpose))
+    pairs = [(d, end, rows) for (d, end), rows in matches.items()
+             if len(rows) == 2 and rows[0][0] != rows[1][0]]
+    if len(pairs) != 1:
+        return None
+    days, end, rows = pairs[0]
+    return dict(
+        text=" ".join(f"En {key} se lee «{purpose.rstrip('.')}»." for _, key, _, purpose in rows)
+             + f" Ambos registros indican {days} días y el mismo fin de contrato ({end}). "
+               "Queda pendiente cotejar la fecha y determinar si la terminación repite el "
+               "plazo de la prórroga. No se suman ambos registros.",
+        cited_chunk_ids=list(dict.fromkeys(row[2] for row in rows)),
+    )
+
+
+def extension_paragraphs(code, receipt, documents, disputed, restricted, *, overlap_only=False):
+    """Sumar solo días de prórrogas publicadas distintas, sin zanjar fechas en conflicto."""
+    records = _by_id(code, documents)
+    overlap = _overlap(records, disputed, restricted)
+    if overlap_only:
+        if not overlap:
+            return None
+        return [dict(overlap, text=f"Para {code}, los registros publicados indican lo siguiente. "
+                    + overlap["text"])]
+    receipt_id, fields = receipt
+    try:
+        finish = date.fromisoformat(fields.get("Fecha de terminación", ""))
+    except ValueError:
+        return None
 
     extensions, conflicts, other = [], [], []
     for key, (row, cid) in sorted(records.items()):
@@ -87,6 +134,8 @@ def extension_paragraphs(code, receipt, documents, disputed, restricted):
                  "ambas fechas antes de confirmar el plazo de esa prórroga.",
             cited_chunk_ids=[cid],
         ))
+    if overlap:
+        conflicts.append(overlap)
     if not conflicts:
         return None
     details = ", ".join(f"{key} ({n} días)" for key, _, n in extensions)

@@ -24,6 +24,21 @@ _MONEY_FIELD = re.compile(
     r"\b(?:valor (?:inicial|final|total)|total del (?:contrato|convenio))\s*:?\s*"
     r"(\$\s*\d{1,3}(?:\.\d{3})+(?:,\d{2})?)(?!\d|[.,]\d)", re.I,
 )
+_PAYMENT_CONTEXT = re.compile(
+    r"(\b(?:pago|abono|anticipo|desembolso|cuota) (?:correspondiente |equivalente )?"
+    r"(?:(?:al|del|de|de un) )?\d{1,3}(?:[.,]\d{1,2})? ?(?:%|PTO|PCT|por ciento) del(?: valor)?)"
+    r"(?: [\d.,]+){0,6} $", re.I,
+)
+
+
+def _amount_literal(match):
+    """Conservar el concepto del pago aunque el PDF intercale columnas de importes."""
+    context = _PAYMENT_CONTEXT.search(match.string, max(0, match.start() - 220), match.start())
+    if not context:
+        return f"«{match[0]}»"
+    if context.end(1) + 1 == match.start():
+        return f"«{match.string[context.start():match.end()]}»"
+    return f"«{context[1]}» […] «{match[0]}»"
 
 
 def _disputes(items):
@@ -89,12 +104,12 @@ def _matrix_contrast(finding, pending, documents):
                     if amount is not None:
                         # Una misma acta puede repetir un importe inicial y final.
                         if amount not in fields or plain(match[0]).startswith("valor final"):
-                            fields[amount] = match[0], cid
+                            fields[amount] = _amount_literal(match), cid
         reported = parse_amount(row["data"].get(cols["value"]))
         if (len(fields) != 2 or reported not in fields
                 or {cid for _, cid in fields.values()} != linked):
             return None
-        literals = " y ".join(f"«{value}»" for value, _ in fields.values())
+        literals = " y ".join(value for value, _ in fields.values())
         tables.append(dict(
             text=f"Para el instrumento {row['data'][cols['id']]} de la fila "
                  f"{row['excel_row_num']}, los documentos consignan {literals}. "
@@ -177,11 +192,49 @@ def _status_contrast(query, receipts, documents, disputed, restricted):
     return None
 
 
+def _overlap_context(request, finding, sources, linked, code):
+    """La ficha verifica identidad. Una fila del control interno nunca aporta texto."""
+    from .independent_support import secondary_source_ids
+    from .source_scope import source_in_scope
+
+    logs = [x for x in finding.get("secop_lookups", []) if x.get("query") == code]
+    if (len(logs) != 1 or logs[0].get("status") != "verified" or logs[0].get("listing")
+            or logs[0].get("incomplete")):
+        return False
+    log = logs[0]
+    receipts = [s for cid, s in sources.items() if cid in linked
+                and s.get("source_id") == log.get("source_id")]
+    if len(receipts) != 1:
+        return False
+    source = receipts[0]
+    if (source.get("case_id") != request["case_id"] or source.get("category") != "case_evidence"
+            or source.get("role") != "fact" or source.get("version") != log.get("version")
+            or not (source.get("origin") or "").startswith("SECOP II (datos.gov.co)")
+            or _secop_ids(source["quote"]) != {code}
+            or source["quote"].splitlines().count(f"ID del contrato SECOP II: {code}") != 1):
+        return False
+    controls = {s["chunk_id"]: s for s in finding["supports"]}
+    for cid in linked - sources.keys():
+        row = controls.get(cid) or {}
+        meta = row.get("retrieval_metadata") or {}
+        if (meta.get("lane") != "tabular" or meta.get("contract_match") != "exact"
+                or row.get("category") != "historical_attachment" or row.get("needs_review")
+                or row.get("role") != "historical_evidence" or not row.get("is_latest")
+                or row.get("validity") in ("superseded", "repealed")
+                or row.get("method") != "native" or row.get("extraction_status") != "ready"
+                or not source_in_scope(request, row) or row.get("origin_case_id")
+                or row.get("source_id") in secondary_source_ids(finding)
+                or any(meta.get(k) for k in ("review_only", "partial_extract", "row_example"))
+                or _secop_ids(row.get("quote") or "") != {code}):
+            return False
+    return True
+
+
 def contrast_paragraphs(request, finding, pending, sources, passages, restricted):
     """Reconstruir una discrepancia acotada, manteniendo todos los bloqueos."""
     checks = _disputes(pending)
     linked = {cid for p in checks for cid in p.get("linked_chunk_ids", [])}
-    if (not linked or not linked <= sources.keys()
+    if (not linked
             or not finding["sufficiency"].get("attribution_only_allowed")
             or any(p.get("reason_code") in {"source_identity", "provenance"} for p in pending)
             or any(not p.get("blocks_approval") or not p.get("linked_chunk_ids")
@@ -199,6 +252,8 @@ def contrast_paragraphs(request, finding, pending, sources, passages, restricted
             != "institutional_locator")
     }
     if finding.get("tabular_result"):
+        if not linked <= sources.keys():
+            return None
         return _matrix_contrast(finding, pending, documents)
     query = request["description"]
     codes = _secop_ids(query)
@@ -206,9 +261,15 @@ def contrast_paragraphs(request, finding, pending, sources, passages, restricted
     if not codes or (original and _secop_ids(original) != codes):
         return None
     receipts = _receipts(request, passages, sources, finding.get("secop_lookups", []), codes)
-    if receipts.keys() != codes:
-        return None
     if len(codes) == 1 and (_CHANGE.search(plain(query)) or _EXTENSION.search(plain(query))):
         code = next(iter(codes))
+        if not linked <= sources.keys() or code not in receipts:
+            if len(checks) != 1 or not _overlap_context(request, finding, sources, linked, code):
+                return None
+            return extension_paragraphs(
+                code, None, documents, linked, restricted, overlap_only=True,
+            )
         return extension_paragraphs(code, receipts[code], documents, linked, restricted)
+    if receipts.keys() != codes or not linked <= sources.keys():
+        return None
     return _status_contrast(query, receipts, documents, linked, restricted)

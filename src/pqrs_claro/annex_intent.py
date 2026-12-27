@@ -105,7 +105,9 @@ def annex_intent(request):
         or bool(
             re.search(
                 r"\b(?:numero total|cantidad|cuantos|valor total|por ano|por entidad|inventario|"
-                r"relacion de|detalle de|relacione|liste|enumere)\b",
+                r"relacion de|detalle de|relacione|liste|enumere)\b|"
+                r"^(?:\d+[.)] )?(?:relacionar|listar|enumerar) (?:los |las )?"
+                r"(?:contratos|convenios|instrumentos)\b",
                 affirmative,
             )
         )

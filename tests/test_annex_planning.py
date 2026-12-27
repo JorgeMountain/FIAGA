@@ -33,6 +33,18 @@ def test_mentions_are_not_instructions(text):
     assert not result.formats and not result.original
 
 
+@pytest.mark.parametrize("text,expected", [
+    ("Relacionar los contratos celebrados en el año, con el objeto y valor.", True),
+    ("2. Enumerar convenios por municipio.", True),
+    ("Listar los instrumentos con sus fechas de inicio.", True),
+    ("Sin anexo, relacionar los contratos.", False),
+    ("Explicar cómo relacionar los contratos con los pagos.", False),
+    ("Relacionar el contrato con su proceso.", False),
+])
+def test_inventory_request_in_infinitive(text, expected):
+    assert annex_intent({"description": text}).inventory is expected
+
+
 @pytest.mark.parametrize(
     ("text", "original", "formats"),
     [
