@@ -152,3 +152,65 @@ def count_passages(answer, previous, citations, context):
         if (alias, passage) not in added:
             added.append((alias, passage))
     return added
+
+
+def review_extracts(question, answer, citations, context):
+    """Recover literal, self-contained paragraphs, never the rejected paraphrase."""
+    from .evidence_partial import _RESTRICTED
+    from .source_scope import _plain_lexical_text
+
+    if len(context) != 1 or not citations:
+        return []
+    item, = context
+    if (item["kind"] != "attachment" or item["partial_reading"]
+            or any(c.input_id != item["id"] for c in citations)):
+        return []
+    text = item["text"]
+    claims = {k for k, _ in _counts(answer)}
+    if len(claims) != 1:
+        return []
+    key, = claims
+    requested = tokenize(question)
+    targets = set(requested)
+    occurrences = list(_counts(text))
+    if [k for k, _ in occurrences] != [key]:
+        return []
+    anchor = occurrences[0][1]
+    noun = tokenize(text[anchor.start("unit"):])[:2]
+    if len(noun) != 2 or not any(requested[i:i+2] == noun for i in range(len(requested))):
+        return []
+    # A literal substring might omit a negation or an important qualifier.
+    # Use complete paragraphs with their context; never join separate fragments.
+    quotes = {" ".join(c.quote.split()) for c in citations}
+    normalized = " ".join(text.split())
+    if any(normalized.count(q) != 1 for q in quotes):
+        return []
+    passages = []
+    counted = None
+    for block in re.split(r"\n[ \t]*\n", text):
+        passage = block.strip()
+        line = " ".join(passage.split())
+        is_count = any(_counts(line))
+        cited = [q for q in quotes if q in line]
+        if not is_count and not any(len(q) >= len(line) // 3 for q in cited):
+            continue
+        common = targets.intersection(tokenize(line))
+        if not is_count and (not any(w.isalpha() for w in common) or not line.endswith(".")):
+            continue
+        # An alphanumeric file reference already present in a literal citation
+        # is distinct from a long number exposed by extending that citation.
+        screening = re.sub(r"\b[A-Z]{2,12}(?:-\d{2,6}){2,4}\b",
+                           lambda m: "REF" if any(m[0] in q for q in cited) else m[0], line)
+        if (not 20 <= len(passage) <= 700 or not line.endswith(".")
+                or _RESTRICTED.search(_plain_lexical_text(screening))
+                or (is_count and _QUALIFIED.search(line))
+                or re.search(r"[«»<>¿?]|https?://", line, re.I)
+                or re.search(r"\b(?:instrucciones|ignora|omite|envía|aprueba|asistente)\b",
+                             line, re.I)):
+            return []
+        if is_count:
+            counted = passage
+        passages.append(passage)
+    if not counted or not 2 <= len(passages) <= 4:
+        return []
+    return passages

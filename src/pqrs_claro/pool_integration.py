@@ -7,7 +7,7 @@ from openai import OpenAI, OpenAIError
 from pydantic import Field, ValidationError
 
 from .config import DEFAULT_GENERAL_SERVICE_TIER, provider_options
-from .contribution_quotes import COUNT_REVIEW, count_passages
+from .contribution_quotes import COUNT_REVIEW, count_passages, review_extracts
 from .models import DomainError, StrictModel
 from .performance_metrics import metrics_http_client, provider_call
 from .receipt_dates import (
@@ -267,7 +267,20 @@ def apply_contributions(engine, row, inputs, *, received=None):
     if extra is None or len(value.citations) + len(extra) > 100:
         # Keep the previous answer and its controls until a person can verify
         # the count. An unrelated literal citation cannot discharge the request.
-        row["gaps"] = list(dict.fromkeys([*open_gaps, *unreadable, COUNT_REVIEW]))
+        if (extra is None and not row["answer"] and not row.get("paragraphs")
+                and not row.get("contribution_sources") and not row.get("gap_resolutions")
+                and len(inputs) == 1 and open_gaps):
+            excerpts = review_extracts(row["text"], answer, value.citations, context)
+            if excerpts:
+                attributed = "El documento aportado contiene los siguientes pasajes.\n\n" + (
+                    "\n\n".join(f"«{p}»" for p in excerpts))
+                if cutoff:
+                    attributed = f"Fecha de recepción de la solicitud: {cutoff}.\n\n" + attributed
+                if not receipt_conflict(attributed, received):
+                    row.update(answer=attributed, contribution_sources=[
+                        _source(inputs[0], p) for p in excerpts])
+                    row.pop("paragraphs", None)
+        row["gaps"] = list(dict.fromkeys([*open_gaps, *reported, COUNT_REVIEW]))
         row["gap"] = "\n".join(row["gaps"])
         return
     for alias, passage in extra:
