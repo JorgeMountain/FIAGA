@@ -6,6 +6,8 @@ import hashlib
 import re
 import sqlite3
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import closing
 from typing import Any
 
 from .contract_copies import named_copy_blocks
@@ -13,6 +15,11 @@ from .corpus_entities import fold_ascii
 from .field_routing import route
 from .retrieval_local import DossierQuery
 from .retrieval_query import QueryPlan, _extract_requested_articles, documentary_expression
+from .storage import Conflict
+
+# Compartir solo el ejecutor. Las tareas no esperan en el grupo de carriles,
+# que ya atiende búsquedas vectoriales y tabulares de varios expedientes.
+_FTS_POOL = ThreadPoolExecutor(max_workers=3, thread_name_prefix="unified-fts")
 
 _DOSSIER_ROLE_PRIORITY: dict[str, int] = {
     "minuta": 100,
@@ -63,6 +70,12 @@ def _channel_code(lane: str, doc_family: str, has_case_id: bool) -> str:
 class DocumentalLane:
     """Busca por identificadores y texto. El recuperador autoriza los documentos candidatos."""
 
+    def _read_block_ids(self, master_uri, stamp, context, sql, args):
+        # Cada conexión pertenece al hilo que ejecuta la consulta.
+        with closing(self._open_text()) as db:
+            db.execute("ATTACH DATABASE ? AS master", (master_uri,))
+            return self._ranked_ids(db, stamp, context, sql, args)
+
     def _search_documental(
         self,
         master_conn: sqlite3.Connection,
@@ -75,7 +88,6 @@ class DocumentalLane:
         reference_date: str | None = None,
     ) -> list[dict[str, Any]]:
         """Búsqueda en 2 etapas: Entidades/Dossiers + docs_fts -> blocks_fts + páginas literales."""
-        stamp = self._text_index_stamp()
         context = (
             allowed_collections,
             case_id,
@@ -83,6 +95,7 @@ class DocumentalLane:
             reference_date,
             hashlib.sha256(repr(plan).encode()).digest(),
         )
+        pending = {}
         text_conn = self._open_text()
         try:
             doc_scores: Counter[str] = Counter()
@@ -113,6 +126,11 @@ class DocumentalLane:
                 "AND tbl_name='document_locations' AND name='idx_locations_doc_id'"
             ).fetchone():
                 location_index = "INDEXED BY idx_locations_doc_id "
+
+            # La primera lectura en modo WAL puede crear auxiliares vacíos.
+            # Tomar la firma una vez abiertos tanto master como el índice de texto.
+            text_conn.execute("SELECT 1 FROM main.sqlite_master LIMIT 1").fetchone()
+            stamp = self._text_index_stamp()
 
             def _auth_exists(doc_col: str) -> str:
                 return (
@@ -162,6 +180,48 @@ class DocumentalLane:
             # permisos antes de LIMIT sin resolver cada ubicación del conjunto completo.
             docs_auth_sql = _auth_exists("docs_fts.doc_id")
             matrix = "tabular" in plan.lanes and not dossier and route(plan.raw_query).matrix
+            block_queries = [
+                (expr, op)
+                for raw in plan.lexical_queries[:4]
+                for op in ("AND", "OR")
+                if (expr := documentary_expression(raw, op, matrix=matrix))
+            ]
+
+            def anticipate(sql, params):
+                if not self.parallel_fts or stamp is None:
+                    return
+                # OR suele recorrer más bloques. El hilo actual resuelve AND.
+                for expr, op in block_queries:
+                    if op == "OR" and (sql, expr) not in pending:
+                        pending[sql, expr] = _FTS_POOL.submit(
+                            self._read_block_ids, master_uri, stamp, context, sql, [expr, *params]
+                        )
+
+            def ranked(sql, expr, params):
+                task = pending.get((sql, expr))
+                if task is not None:
+                    try:
+                        hits = task.result()
+                    except sqlite3.Error:
+                        pass  # Repetir la lectura fallida por la ruta normal.
+                    else:
+                        if self._text_index_stamp() != stamp:
+                            raise Conflict("Cambió el índice documental. Actualiza la búsqueda.")
+                        return hits
+                try:
+                    return self._ranked_ids(text_conn, stamp, context, sql, [expr, *params])
+                except sqlite3.OperationalError:
+                    return ()
+
+            # El filtro global depende de los permisos, no de los ganadores
+            # de la primera etapa. Se puede consultar mientras se buscan documentos.
+            global_sql = f"""
+                SELECT block_id, doc_id FROM blocks_fts
+                WHERE blocks_fts MATCH ? AND {_auth_exists("blocks_fts.doc_id")}
+                AND rank MATCH 'bm25(0.0, 0.0, 0.0, 2.5, 1.0)'
+                ORDER BY rank LIMIT 35
+            """
+            anticipate(global_sql, auth_params)
             for q_idx, raw_q in enumerate(plan.lexical_queries):
                 for op, boost in (("AND", 2.0), ("OR", 1.0)):
                     fts_expr = documentary_expression(raw_q, op, matrix=matrix)
@@ -280,60 +340,28 @@ class DocumentalLane:
             if related:
                 stage1_winners = list(dict.fromkeys(related + stage1_winners))[:40]
 
-            for raw_q in plan.lexical_queries[:4]:
-                for op, boost in (("AND", 2.2), ("OR", 1.0)):
-                    fts_expr = documentary_expression(raw_q, op, matrix=matrix)
-                    if not fts_expr:
-                        continue
-                    # 2A: Scoped a documentos ganadores de Etapa 1 (alta precisión en dossiers).
-                    if stage1_winners:
-                        ph = ",".join("?" for _ in stage1_winners)
-                        try:
-                            scoped_rows = self._ranked_ids(
-                                text_conn,
-                                stamp,
-                                context,
-                                f"""
-                                SELECT block_id, doc_id
-                                FROM blocks_fts
-                                WHERE blocks_fts MATCH ? AND doc_id IN ({ph})
-                                AND rank MATCH 'bm25(0.0, 0.0, 0.0, 2.5, 1.0)'
-                                ORDER BY rank
-                                LIMIT 45
-                                """,
-                                [fts_expr, *stage1_winners],
-                            )
-                        except sqlite3.OperationalError:
-                            scoped_rows = []
-                        for rank, row in enumerate(scoped_rows, 1):
-                            bid = row["block_id"]
-                            block_to_doc[bid] = row["doc_id"]
-                            block_scores[bid] += (boost * 2.0) / (15.0 + rank)
+            if stage1_winners:
+                ph = ",".join("?" for _ in stage1_winners)
+                scoped_sql = f"""
+                    SELECT block_id, doc_id FROM blocks_fts
+                    WHERE blocks_fts MATCH ? AND doc_id IN ({ph})
+                    AND rank MATCH 'bm25(0.0, 0.0, 0.0, 2.5, 1.0)'
+                    ORDER BY rank LIMIT 45
+                """
+                anticipate(scoped_sql, stage1_winners)
 
-                    # 2B: Búsqueda global en `blocks_fts` pre-filtrada por permisos.
-                    blocks_auth_sql = _auth_exists("blocks_fts.doc_id")
-                    try:
-                        global_rows = self._ranked_ids(
-                            text_conn,
-                            stamp,
-                            context,
-                            f"""
-                            SELECT block_id, doc_id
-                            FROM blocks_fts
-                            WHERE blocks_fts MATCH ?
-                              AND {blocks_auth_sql}
-                            AND rank MATCH 'bm25(0.0, 0.0, 0.0, 2.5, 1.0)'
-                            ORDER BY rank
-                            LIMIT 35
-                            """,
-                            [fts_expr, *auth_params],
-                        )
-                    except sqlite3.OperationalError:
-                        global_rows = []
-                    for rank, row in enumerate(global_rows, 1):
+            # Mantener el orden de suma y desempate, incluso con expresiones repetidas.
+            for expr, op in block_queries:
+                boost = 2.2 if op == "AND" else 1.0
+                if stage1_winners:
+                    for rank, row in enumerate(ranked(scoped_sql, expr, stage1_winners), 1):
                         bid = row["block_id"]
                         block_to_doc[bid] = row["doc_id"]
-                        block_scores[bid] += boost / (20.0 + rank)
+                        block_scores[bid] += (boost * 2.0) / (15.0 + rank)
+                for rank, row in enumerate(ranked(global_sql, expr, auth_params), 1):
+                    bid = row["block_id"]
+                    block_to_doc[bid] = row["doc_id"]
+                    block_scores[bid] += boost / (20.0 + rank)
 
             # Si documentos de un dossier exacto no tuvieron hit de bloque, agrega su primer bloque.
             docs_with_blocks = set(block_to_doc.values())
@@ -435,6 +463,10 @@ class DocumentalLane:
                 text_conn, top_bids, auth_docs, score_map, dossier, case_id, copy_ids=copy_ids
             )
         finally:
+            for task in pending.values():
+                task.cancel()
+            if pending:
+                wait(pending.values())
             text_conn.close()
 
     @staticmethod
