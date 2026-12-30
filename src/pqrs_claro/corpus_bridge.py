@@ -97,6 +97,15 @@ class UnifiedCorpusBridge:
             if path.is_file():
                 st = path.stat()
                 files[key] = {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
+                # Una escritura confirmada en WAL puede ser visible sin haber
+                # modificado todavía el archivo principal. Ignorar WAL vacíos.
+                try:
+                    wal = Path(f"{path}-wal").stat()
+                except FileNotFoundError:
+                    pass
+                else:
+                    if wal.st_size:
+                        files[key]["wal"] = {"size": wal.st_size, "mtime_ns": wal.st_mtime_ns}
             else:
                 files[key] = None
 

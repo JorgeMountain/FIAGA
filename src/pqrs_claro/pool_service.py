@@ -251,7 +251,8 @@ class PoolService:
                     or step.get("id") not in visible):
                 step.pop("secop_pending", None)
 
-    def record_progress(self, case_id, stage, revision, worker, progress, *, begin, output=None):
+    def record_progress(self, case_id, stage, revision, worker, progress, *, begin, output=None,
+                        discard_search=False):
         body = _dump(dict(**progress, updated_at=now()))
         with self.store.connect() as db:
             if begin:
@@ -267,6 +268,9 @@ class PoolService:
                 raise Conflict("El avance ya corresponde a otra ejecución.")
             if begin:
                 db.execute("DELETE FROM case_pool_work_results WHERE case_id=?", (case_id,))
+            elif discard_search:
+                db.execute("DELETE FROM case_pool_work_results WHERE case_id=? AND "
+                           "step IN ('library','sources','drafting')", (case_id,))
             if output is not None:
                 name, request_id, value = output
                 db.execute("INSERT INTO case_pool_work_results VALUES (?,?,?,?) "
