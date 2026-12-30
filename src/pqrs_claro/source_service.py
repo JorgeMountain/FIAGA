@@ -61,7 +61,7 @@ from .source_semantic import (
 from .source_validity import effective_case_reference_date
 from .storage import Conflict, now
 
-SOURCE_ANALYSIS_VERSION = 39
+SOURCE_ANALYSIS_VERSION = 40
 # Version the prompt, schema and validation policy used by a reader checkpoint.
 SOURCE_READER_POLICY_VERSION = 35
 # Compatibilidad solo para visualizar resultados terminados. Una política
@@ -1595,6 +1595,7 @@ class SourceService:
                     graph = build_source_graph(
                         lambda req, chunks: enriched(req, batch.get(req, chunks)),
                         assessor, saver, prior_config=prior_config, recheck_only=recheck_only,
+                        case_passages=audit_view.case_passages,
                         followup=lambda req, query: enriched(req, batch.followup(req, query)),
                         local_followup=lambda req, q: batch.followup(req, q, local_only=True),
                         review_external=secop.review, field_preview=fields.preview,

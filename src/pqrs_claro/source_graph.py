@@ -11,6 +11,7 @@ from langgraph.graph import END, START, StateGraph
 
 from .directed_search import _covered, contract_review, followup_query, local_probe, supplement
 from .independent_support import assess_with_independent_support
+from .initial_coverage import initial_attachments, initial_coverage
 from .performance_metrics import operation
 from .reading_continuity import keep_open_controls, preserve_passages
 from .source_library import digest
@@ -30,6 +31,7 @@ class SourceState(TypedDict, total=False):
     candidates: list[dict[str, Any]]
     finding: dict[str, Any]
     field_digest: str
+    added_case_passages: int
 
 
 def review_saved_sources(review_external, request, finding):
@@ -48,6 +50,7 @@ def build_source_graph(
     review_external=None,
     field_preview=None,
     field_filter=None,
+    case_passages=None,
 ):
     """El servicio fija un thread_id por solicitud y versión de sus entradas.
 
@@ -59,7 +62,14 @@ def build_source_graph(
     """
 
     def retrieve_sources(state: SourceState) -> dict:
-        return {"candidates": retriever(state["request"], state["chunks"])}
+        request = state["request"]
+        candidates = retriever(request, state["chunks"])
+        if case_passages is None:
+            return {"candidates": candidates}
+        if check_scope:
+            check_scope()
+        extra = initial_attachments(request, candidates, case_passages)
+        return {"candidates": [*candidates, *extra], "added_case_passages": len(extra)}
 
     def assess(request, candidates):
         # La preparación de campos y la lectura OCR independiente pueden tardar.
@@ -200,6 +210,11 @@ def build_source_graph(
                 "added_supports": sum(r["added_supports"] for r in rounds),
                 "rounds": rounds,
             }
+        if case_passages is not None:
+            detail = initial_coverage(
+                state["candidates"], state.get("added_case_passages", 0), finding
+            )
+            finding = {**finding, "initial_coverage": detail}
         return {"finding": finding}
 
     graph = StateGraph(SourceState)
