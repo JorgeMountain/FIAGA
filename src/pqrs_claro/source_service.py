@@ -1595,6 +1595,7 @@ class SourceService:
                     graph = build_source_graph(
                         lambda req, chunks: enriched(req, batch.get(req, chunks)),
                         assessor, saver, prior_config=prior_config, recheck_only=recheck_only,
+                        case_passages=audit_view.case_passages,
                         followup=lambda req, query: enriched(req, batch.followup(req, query)),
                         local_followup=lambda req, q: batch.followup(req, q, local_only=True),
                         review_external=secop.review, field_preview=fields.preview,

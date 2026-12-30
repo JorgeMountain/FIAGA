@@ -121,15 +121,20 @@ def _secop_result(finding):
 
 
 def _source_result(finding):
+    summary = finding.get("summary") or ""
+    coverage = finding.get("initial_coverage") or {}
+    if coverage.get("notice") and finding["status"] == "no_matches":
+        summary = f"{summary} {coverage['notice']}".strip()
     fields = ("source_id", "chunk_id", "title", "filename", "quote", "page", "line_start",
               "line_end", "role", "version", "sha256", "document_id", "needs_review",
               "sheet_name", "location_kind", "excel_row_num", "tabular_query", "sap_citation",
               "dossier_citation")
     return {
         "sources": [{k: src[k] for k in fields if k in src} for src in finding["supports"]],
-        "source_status": finding["status"], "source_summary": finding.get("summary") or "",
+        "source_status": finding["status"], "source_summary": summary,
         **_secop_result(finding),
-        **{k: finding[k] for k in ("field_review", "second_search", "directed_search")
+        **{k: finding[k] for k in ("field_review", "second_search", "directed_search",
+                                    "initial_coverage")
            if finding.get(k)},
         **({"secondary_source_checks": finding["secondary_source_checks"]}
            if finding.get("secondary_source_checks") else {}),
@@ -395,6 +400,7 @@ class PoolDrafts:
             source_graph = build_source_graph(
                 lambda req, rows: enriched(req, batch.get(req, rows)),
                 assessor, read_saver, check_scope=check_scope,
+                case_passages=audit_view.case_passages if audit_view else (),
                 followup=lambda req, query: enriched(req, batch.followup(req, query)),
                 local_followup=lambda req, query: batch.followup(req, query, local_only=True),
                 review_external=secop.review, field_preview=fields.preview,
