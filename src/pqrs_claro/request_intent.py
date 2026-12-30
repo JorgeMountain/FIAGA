@@ -65,6 +65,46 @@ _DELIVERY = re.compile(
     r"\b(?:copias?|anexar|anexe[n]?|adjuntar|adjunte[n]?|remitir|remita[n]?|"
     r"entregar|entregue[n]?|enviar|envie[n]?|facilitar|facilite[n]?|acceso a)\b"
 )
+# _DELIVERY también sirve de filtro conservador de respuestas históricas en
+# ra_replies. Solo al interpretar el mandato distinguimos persona y contexto.
+_IMPERATIVE = r"(?:anexe|adjunte|remita|entregue|env[ií]e|facilite)n?(?:(?:me|nos)(?:l[oa]s?)?)?"
+_INFINITIVE = r"(?:anexar|adjuntar|remitir|entregar|enviar|facilitar)(?:me|nos)?"
+_DIRECTED = (
+    r"(?:(?:haga|hiciera)n?(?:me|nos)?|hacer(?:me|nos)?) llegar|"
+    r"(?:me|nos) (?:compartieran?|enviaran?|remitieran?|pudieran? compartir)|"
+    r"(?:deje|ponga)n? a (?:mi|nuestra) disposicion|"
+    r"(?:pasar|compartir)(?:me|nos)? (?:el |un )?enlace de descarga"
+)
+_INSPECTION = (
+    r"(?:quisiera|deseo|permitan?|dejen?) (?:consultar|revisar|examinar|ver)"
+    r"(?:l[oa]s? (?:en linea|en persona|en la sede)|"
+    r" (?:en persona |en la sede )?(?:el |la |los |las |mi |mis )?"
+    r"(?:expedientes?|documentos?|archivos?|actas?|informes?|original(?:es)?))"
+)
+# «Acceso al» también puede referirse a un lugar. Admitir la contracción
+# nueva solo cuando el objeto sea documental.
+_DOCUMENT_ACT = re.compile(
+    rf"\b(?:{_IMPERATIVE}|{_INFINITIVE}|{_DIRECTED}|{_INSPECTION}|copias?|"
+    r"acceso\s+a|acceso\s+al(?=\s+(?:expediente|archivo|documento|acta|registro|"
+    r"informe|contrato|correo|oficio|convenio|original|acuerdo|certificado)\b))\b"
+)
+_DIGITAL_ACCESS = re.compile(
+    r"\s*(?:el\s+)?acceso\s+al?\s+(?:(?:la|el|mi|su|nuestra|nuestro|una?)\s+)?"
+    r"(?:plataforma|campus|portal|sistema|cuenta(?! de cobro)|buzon|intranet|"
+    r"correo(?! (?:del? (?:fecha|\d)|enviado|recibido)))\b"
+)
+_UNACCENTED_PAST = r"(?:ayer|ya|previamente)\s+(?:(?:le|les|te)\s+)?"
+_PAST_WITH_ACCENT = r"envié|adjunté|anexé|facilité|entregué"
+_REPORTED = re.compile(
+    rf"\b(?:{_PAST_WITH_ACCENT}|remiti|recibi|pedi|solicite|enviaron|remitieron|"
+    rf"entregaron|adjuntaron|anexaron|aportaron|{_UNACCENTED_PAST}envie)\b|"
+    r"(?:^|,\s*)(?:les? )?(?:adjunto|anexo|aporto|remito|envio(?! (?:\w+ )?de\b))\b"
+)
+_PROCEDURE = re.compile(
+    r"\b(?:costos?|costes?|precio|valor|tarifas?|plazos?|terminos?|requisitos?|"
+    r"procedimiento|tramite|tiempo)\s+(?:de|del|para|por)\b|\bcuanto cuesta\b"
+)
+_ASK = re.compile(r"\b(?:solicit[oa]|pid[oe]|requier[oe]|necesit[oa]|dese[oa]|quiero|ruego)\b")
 _FUTURE = re.compile(
     r"\b(?:certificar|certifique[n]?|expedir|expida[n]?|emitir|emita[n]?|"
     r"firmar|firme[n]?|verificar|verifique[n]?|vigilar|vigile[n]?|"
@@ -73,30 +113,39 @@ _FUTURE = re.compile(
 _CERTIFICATE = r"certifica(?:cion(?:es)?|dos?|das?)"
 
 
+def _intent_text(request: dict[str, Any]) -> str:
+    # NFKD igualaría «envié» (hecho) con «envíe» (orden) y «sí» con «si».
+    raw = str(request.get("description") or request.get("title") or "")
+    parts = re.split(
+        rf"\b({_PAST_WITH_ACCENT}|envíe|sí)\b", unicodedata.normalize("NFC", raw.casefold())
+    )
+    return "".join(part if i % 2 else _plain(part) for i, part in enumerate(parts))
+
+
 def _request_clauses(text: str) -> list[str]:
     # Una oración puede contener varios actos coordinados. La parte subordinada a
     # «informar si / quién» describe la pregunta y no manda ejecutar esos verbos.
     clauses = re.split(
         r"[.!?]\s+|\n+|;\s*(?=(?:no\s+)?(?:solicita|pide|solicito|pido|"
-        r"anexe[n]?|adjunte[n]?|remita[n]?|entregue[n]?|envie[n]?|"
+        rf"{_IMPERATIVE}|"
         r"explique[n]?|informe[n]?|detalle[n]?|enumere[n]?|indique[n]?|describa[n]?|"
         r"aclare[n]?|precise[n]?|responda[n]?|liste[n]?|senale[n]?)\b)|"
-        r"\b(?:tambien|ademas)\s+(?=(?:solicita|pide|solicito|pido)\b)", text
+        r"(?:\b(?:tambien|ademas|pero|y)\s+|,\s*)(?=(?:les? )?"
+        r"(?:solicita|pide|solicito|pido|ruego|agradeceria)\b)", text
     )
     result = []
     for clause in clauses:
         # An explicit exclusion is not a second command. Preserve a later positive
         # instruction after its contrast, e.g. "no solicito copia; solo explique".
         clause = re.sub(
-            r"\bno\s+(?:(?:le|les)\s+)?(?:solicito|solicita|pido|pide|"
-            r"requiero|requiere|necesito|necesita|deseo|desea)\b"
+            r"\b(?:desisto de|no\s+(?:(?:le|les)\s+)?(?:solicito|solicita|pido|pide|"
+            r"requiero|requiere|necesito|necesita|deseo|desea|quiero|estoy solicitando))\b"
             r".*?(?=(?:[;,]\s*|\b)(?:pero|solo|solamente|ademas)\b|$)",
             "", clause,
         )
         if not _is_information_clause(clause):
             clause = re.sub(
-                r"\bno\s+(?:se\s+)?(?:anexe[n]?|adjunte[n]?|remita[n]?|entregue[n]?|"
-                r"envie[n]?|facilite[n]?|anexar|adjuntar|remitir|entregar|enviar|facilitar)\b"
+                rf"\bno\s+(?:(?:se|me|nos)\s+)?(?:{_IMPERATIVE}|{_INFINITIVE})\b"
                 r".*?(?=(?:[;,]\s*|\b)(?:pero|solo|solamente|ademas)\b|$)",
                 "", clause,
             )
@@ -106,16 +155,54 @@ def _request_clauses(text: str) -> list[str]:
 
 
 def _is_information_clause(clause: str) -> bool:
+    # «¿Puede enviarme ...?» es una petición cortés. «¿Puede el estudiante
+    # enviar ...?» pregunta por una posibilidad.
     if re.match(
-        r"^[¿\s]*(?:que|cual|cuales|quien|quienes|cuando|como|donde|cuanto|"
-        r"cuantos|cuantas|por que|puede|podia|existe)\b", clause
+        rf"^[¿\s]*(?:(?:me|nos)\s+)?(?:pueden?|podrian?)\s+"
+        rf"(?:por favor,?\s+)?(?:{_INFINITIVE}|{_DIRECTED})\b", clause
+    ):
+        return False
+    question = re.search(
+        r"(?:^|¿)\s*(?:(?:ante|con|en|a|de)\s+)?"
+        r"(?:que|cual|cuales|quien|quienes|cuando|como|donde|cuanto|"
+        r"cuantos|cuantas|por que|pueden?|podrian?|podia|existe|es posible)\b", clause
+    )
+    if question and (
+        question.start() == 0
+        or (_DOCUMENT_ACT.search(clause, question.end())
+            and not _DOCUMENT_ACT.search(clause, 0, question.start()))
+    ):
+        return True
+    if re.search(
+        r"\bsi\s+(?:solicito|pido|requiero|necesito|se solicita)\b[^¿]*¿", clause
     ):
         return True
     information = _INFORMATION.search(clause)
     if not information:
         return False
-    other = [match for pattern in (_DELIVERY, _FUTURE) if (match := pattern.search(clause))]
+    other = [match for pattern in (_DOCUMENT_ACT, _FUTURE) if (match := pattern.search(clause))]
     return not other or information.start() < min(match.start() for match in other)
+
+
+def _delivery_match(clause: str) -> re.Match[str] | None:
+    """Una mención previa no anula una orden posterior ni identifica su objeto."""
+    for match in _DOCUMENT_ACT.finditer(clause):
+        if (_DIGITAL_ACCESS.match(clause, match.start())
+                or _DIGITAL_ACCESS.match(clause, match.end())):
+            continue
+        prefix = clause[:match.start()]
+        if match[0] == "envie" and re.search(rf"\b{_UNACCENTED_PAST}$", prefix):
+            continue
+        if not re.fullmatch(_IMPERATIVE, match[0]):
+            # El nuevo «solicito» delimita el objeto en «envié X y solicito Y».
+            context = _ASK.split(prefix)[-1]
+            if _REPORTED.search(context):
+                continue
+            coordinated = re.search(r"\by\s+(?:(?:una?|las?|los?)\s+)?$", context)
+            if _PROCEDURE.search(context) and not coordinated:
+                continue
+        return match
+    return None
 
 
 def _coordinated_delivery(clause: str) -> re.Match[str] | None:
@@ -125,15 +212,14 @@ def _coordinated_delivery(clause: str) -> re.Match[str] | None:
     procedure. No domain, actor name or document type decides the classification.
     """
     command = re.search(
-        r"\b(?:y|ademas)\s+(?:que\s+)?(?:se\s+)?"
-        r"(?:anexe[n]?|adjunte[n]?|remita[n]?|entregue[n]?|envie[n]?|"
-        r"facilite[n]?|expida[n]?|emita[n]?|certifique[n]?|firme[n]?|verifique[n]?)\b",
+        r"(?:\b(?:y|ademas)|,)\s+(?:por favor,?\s+)?(?:que\s+)?(?:(?:se|me|nos)\s+)?"
+        rf"(?:{_IMPERATIVE}|{_INSPECTION}|expidan?|emitan?|certifiquen?|firmen?|verifiquen?)\b",
         clause,
     )
     if command and not re.search(r"\bpara\s+que\b", clause[:command.start()]):
         return command
     command = re.search(
-        r"\b(?:y|ademas)\s+(?:anexar|adjuntar|remitir|entregar|enviar|facilitar)\b",
+        rf"\b(?:y|ademas)\s+{_INFINITIVE}\b",
         clause,
     )
     if command and not re.search(
@@ -144,8 +230,8 @@ def _coordinated_delivery(clause: str) -> re.Match[str] | None:
     return None
 
 
-def _certification_requested(text: str) -> bool:
-    for clause in _request_clauses(text):
+def _certification_requested(clauses: list[str]) -> bool:
+    for clause in clauses:
         # «Solicito aclarar quién expidió la certificación» o «si podía firmar
         # certificados» son información. Una segunda orden coordinada se conserva.
         if _is_information_clause(clause):
@@ -170,7 +256,7 @@ def _certification_requested(text: str) -> bool:
         ):
             return True
         # Pedir copia de un certificado existente no equivale a pedir expedirlo.
-        if _DELIVERY.search(clause):
+        if _DOCUMENT_ACT.search(clause):
             continue
         if re.search(
             rf"\b(?:solicito|solicita|pido|pide|obtener)\s+"
@@ -181,12 +267,31 @@ def _certification_requested(text: str) -> bool:
     return False
 
 
-def classify_request_intent(request: dict[str, Any]) -> dict[str, Any]:
-    """Clasifica el mandato propio de la pregunta sin heredar actos de sus hermanos."""
-    text = _plain(str(request.get("description") or request.get("title") or ""))
+def _other_point(clause: str, following: str) -> bool:
+    # Un encabezado compartido puede anunciar una copia en otro punto. Si la
+    # pregunta continúa sobre esa misma entrega, se conserva su antecedente.
+    if re.search(r"\bes objeto del (?:inciso|punto|apartado|numeral) anterior\b", clause):
+        return True
+    if not re.match(
+        r"en (?:el )?(?:otro|ultimo|siguiente|anterior) (?:inciso|punto|apartado|numeral)\b",
+        clause,
+    ):
+        return False
+    if re.search(
+        r"\b(?:recibire|recibiremos|l[oa]s? (?:quiero|necesito)|(?:me|nos) (?:la |las |lo |los )?"
+        r"(?:entreg|envi|remit)\w*)\b", following
+    ):
+        return False
+    return bool(
+        "¿" in following or _ASK.search(following) or _INFORMATION.search(following)
+    )
+
+
+def _request_acts(clauses: list[str]) -> tuple[set[str], list[str]]:
+    """Clasificación y objeto de entrega deben proceder del mismo mandato."""
     intents: set[str] = set()
-    certification = _certification_requested(text)
-    for clause in _request_clauses(text):
+    deliveries = []
+    for i, clause in enumerate(clauses):
         information_first = _is_information_clause(clause)
         if information_first:
             intents.add("information")
@@ -199,11 +304,12 @@ def classify_request_intent(request: dict[str, Any]) -> dict[str, Any]:
         # Una condición «no se entreguen documentos sin ...» no es una entrega
         # adicional; conserva la vigilancia pedida en su cláusula principal.
         directive = re.sub(
-            r"\bno\s+(?:se\s+)?(?:entregue[n]?|adjunte[n]?|envie[n]?|remita[n]?|"
-            r"entregar|adjuntar|enviar|remitir|facilitar)\b",
-            "condicion", clause,
+            rf"\bno\s+(?:se\s+)?(?:{_IMPERATIVE}|{_INFINITIVE})\b",
+            lambda m: " " * len(m[0]), clause,
         )
-        delivery, future = _DELIVERY.search(directive), _FUTURE.search(directive)
+        delivery, future = _delivery_match(directive), _FUTURE.search(directive)
+        if delivery and i + 1 < len(clauses) and _other_point(clause, clauses[i + 1]):
+            delivery = None
         # Supervisar que otro responda o entregue es una actuación futura. No
         # multiplica las mismas obligaciones documentales en cada supervisor.
         if future and (not delivery or future.start() < delivery.start()):
@@ -213,10 +319,19 @@ def classify_request_intent(request: dict[str, Any]) -> dict[str, Any]:
             continue
         if delivery:
             intents.add("document_delivery")
+            deliveries.append(_plain(clause[delivery.start():]))
             if re.search(r"\b(?:y|que)\s+(?:explique[n]?|aclare[n]?|informe[n]?)\b", clause):
                 intents.add("information")
         elif _INFORMATION.search(clause):
             intents.add("information")
+    return intents, deliveries
+
+
+def classify_request_intent(request: dict[str, Any]) -> dict[str, Any]:
+    """Clasifica el mandato propio de la pregunta sin heredar actos de sus hermanos."""
+    clauses = _request_clauses(_intent_text(request))
+    certification = _certification_requested(clauses)
+    intents, _ = _request_acts(clauses)
     if certification:
         intents.add("future_action")
     if not intents:
@@ -239,17 +354,7 @@ def delivery_request_text(request: dict[str, Any]) -> str:
     «Explique el reglamento X y adjunte la circular Y» pide la copia de Y. El
     encabezado de X no debe habilitarse como si fuera el archivo solicitado.
     """
-    text = _plain(str(request.get("description") or request.get("title") or ""))
-    deliveries = []
-    for clause in _request_clauses(text):
-        if _is_information_clause(clause):
-            command = _coordinated_delivery(clause)
-            if not command:
-                continue
-            clause = clause[command.start():]
-        delivery, future = _DELIVERY.search(clause), _FUTURE.search(clause)
-        if delivery and (not future or delivery.start() < future.start()):
-            deliveries.append(clause[delivery.start():])
+    _, deliveries = _request_acts(_request_clauses(_intent_text(request)))
     return "; ".join(deliveries)
 
 
