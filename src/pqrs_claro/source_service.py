@@ -435,6 +435,8 @@ class SourceService:
                 reranker=reranker,
                 use_vectors=getattr(self.settings, "unified_vectors", True),
                 vector_cache_dir=self.settings.data_dir / "semantic",
+                parallel_fts=getattr(self.settings, "unified_parallel_fts", True),
+                parallel_vectors=getattr(self.settings, "unified_parallel_vectors", True),
             )
             corpus_count = self._corpus_eligible_count(case_id, state["scope"])
             check_scope()

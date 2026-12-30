@@ -10,5 +10,6 @@ Cada ola documenta una versión del corpus o una intervención en el buscador. C
 | 7A y 7B | [Protocolo y comparación](OLA_7.md) y [tablero por pregunta](medicion-ola7.html). Abre la copia local del HTML en el navegador. |
 | 7C y 7D | [Piloto con expedientes independientes](OLA_7C.md), [borradores y cobertura](OLA_7D.md) y [mediciones en JSON](medicion-ola7d.json). |
 | 8 | [Investigación documental y tiempos](OLA_8.md) y [mediciones en JSON](medicion-ola8.json). |
+| Paralelismo local | [FTS5 y NumPy por separado y juntos](PARALELISMO_LOCAL.md) con 114 consultas, 292 criterios de cita y controles de equivalencia. |
 
 [Evaluaciones](../README.md) · [Documentación](../../README.md)

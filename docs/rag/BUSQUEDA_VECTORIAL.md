@@ -36,6 +36,17 @@ Conserve `vector_index` bajo las mismas restricciones de acceso que el corpus. L
 
 La opción `PQRS_CLARO_UNIFIED_VECTORS=0` en `.env.local` permite volver a la búsqueda de texto del corpus sin cambiar el modo de recuperación. Use `1` para reactivarla. Los cambios de configuración requieren reiniciar el servidor. Una nueva generación se detecta al preparar la siguiente consulta.
 
+## Paralelismo del buscador local
+
+En `unified_v2` ambos ajustes están activos por defecto. Se pueden cambiar de forma independiente en `.env.local` y aplicar al reiniciar el servidor.
+
+| Variable | Con `1` | Con `0` |
+| --- | --- | --- |
+| `PQRS_CLARO_UNIFIED_PARALLEL_FTS` | Anticipa las búsquedas OR de bloques en hasta tres conexiones de solo lectura mientras avanza el resto de la consulta. | Ejecuta las mismas lecturas en serie. |
+| `PQRS_CLARO_UNIFIED_PARALLEL_VECTORS` | Reparte el cálculo exacto entre hasta cuatro hilos a partir de 65.536 filas autorizadas. | Calcula los mismos productos con un hilo y mantiene activa la búsqueda vectorial si está habilitada. |
+
+Los límites se comparten entre las consultas de un proceso. El orden de acumulación de FTS5 y la selección global por puntuación se conservan. No hace falta volver a indexar. Consulte la [comparación local de las cuatro configuraciones](../evaluaciones/corpus/PARALELISMO_LOCAL.md).
+
 ## Cómo se seleccionan y validan los pasajes
 
 1. El índice cubre cada bloque de texto, unidad normativa y fila de tabla no vacíos con extracción disponible, versión vigente y ubicación activa admitida por el catálogo. Una misma norma puede aportar bloques y artículos. El total de vectores cuenta esas representaciones por separado. Los archivos sin extracción o sin contenido recuperable no producen vectores.

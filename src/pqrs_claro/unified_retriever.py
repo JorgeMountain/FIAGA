@@ -402,6 +402,8 @@ class UnifiedRetriever(DocumentalLane, NormativeLane, TabularLane):
         use_vectors: bool = True,
         vector_search: Any = None,
         vector_cache_dir: Path | None = None,
+        parallel_fts: bool = True,
+        parallel_vectors: bool = True,
     ) -> None:
         self.corpus_dir = Path(corpus_dir)
         self.master_db = Path(master_db) if master_db else self.corpus_dir / "corpus_master.sqlite"
@@ -420,6 +422,8 @@ class UnifiedRetriever(DocumentalLane, NormativeLane, TabularLane):
         self.use_vectors = use_vectors
         self.vector_search = vector_search
         self.vector_cache_dir = vector_cache_dir
+        self.parallel_fts = parallel_fts
+        self.parallel_vectors = parallel_vectors
         self._fts_hits = OrderedDict()
         self._vector_scopes = OrderedDict()
         self._fts_lock = Lock()

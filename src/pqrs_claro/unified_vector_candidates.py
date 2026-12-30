@@ -331,7 +331,10 @@ def augment_candidates(
             from .corpus_vectors import CorpusVectorSearch
 
             # Los mapas y pesos son compartidos. Los diagnósticos son por consulta.
-            index = CorpusVectorSearch(engine.corpus_dir, cache_dir=engine.vector_cache_dir)
+            index = CorpusVectorSearch(
+                engine.corpus_dir, cache_dir=engine.vector_cache_dir,
+                parallel=engine.parallel_vectors,
+            )
         if not index.available:
             return lexical, {"status": "unavailable", **index.diagnostics}
         dossier = DossierQuery.from_query(query, reference_date)
