@@ -11,6 +11,8 @@ La unidad evaluada en la búsqueda es el pasaje o la referencia anotada. Una cit
 
 ## Informes y protocolos
 
+- [Guía numérica y reparación selectiva con Luna](GUIA_NUMERICA_LUNA.md). Compara los borradores de siete escritos con las mismas lecturas y explica cómo activar el piloto.
+
 - [Cinco PQRS con vínculos y rondas dirigidas](PQRS_VINCULOS_Y_RONDAS.md). Compara las citas y los tiempos con la referencia habitual y separa la validación de OnBase y OTRS del piloto.
 
 - [Evolución del corpus y resultados de cada ola](corpus/README.md). Incluye el tablero HTML y los informes numéricos.

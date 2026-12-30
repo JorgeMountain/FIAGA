@@ -607,9 +607,22 @@ def _detail_evidence_quote(text, span, detail, member_index):
     return expanded if _identity_tokens_match(identity, _identity_tokens(expanded)) else quote
 
 
-def materialize_planner_units(proposals, request, index, aliases):
+def materialize_planner_units(proposals, request, index, aliases, *, authorized_ranges=None):
     rows = _list(proposals, PlannerUnitProposal)
     for row in rows:
+        if authorized_ranges is not None:
+            # Verificar las posiciones antes de materializar. Una frase idéntica
+            # puede aparecer fuera de las líneas seleccionadas por el lector.
+            for ref in [*row["citations"], *(d["citation"] for d in row["details"])]:
+                alias = ref["chunk_id"]
+                start, end = ref["line_start"], ref["line_end"]
+                if not any(
+                    a <= start <= end <= b for a, b in authorized_ranges.get(alias, ())
+                ):
+                    raise DomainError(
+                        f"Las líneas {start}-{end} de {alias} deben quedar dentro de "
+                        "un único rango autorizado de esa fuente (authorized_ranges)."
+                    )
         priority, kind = row.pop("role").split("_", 1)
         row.update(kind=kind, required=priority == "required")
     return materialize_detailed_units(rows, request, index, aliases)
