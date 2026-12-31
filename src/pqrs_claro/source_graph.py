@@ -9,9 +9,10 @@ from typing import Any, Protocol, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
+from .administrative_search import AdministrativeProbe
 from .directed_search import _covered, contract_review, followup_query, local_probe, supplement
 from .independent_support import assess_with_independent_support
-from .initial_coverage import initial_attachments, initial_coverage
+from .initial_coverage import initial_candidates, initial_coverage
 from .performance_metrics import operation
 from .reading_continuity import keep_open_controls, preserve_passages
 from .source_library import digest
@@ -51,6 +52,7 @@ def build_source_graph(
     field_preview=None,
     field_filter=None,
     case_passages=None,
+    document_map=None,
 ):
     """El servicio fija un thread_id por solicitud y versión de sus entradas.
 
@@ -68,8 +70,12 @@ def build_source_graph(
             return {"candidates": candidates}
         if check_scope:
             check_scope()
-        extra = initial_attachments(request, candidates, case_passages)
-        return {"candidates": [*candidates, *extra], "added_case_passages": len(extra)}
+        prior = (previous or {}).get("finding") or {}
+        protected = {row["chunk_id"] for row in prior.get("supports", [])}
+        selected, added = initial_candidates(
+            request, candidates, case_passages, document_map, protected=protected,
+        )
+        return {"candidates": selected, "added_case_passages": added}
 
     def assess(request, candidates):
         # La preparación de campos y la lectura OCR independiente pueden tardar.
@@ -146,7 +152,9 @@ def build_source_graph(
                      if followup is not None and not local_only and not probe else None)
             if not query and not external and local_followup is not None:
                 if not probe:
-                    probe, reason = local_probe(request, finding, feedback)
+                    probe, reason = local_probe(
+                        request, finding, feedback, document_map=document_map,
+                    )
                 if not probe:
                     stop = reason
                     break
@@ -164,8 +172,18 @@ def build_source_graph(
             stats = {"strategy": "local_literal" if probe else "directed" if query else "external"}
 
             def directed(req, text, context=feedback):
-                rows = (local_followup if probe else followup)(req, text)
+                administrative = isinstance(probe, AdministrativeProbe)
+                if administrative and not probe.references and case_passages is not None:
+                    # Una relación temática solo puede cotejarse en el inventario del caso.
+                    rows = []
+                    stats["inventory_only"] = True
+                else:
+                    rows = (local_followup if probe else followup)(req, text)
                 stats["returned_candidates"] = len(rows)
+                if administrative and case_passages:
+                    # Los filtros de campo también se aplican al inventario autorizado.
+                    rows = [*rows, *case_passages]
+                    stats["inventory_candidates"] = len(case_passages)
                 if field_filter:
                     rows = field_filter(req, context, rows)
                 if probe:

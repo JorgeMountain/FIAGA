@@ -2,6 +2,7 @@
 
 import re
 
+from .administrative_search import administrative_probe
 from .secop_preparation import _references, contract_ids, is_constancia
 from .source_context import _scope_quotes
 from .source_documents import numbered_document_references
@@ -83,6 +84,66 @@ def initial_attachments(request, candidates, passages):
             best[key] = (score, row)
     ranked = sorted(best.values(), key=lambda pair: pair[0], reverse=True)
     return [row for _, row in ranked[:limit]]
+
+
+def _redundant_norms(request, candidates, protected):
+    """Solo abrir espacio si otra fila anterior conserva íntegro el mismo pasaje."""
+    def norm(row):
+        return (row.get("category") in _NORMS and source_in_scope(request, row)
+                and row.get("method") == "native" and not row.get("needs_review")
+                and row.get("sha256") and row.get("source_id") and row.get("is_latest")
+                and row.get("validity") != "superseded" and row.get("quote")
+                and row.get("page") and row.get("line_start") and row.get("line_end")
+                and not (row.get("retrieval_metadata") or {}).get("review_only"))
+
+    identity = ("source_id", "sha256", "version", "page", "collection_id", "case_id")
+    for i in reversed(range(1, len(candidates))):
+        row = candidates[i]
+        meta = row.get("retrieval_metadata") or {}
+        if (not norm(row) or row.get("chunk_id") in protected or row.get("document_identity_rank")
+                or any(meta.get(k) for k in (
+                    "direct_norm_match", "explicit_article", "coverage_priority", "contradiction",
+                    "identity_conflict", "document_heading", "act_heading", "related_key",
+                ))):
+            continue
+        text = " ".join(row["quote"].split())
+        if any(norm(prev) and all(prev.get(k) == row.get(k) for k in identity)
+               and prev["line_start"] <= row["line_start"] <= row["line_end"] <= prev["line_end"]
+               and text in " ".join(prev["quote"].split()) for prev in candidates[:i]):
+            yield i
+
+
+def initial_candidates(request, candidates, case_passages, document_map=None, *, protected=()):
+    """Devolver pasajes originales, sin adjuntar el mapa ni fabricar nuevas citas."""
+    if not case_passages or len(candidates) > 24:
+        return candidates, 0
+    if document_map is not None:
+        if document_map.get("case_id") != request.get("case_id"):
+            return candidates, 0
+        allowed = {d["source_id"] for d in document_map["documents"] if d["status"] == "readable"}
+        case_passages = [p for p in case_passages if p.get("source_id") in allowed]
+    probe = administrative_probe(request, document_map)
+    if probe:
+        seen = {c["chunk_id"] for c in candidates}
+        extra = probe.select(request, case_passages, candidates, seen)
+        if extra:
+            vacancies = 24 - len(candidates)
+            remove = set()
+            if len(extra) > vacancies:
+                for i in _redundant_norms(request, candidates, protected):
+                    remove.add(i)
+                    if len(remove) + vacancies == len(extra):
+                        break
+            extra = extra[:vacancies + len(remove)]
+            kept = [c for i, c in enumerate(candidates) if i not in remove]
+            return [*kept, *extra], len(extra)
+        if probe.references or len(candidates) == 24:
+            return candidates, 0
+        # Mantener el complemento previo para huecos libres y preguntas breves.
+        # Una pista temática débil nunca desplaza una fila ni cambia de página.
+        case_passages = [p for p in case_passages if _eligible(request, p) and probe.has_topic(p)]
+    extra = initial_attachments(request, candidates, case_passages)
+    return [*candidates, *extra], len(extra)
 
 
 def initial_coverage(candidates, added, finding):
