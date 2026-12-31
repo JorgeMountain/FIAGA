@@ -10,6 +10,7 @@ from typing import Literal
 from pydantic import Field
 
 from .claim_attribution import Attribution, local_attributions
+from .claim_execution import execution_shift
 from .claim_origins import (
     document_values,
     factual_values,
@@ -49,6 +50,10 @@ remite a «el documento solicitado» y conserva la identificación en el pendien
 atribuyas a la fuente.
 Conserva literalmente los nombres completos de autoridades tal como aparecen en las
 líneas autorizadas. No deduzcas una autoridad ni un artículo del título o del plan.
+Separa enunciados de petición, función, antecedente y ejecución. Si el antecedente
+describe quién realiza una tarea, conserva ese alcance y el tiempo verbal. Para
+afirmar que ya la realizó exige constancia de la actuación y su objeto en las líneas.
+Si hay dos antecedentes, identifica cada uno por sus propios pasajes autorizados.
 """
 
 CHECK_LINES = """
@@ -71,6 +76,8 @@ Incluye en passage_ids todos los pasajes que en conjunto sustentan cada enunciad
 también los que acreditan la fecha, el número de artículo o la denominación institucional.
 Admite en la paráfrasis fechas ISO expresadas en español, porcentajes con o sin espacio
 y montos en pesos con formato equivalente. Exige igual valor, signo, moneda y sentido.
+Contrasta quién solicita, quién tiene una función y quién efectivamente la ejerció.
+Una atribución de funciones en presente no acredita por sí sola la actuación pasada.
 Si existe contract_sum, la suma se reprodujo en centavos con las líneas indicadas.
 Incluye todos sus passage_ids y comprueba la atribución y el alcance del enunciado.
 El cálculo no acredita pagos, ejecución ni vigencia.
@@ -237,6 +244,8 @@ def _problem(text, evidence, calculation=None, *, references=None, scope=None):
         required = required - {("number", p) for p in scope["periods"]}
     if required is None or not required <= values:
         return "number_outside_lines"
+    if execution_shift(text, evidence):
+        return "execution_not_established"
     return None
 
 
@@ -299,6 +308,10 @@ def _passages(record, sources):
 
 
 _MESSAGES = {
+    "execution_not_established": (
+        "La cita describe una función, petición o acción prevista. Para afirmar su "
+        "ejecución cita el pasaje que la acredita o conserva el alcance original."
+    ),
     "missing_passage": "No hay un pasaje autorizado para la referencia del párrafo.",
     "incomplete_quotation": "Cierra o revisa las comillas de la transcripción.",
     "quote_outside_lines": "La transcripción excede las líneas citadas o altera su orden.",
