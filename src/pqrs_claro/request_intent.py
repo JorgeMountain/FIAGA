@@ -158,12 +158,32 @@ _PROCEDURE = re.compile(
     r"procedimiento|tramite|tiempo)\s+(?:de|del|para|por)\b|\bcuanto cuesta\b"
 )
 _ASK = re.compile(r"\b(?:solicit[oa]|pid[oe]|requier[oe]|necesit[oa]|dese[oa]|quiero|ruego)\b")
+_ACTION_IMPERATIVE = r"(?:certifiquen?|verifiquen?|expidan?|emitan?|firmen?|vigilen?|controlen?)"
+_ACTION_INFINITIVE = r"(?:certificar|verificar|expedir|emitir|firmar|vigilar|controlar)"
 _FUTURE = re.compile(
-    r"\b(?:certificar|certifique[n]?|expedir|expida[n]?|emitir|emita[n]?|"
-    r"firmar|firme[n]?|verificar|verifique[n]?|vigilar|vigile[n]?|"
-    r"controlar|controle[n]?|supervigilancia|juramento|adelante[n]?|ejerza[n]?)\b"
+    rf"\b(?:{_ACTION_IMPERATIVE}|{_ACTION_INFINITIVE}|"
+    r"supervigilancia|juramento|adelante[n]?|ejerza[n]?)\b"
 )
 _CERTIFICATE = r"certifica(?:cion(?:es)?|dos?|das?)"
+# La exclusión termina ante otra orden. No confundir «sin certificar X, adjunte Y»
+# con «sin certificar X ni adjuntar Y». Las comprobaciones de evidencia se derivan
+# independientemente de estos mandatos.
+_EXCLUDED_ACTION = re.compile(
+    r"\b(?:desisto de|no\s+(?:(?:le|les|se)\s+)?(?:solicito|solicitan?|pido|piden?|"
+    r"requiero|requieren?|necesito|necesitan?|deseo|desean?|quiero|estoy solicitando)|"
+    rf"sin\s+(?:{_ACTION_INFINITIVE}|{_INFINITIVE})|"
+    rf"no\s+(?:se\s+)?(?:{_ACTION_IMPERATIVE}|{_ACTION_INFINITIVE}))\b"
+    r".*?(?=(?:[;,]\s*|\b)(?:pero|solo|solamente|ademas)\b|"
+    rf"(?:[;,]\s*|\by\s+)(?:por favor,?\s+)?(?:{_ACTION_IMPERATIVE}|{_IMPERATIVE})\b|"
+    rf"[;,]\s*(?:{_ACTION_INFINITIVE}|{_INFINITIVE})\b|$)"
+)
+# Un verbo transcrito en una cita atribuida no es una orden del remitente.
+_REPORTED_QUOTE = re.compile(
+    r"\b(?:aviso|nota|documento|guia|reglamento|norma|oficio|comunicado|circular)\b"
+    r"[^¿?!.;«»]{0,60}"
+    r'\b(?:dice|indica|asegura|establece|senala|afirma|dispone)\s*:?\s*'
+    r'(?:«[^»]+»|“[^”]+”|"[^"]+")'
+)
 
 
 def _intent_text(request: dict[str, Any]) -> str:
@@ -180,22 +200,17 @@ def _request_clauses(text: str) -> list[str]:
     # «informar si / quién» describe la pregunta y no manda ejecutar esos verbos.
     clauses = re.split(
         r"[.!?]\s+|\n+|;\s*(?=(?:no\s+)?(?:solicita|pide|solicito|pido|"
-        rf"{_IMPERATIVE}|"
+        rf"{_IMPERATIVE}|{_ACTION_IMPERATIVE}|"
         r"explique[n]?|informe[n]?|detalle[n]?|enumere[n]?|indique[n]?|describa[n]?|"
         r"aclare[n]?|precise[n]?|responda[n]?|liste[n]?|senale[n]?)\b)|"
         r"(?:\b(?:tambien|ademas|pero|y)\s+|,\s*)(?=(?:les? )?"
-        r"(?:solicita|pide|solicito|pido|ruego|agradeceria)\b)", text
+        r"(?:solicita|pide|solicito|pido|ruego|agradeceria)\b)", _REPORTED_QUOTE.sub(" ", text)
     )
     result = []
     for clause in clauses:
         # An explicit exclusion is not a second command. Preserve a later positive
         # instruction after its contrast, e.g. "no solicito copia; solo explique".
-        clause = re.sub(
-            r"\b(?:desisto de|no\s+(?:(?:le|les)\s+)?(?:solicito|solicita|pido|pide|"
-            r"requiero|requiere|necesito|necesita|deseo|desea|quiero|estoy solicitando))\b"
-            r".*?(?=(?:[;,]\s*|\b)(?:pero|solo|solamente|ademas)\b|$)",
-            "", clause,
-        )
+        clause = _EXCLUDED_ACTION.sub("", clause)
         if not _is_information_clause(clause):
             clause = re.sub(
                 r"\bno\s+(?:se\s+)?(?:(?:me|nos)\s+)?"
@@ -218,7 +233,7 @@ def _is_information_clause(clause: str) -> bool:
     ):
         return False
     question = re.search(
-        r"(?:^|¿)\s*(?:(?:ante|con|en|a|de)\s+)?"
+        r"(?:^|¿)\s*(?:(?:ante|con|en|a|de|desde|hasta)\s+)?"
         r"(?:que|cual|cuales|quien|quienes|cuando|como|donde|cuanto|"
         r"cuantos|cuantas|por que|pueden?|podrian?|podia|existe|es posible)\b", clause
     )
@@ -226,10 +241,19 @@ def _is_information_clause(clause: str) -> bool:
         question.start() == 0
         or (_DOCUMENT_ACT.search(clause, question.end())
             and not _DOCUMENT_ACT.search(clause, 0, question.start()))
+        or (_FUTURE.search(clause, question.end())
+            and not _FUTURE.search(clause, 0, question.start())
+            and not _DOCUMENT_ACT.search(clause, 0, question.start()))
     ):
         return True
     if re.search(
         r"\bsi\s+(?:solicito|pido|requiero|necesito|se solicita)\b[^¿]*¿", clause
+    ):
+        return True
+    # «Qué debo verificar» pregunta por el trámite a cargo del solicitante.
+    own_task = re.search(r"\bque\s+deb(?:o|emos)\s+verificar\b", clause)
+    if own_task and not any(
+        p.search(clause, 0, own_task.start()) for p in (_DOCUMENT_ACT, _FUTURE)
     ):
         return True
     information = _INFORMATION.search(clause)
@@ -328,7 +352,7 @@ def _certification_requested(clauses: list[str]) -> bool:
         if _DOCUMENT_ACT.search(clause):
             continue
         if re.search(
-            rf"\b(?:solicito|solicita|pido|pide|obtener)\s+"
+            rf"\b(?:solicito|solicita|pido|pide|(?<!para )obtener)\s+"
             rf"(?:(?:una?|la|el|nueva?|nuevo)\s+){{0,3}}{_CERTIFICATE}\b",
             clause,
         ):
