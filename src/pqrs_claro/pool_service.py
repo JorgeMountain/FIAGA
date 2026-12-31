@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
+from .dossier_map import visible_pool_map
 from .extraction import PDFExtractor
 from .image_ocr import IMAGE_FORMATS
 from .office_models import xml_text
@@ -206,12 +207,14 @@ class PoolService:
             return dict(**case, case_id=case_id, stage="legacy", revision=0, progress=None)
         progress = json.loads(progress[0]) if progress else None
         self._filter_secop(case_id, state["stage"], snapshot, progress)
+        document_map = visible_pool_map(case_id, snapshot, self.library, self.store)
         case["subject"] = case["subject"] or snapshot.get("subject", "")
         state.setdefault("review_imported", False)
         state.setdefault("previous_draft", "")
         approved = state["stage"] == "approved"
         pdf = pdf_capabilities() if approved else {}
         return dict(**state, **case, draft=snapshot.get("text", ""),
+                    **({"document_map": document_map} if document_map else {}),
                     office_layouts=office_layouts(snapshot, state, self.store.root),
                     progress=progress,
                     requests=snapshot.get("requests", []), checks=snapshot.get("checks", {}),

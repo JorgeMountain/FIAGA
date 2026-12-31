@@ -47,7 +47,8 @@ def groups(files):
 # compartidas de permisos, almacenamiento, modelos y API quedan en la suite completa.
 RAG = set("""
 article_context assessment_guard directed_search document_links field_review field_routing
-independent_support evidence_selection claim_grounding claim_attribution claim_origins
+independent_support evidence_selection claim_grounding claim_attribution claim_origins dossier_map
+dossier_conflicts
 reading_budget retrieval_documental retrieval_generation retrieval_local retrieval_normative
 retrieval_query retrieval_tabular semantic_preparation source_assessment source_context
 source_documents source_graph source_passages source_retrieval source_search source_search_audit
@@ -59,7 +60,7 @@ RAG_TESTS = """
 automatic_secop secop_lookup tabular_* document_* application_scope_regressions
 request_trace* request_intent wave8_budget live_trace assessment_* adaptive_assessment
 compare_ia_latency latency_evidence claim_grounding claim_attribution claim_origins
-draft_engine review_engine review_service_api
+draft_engine review_engine review_service_api dossier_*
 """
 UI_TESTS = "recorrido_* unified_app unified_startup workspace_routes"
 AREAS = {

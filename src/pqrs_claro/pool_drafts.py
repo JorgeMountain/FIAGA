@@ -12,6 +12,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 
 from .claim_totals import for_claims
+from .dossier_map import prepare_document_map
 from .draft_engine import OpenAIDraftEngine
 from .draft_graph import build_draft_graph
 from .draft_service import _GuardedEngine, _secop_partial_state
@@ -360,6 +361,7 @@ class PoolDrafts:
                     CatalogInventory(requests[0], audit_catalog, audit_chunks) if requests else None
                 )
                 library_output["allowed_collection_ids"] = collections
+                document_map = prepare_document_map(case, self.library, audit_catalog)
 
             for rid, queries in secop.pending().items():
                 report_step("secop_pending", queries, rid)
@@ -546,6 +548,7 @@ class PoolDrafts:
                              or case["identification"].get("requester") or "",
             }
             return {"text": reply_text(rows, letter), "requests": rows, "checks": checks,
+                    **({"document_map": document_map} if document_map else {}),
                     "reading": case["reading"],
                     "identification_warnings": case["identification"].get("warnings", []),
                     "subject": letter["subject"], "letter": letter,

@@ -3,6 +3,7 @@ import {caseLink} from './fiaga-home.js';
 import {originalReferences} from './fiaga-document.js';
 import {fieldCoverageNote,secondaryChecksNote} from './source-analysis-feedback.js';
 import {secopPanel} from './secop-lookups.js';
+import {dossierMap} from './dossier-map.js';
 
 function requestList(detail, number, title, empty, content, notes = '') {
   const requests = detail.requests || [];
@@ -86,7 +87,7 @@ export function writingPanel(detail, isAdmin, number = 1) {
   const preparing = detail.stage === 'preparing';
   const progress = new Map((preparing ? detail.progress?.requests || [] : []).map(item => [item.id, item]));
   const empty = preparing ? 'La búsqueda de fuentes comienza cuando se identifican las peticiones.' : 'Sin peticiones para consultar.';
-  return requestList(detail, number, 'Fuentes y redacción', empty, (request, index) => {
+  return dossierMap(detail) + requestList(detail, number, 'Fuentes y redacción', empty, (request, index) => {
     if (detail.scope_revoked) {
       return `<summary>${petitionTitle(request, index)}</summary><p>${esc(request.text)}</p>
         <p class="exp-muted">Cambió el acceso a la biblioteca. Vuelve a preparar la respuesta con las fuentes disponibles.</p>`;

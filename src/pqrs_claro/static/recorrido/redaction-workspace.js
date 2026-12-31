@@ -8,6 +8,7 @@ import {stageProgress} from './stage-progress.js?v=stage-progress1';
 import {responseReading} from './response-reading.js?v=reading-confirmation1';
 import {responseSourcePanel,responseSources} from './fiaga-response-sources.js';
 import {requestSecopPanel} from './secop-lookups.js';
+import {dossierMap} from './dossier-map.js';
 
 const draftingLabels={planificar:'Organizando la respuesta',redactar:'Redactando',comprobar:'Comprobando la respuesta',ajustar_citas:'Ajustando citas',recomprobar:'Comprobando ajustes'};
 
@@ -182,7 +183,8 @@ function contextPanel(current,item,mapping,options){
   const hideSecop=item.hideSecop||mapping.stale||mapping.status==='stale'||mapping.scope_revoked||finding?.stale||finding?.scope_revoked;
   const secop=requestSecopPanel(mapping,r.id,current.id,{stale:hideSecop,refineIndex:options.fiaga?i:null});
   const coverage=stale||hideSecop?'':fieldCoverageNote(finding,mapping);
-  const sourceFeedback=(options.fiaga?'':secop)+coverage+(stale?'':secondaryChecksNote(finding?.secondary_source_checks))+analysisErrorDetail(finding);
+  const map=stale||hideSecop||row?.scope_reduced?'':dossierMap(mapping,current.id,current.identification?.requests);
+  const sourceFeedback=map+(options.fiaga?'':secop)+coverage+(stale?'':secondaryChecksNote(finding?.secondary_source_checks))+analysisErrorDetail(finding);
   if(options.fiaga){
     const allowManualSecop=!stale&&!hideSecop&&!secop;
     const pendingHtml=poolPending({...item,allowManualSecop},options.queueRetry,options.selectedChunk);

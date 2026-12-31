@@ -451,7 +451,7 @@ class SourceLibrary:
     def list(self, case_id=None):
         return self._versions(case_id)
 
-    def case_originals(self, case_id):
+    def case_originals(self, case_id, *, evidence_only=True):
         """Originales propios vigentes para identificar una copia por su encabezado."""
         if not case_id:
             return []
@@ -460,7 +460,7 @@ class SourceLibrary:
                 "SELECT s.id FROM sources s WHERE json_extract(s.body,'$.case_id')=? "
                 "AND json_extract(s.body,'$.category')='case_evidence'", (case_id,)
             )}
-        return self._scoped_sources(case_id, evidence_only=True, source_ids=ids)
+        return self._scoped_sources(case_id, evidence_only=evidence_only, source_ids=ids)
 
     def _versions(self, case_id, *, document_id=None, filename=None):
         filters = []
