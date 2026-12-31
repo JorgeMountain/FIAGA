@@ -1,29 +1,14 @@
 """Búsqueda de apartados explícitos con un cupo común de pasajes autorizados."""
 
-import re
-
+from .request_parts import explicit_components
 from .retrieval_query import extract_query_tokens
-
-_MARK = re.compile(r"(?<!\S)(?:\((\d{1,2})\)|(\d{1,2})[.)])\s+")
-_QUESTION = re.compile(r"¿[^¿?]{12,1500}\?")
-_MAX_PARTS = 4
 
 
 def components(text):
-    """Separar enumeraciones inequívocas sin cortar fechas, importes ni numerales aislados."""
-    marks = list(_MARK.finditer(text))
-    if 2 <= len(marks) <= _MAX_PARTS and [
-        int(m[1] or m[2]) for m in marks
-    ] == list(range(1, len(marks) + 1)):
-        parts = [text[m.end():marks[i+1].start() if i+1 < len(marks) else None].strip()
-                 for i, m in enumerate(marks)]
-    else:
-        parts = _QUESTION.findall(text)
-        if _QUESTION.sub("", text).strip(" \n\t;,."):
-            return ()
-    if (2 <= len(parts) <= _MAX_PARTS and len(set(parts)) == len(parts)
-            and all(len(extract_query_tokens(p)) >= 3 for p in parts)):
-        return tuple(parts)
+    """Omitir del buscador apartados sin términos suficientes para una consulta."""
+    parts = explicit_components(text)
+    if parts and all(len(extract_query_tokens(p)) >= 3 for p in parts):
+        return parts
     return ()
 
 

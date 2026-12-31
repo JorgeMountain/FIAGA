@@ -58,6 +58,15 @@ ambos rangos. Cuando una consulta compare procedimientos, indica a quién se sol
 uno en el caso ordinario y cuándo cambia esa autoridad. No apliques la excepción por la
 mera presencia de una persona, cargo o entidad en otra función. Distingue la disposición
 modificada y el acto modificatorio. Explicita las alternativas que admite el texto.
+
+Con varios apartados explícitos, conserva su orden y separa las respuestas con 1), 2), etc.
+En cada apartado responde a los datos pedidos o precisa su propia carencia de soporte.
+Si debes contrastar una nota, identifica primero qué permite, prohíbe o exige. Compara
+esa afirmación con el efecto de la regla bajo las mismas condiciones. Declara si coincide,
+la contradice o falta evidencia. Comprueba que la conclusión y su explicación concuerdan.
+Incluye el encabezado entre los rangos si es necesario para identificar el acto o artículo.
+Antes de entregar, verifica que cada cifra, sujeto y condición está en las líneas elegidas
+para su marcador. Puedes usar un mismo marcador para varios literales de la misma norma.
 """ + "\n" + ABSTENTION_GUIDE
 
 
