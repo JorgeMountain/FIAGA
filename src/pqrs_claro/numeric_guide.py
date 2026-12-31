@@ -8,9 +8,10 @@ from bisect import bisect_right
 from collections import defaultdict
 from itertools import accumulate
 
+from .claim_origins import resolution_spans
 from .claim_values import _VALUE, _value
 
-NUMERIC_GUIDE_VERSION = "numeric-guide-v1"
+NUMERIC_GUIDE_VERSION = "numeric-guide-v2"
 _MAX_CHARS = 6000
 _GUIDE = (
     "Cada ubicación indica [pasaje, fuente, primera línea interna, última línea interna]. "
@@ -24,6 +25,15 @@ _REPAIR = (
     "Corrige solo los problemas señalados. Conserva las afirmaciones respaldadas, sus "
     "condiciones y sus citas. No imprimas los identificadores ni las líneas de esta guía."
 )
+
+
+def _values(text, references=None):
+    spans = list(resolution_spans(text, references))
+    for m, pair in spans:
+        yield m, ("rectoral", pair)
+    for m in _VALUE.finditer(text):
+        if not any(act.start() <= m.start() and m.end() <= act.end() for act, _ in spans):
+            yield m, _value(m)
 
 
 def _locations(pid, passage):
@@ -42,10 +52,10 @@ def _locations(pid, passage):
         return None
     ends = list(accumulate(map(len, lines)))
     index = defaultdict(list)
-    for match in _VALUE.finditer(text):
+    for match, key in _values(text):
         first = start + bisect_right(ends, match.start())
         last = start + bisect_right(ends, match.end() - 1)
-        found = index[_value(match)]
+        found = index[key]
         if not found or found[-1][2:] != [first, last]:
             found.append([pid, passage["source"], first, last])
     return index
@@ -54,12 +64,15 @@ def _locations(pid, passage):
 def _targets(context, paragraphs, passages):
     if "statement_review" in context:
         for statement in context["statement_review"]["statements"]:
-            if not statement.get("contract_sum"):
+            # Los períodos de la consulta ya están señalados en statement_review.
+            # No buscar en fuentes externas lo que solo delimita la pregunta.
+            if not statement.get("contract_sum") and not statement.get("request_periods"):
                 yield (
                     statement["paragraph_index"],
                     {"statement_id": statement["statement_id"]},
                     statement["text"],
                     statement["allowed_passage_ids"],
+                    statement.get("resolution_references"),
                 )
     else:
         for n in context.get("repair_targets", []):
@@ -67,7 +80,7 @@ def _targets(context, paragraphs, passages):
                 paragraph = paragraphs[n]
                 cited = paragraph["cited_chunk_ids"]
                 refs = [pid for pid, p in passages.items() if p["source"] in cited]
-                yield n, {"paragraph_index": n}, paragraph["text"], refs
+                yield n, {"paragraph_index": n}, paragraph["text"], refs, None
 
 
 def with_numeric_guide(context: dict) -> dict:
@@ -87,7 +100,7 @@ def with_numeric_guide(context: dict) -> dict:
     index = {}
     items = []
     guide = {"guide": _GUIDE + (_CHECK if checking else _REPAIR), "items": items}
-    for n, target, text, refs in _targets(context, paragraphs, passages):
+    for n, target, text, refs, references in _targets(context, paragraphs, passages):
         if type(n) is not int or not 0 <= n < len(paragraphs) or not refs:
             continue
         paragraph = paragraphs[n]
@@ -106,8 +119,7 @@ def with_numeric_guide(context: dict) -> dict:
             continue
 
         values = {}
-        for match in _VALUE.finditer(text):
-            key = _value(match)
+        for match, key in _values(text, references):
             if key in values:
                 continue
             locations = [loc for k in refs for loc in index[k].get(key, ())]
