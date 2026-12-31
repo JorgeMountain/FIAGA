@@ -23,6 +23,7 @@ from .answer_coverage import (
     PlannerUnitProposal,
     UnitCheck,
     aliased_units,
+    authority_hints,
     detail_issues,
     materialize_planner_units,
     numbered_detail_lines,
@@ -1078,6 +1079,15 @@ class OpenAIDraftEngine:
         self._write_instructions += WRITE_LINES
         self._repair_instructions += WRITE_LINES
         self._check_instructions += CHECK_LINES
+        self._check_instructions += (
+            "\nUsa exclusivamente los índices de draft_links para paragraph_indexes y "
+            "pending_indexes, desde cero. Son del borrador actual, no de existing_pending "
+            "ni del plan. Comprueba que cada pendiente abierto cubra el inciso concreto. "
+            "En detalles de autoridad selecciona las palabras del nombre completo en la "
+            "atribución correspondiente, no una abreviación en otra frase. Comprueba "
+            "también la función y la fuente citada. authority_hints solo indica posibles "
+            "ubicaciones literales. No acredita el rol ni el alcance."
+        )
         # A retry after a prompt correction must not resume incompatible graph steps.
         # Existing completed drafts remain preserved until explicitly regenerated.
         policy = [_PLAN_INSTRUCTIONS, self._write_instructions, self._check_instructions,
@@ -1305,6 +1315,10 @@ class OpenAIDraftEngine:
             context, aliases = _api_context(request, finding, index)
             context["plan"] = _aliased(plan, "points", aliases)
             context["draft"] = _aliased(value, "paragraphs", aliases)
+            context["draft_links"] = {
+                "paragraph_indexes": list(range(len(value["paragraphs"]))),
+                "pending_indexes": list(range(len(value["pending"]))),
+            }
             context["scope_crosscheck"] = scope_crosscheck(request, plan["coverage_units"])
             audit = grounding(finding, value["paragraphs"], aliases=aliases, request=request)
             if audit is not None:
@@ -1314,6 +1328,9 @@ class OpenAIDraftEngine:
             context["numbered_detail_paragraphs"] = numbered_detail_paragraphs(
                 value["paragraphs"], plan.get("coverage_units", []),
             )
+            hints = authority_hints(value["paragraphs"], plan.get("coverage_units", []))
+            if hints:
+                context["authority_hints"] = hints
             if self.procedure_scope_pilot:
                 context["procedure_scope_readings"] = readings
             result = self._call(self._check_instructions, context, self._check_schema)

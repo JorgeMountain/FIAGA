@@ -15,7 +15,7 @@ from .claim_values import claim_values
 from .models import StrictModel
 from .source_sufficiency import coverage_uses
 
-LINE_POLICY = 4
+LINE_POLICY = 5
 
 WRITE_LINES = """
 Cuando haya authorized_passages, usa exclusivamente esos pasajes para afirmar hechos
@@ -30,6 +30,12 @@ Conserva las denominaciones, los verbos y las condiciones del pasaje al explicar
 reglas, beneficios y obligaciones. No añadas acciones a un requisito, no sustituyas
 el beneficio por su plazo ni amplíes el nombre de una entidad con datos de contexto.
 Al corregir una frase conserva las demás condiciones en sus términos originales.
+Escribe desde la voz de la institución. Separa la afirmación de la fuente y la cautela
+en oraciones distintas. En la cautela indica solo el límite del pasaje. Si una fecha,
+un nombre entre comillas o una cifra procede solo de la solicitud, remite a «el documento
+solicitado» y conserva la identificación en el pendiente. No la atribuyas a la fuente.
+Conserva literalmente los nombres completos de autoridades tal como aparecen en las
+líneas autorizadas. No deduzcas una autoridad ni un artículo del título o del plan.
 """
 
 CHECK_LINES = """
@@ -58,6 +64,9 @@ El cálculo no acredita pagos, ejecución ni vigencia.
 Solo admite una denominación desarrollada si los pasajes permitidos identifican de
 forma inequívoca a la misma entidad en ese rol. Las transcripciones siguen siendo literales.
 Sin statement_review devuelve claim_checks vacío.
+Una cautela como «Los pasajes no permiten determinar si se cumplió la condición»
+es limitation con passage_ids vacío. Una afirmación sobre lo que sucedió, incluso
+negativa o acompañada de una reserva, requiere respaldo. Nunca la marques limitation.
 """
 
 
@@ -81,6 +90,38 @@ _LIMIT = re.compile(
     r"debe (?:verificarse|confirmarse|comprobarse)|requiere (?:verificar|completar|confirmar)|"
     r"no (?:acredita|confirma|permite|demuestra|prueba|basta)|sujeta a|condicionada a)\b", re.I,
 )
+# El lector semántico debe haber marcado "limitation" sin referencias. Permitir
+# la flexión plural y predicados de alcance solo con un sujeto documental.
+_DOCUMENT = (
+    r"(?:el|la|los|las|este|esta|estos|estas|ese|esa|esos|esas) "
+    r"(?:pasajes?|fragmentos?|antecedentes?|reglas?|fuentes?|disposici(?:ón|ones)|"
+    r"textos?|soportes?)"
+    r"(?: disponibles?| citad[oa]s?)?"
+)
+_SOURCE_LIMIT = re.compile(
+    rf"^(?:(?:por (?:ello|tanto)|en consecuencia), )?(?:"
+    rf"{_DOCUMENT}(?:, por sí sol[oa]s?,)? no "
+    r"(?:permiten (?:determinar|establecer|precisar|concluir)|"
+    r"precisan?|determinan?|establecen?|indican?|acreditan?|confirman?|aportan?)"
+    rf"|con {_DOCUMENT} no es posible (?:informar|determinar|establecer|confirmar|concluir)"
+    r"|pero no determinan por sí mism[oa]s)\b", re.I,
+)
+
+
+def _limitation(text):
+    if _LIMIT.search(text):
+        return True
+    # _parts incluye el delimitador al final del enunciado. La oración siguiente
+    # se coteja por separado, aunque el modelo haya usado punto y coma.
+    prose = " ".join(text.split()).removesuffix(";")
+    prefix = _SOURCE_LIMIT.match(prose)
+    if not prefix:
+        return False
+    return not re.search(
+        r"[;:]|,(?! ni\b)|\b(?:pero|aunque|sin embargo|y|además|ya|consta|certifica|"
+        r"efectivamente)\b",
+        prose[prefix.end():], re.I,
+    )
 
 
 def _parts(text):
@@ -248,10 +289,14 @@ class Grounding:
                         reason = "claim_incomplete"
                     else:
                         reason = _problem(text, [self.passages[p] for p in selected], calculation)
-                elif (status != "limitation" or selected or not _LIMIT.search(text)
+                elif (status != "limitation" or selected or not _limitation(text)
                       or _QUOTE.search(text) or claim_values(text)):
                     reason = "claim_unverified"
                     detail = " " + verdict["explanation"].strip()
+                    if status == "limitation":
+                        detail = (
+                            " La cautela no pasó el control local de forma o referencias." + detail
+                        )
             head = f"Párrafo {number + 1}, enunciado {sid}. "
             if reason:
                 message = head + _MESSAGES[reason] + detail

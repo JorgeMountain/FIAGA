@@ -567,6 +567,13 @@ original identificado por su encabezado, número, fecha y ámbito sobre una menc
 Conserva las citas complementarias y los desacuerdos aunque ya tengas una coincidencia.
 Para artículos y actos cita las líneas de identificación y el enunciado íntegro hasta
 su cierre, incluidas condiciones, fechas, excepciones y continuaciones pertinentes.
+Si eliges un literal de una enumeración, comprueba quién es el sujeto de la lista.
+Usa article_starts solo como índice local de posibles encabezados. Lee el texto de
+numbered_lines y selecciona además las líneas que vinculan autoridad, función y artículo.
+Si hay otros literales intermedios, usa dos citas del mismo fragmento. No infieras
+esa relación de la posición del encabezado. Si falta, limita la atribución en claim.
+Para búsquedas o entregas previas, conserva qué se buscó, dónde y con qué resultado.
+Separa una petición de certificación, la respuesta previa y el comprobante de ejecución.
 Distingue artículos sucesivos. Si los pasajes no son contiguos usa citas separadas.
 Si el texto se interrumpe, conserva lo respaldado y señala la limitación concreta.
 coverage describe cada componente respaldado de lo solicitado: aspect precisa ese
@@ -703,6 +710,9 @@ def _compact_json(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
+_ARTICLE_START = re.compile(r"^\s*art(?:[íi]culo|\.)\s+\d+\b", re.I)
+
+
 def _reader_candidates(api_candidates):
     """Factor equal metadata within one source version and scope. Keep every passage intact."""
     rows = []
@@ -710,6 +720,9 @@ def _reader_candidates(api_candidates):
     for candidate in api_candidates:
         row = {key: value for key, value in candidate.items() if key != "quote"}
         row["numbered_lines"] = numbered_lines(candidate["quote"])
+        starts = [n for n, text in row["numbered_lines"] if _ARTICLE_START.match(text)]
+        if starts:
+            row["article_starts"] = starts
         rows.append(row)
         if row.get("source_id"):
             identity = _compact_json([row.get(key) for key in (
@@ -720,7 +733,7 @@ def _reader_candidates(api_candidates):
     shared_fields = []
     inline = {"chunk_id", "allowed_roles", "numbered_lines", "page", "line_start", "line_end",
               "method", "location_kind", "needs_review", "retrieval_channel", "semantic_score",
-              "document_identity_rank"}
+              "document_identity_rank", "article_starts"}
     for group in groups.values():
         if len(group) < 2:
             continue

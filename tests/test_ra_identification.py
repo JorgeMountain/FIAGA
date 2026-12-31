@@ -8,8 +8,12 @@ import pytest
 from langgraph.checkpoint.sqlite import SqliteSaver
 
 from pqrs_claro.config import Settings
-from pqrs_claro.identification import OpenAIIdentifier, _IdentificationSelection
-from pqrs_claro.models import Identification, Page
+from pqrs_claro.identification import (
+    OpenAIIdentifier,
+    _IdentificationSelection,
+    _ParentRepair,
+)
+from pqrs_claro.models import DomainError, Identification, Page
 from pqrs_claro.ra_titles import capture_titles, query_text, search_titles
 from pqrs_claro.service import CaseService
 from pqrs_claro.source_context import build_source_requests
@@ -58,6 +62,59 @@ def _assert_public(value):
     text = json.dumps(value, ensure_ascii=False)
     for forbidden in ("ra_title", "equivalentes", "Expresión auxiliar", "Registro 43"):
         assert forbidden not in text
+
+
+def _invalid_tree_client(links):
+    broken = _selection()
+    broken.requests[1].parent_index = 3
+    calls = []
+    outputs = iter([broken, _ParentRepair(links=links)])
+
+    def parse(**kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(status="completed", output_parsed=next(outputs))
+
+    client = OpenAIIdentifier.__new__(OpenAIIdentifier)
+    client.model = "fake"
+    client.client = SimpleNamespace(responses=SimpleNamespace(parse=parse))
+    return client, calls, broken
+
+
+def test_one_bounded_parent_repair_preserves_citations_and_the_valid_child():
+    client, calls, broken = _invalid_tree_client([dict(position=2, parent_index=None)])
+    before = broken.model_dump()
+    result = client.identify(_PAGES)
+    assert result == OpenAIIdentifier._materialize(_selection(), _PAGES)
+    assert len(calls) == 2 and calls[-1]["store"] is False
+    assert calls[-1]["text_format"] is _ParentRepair
+    payload = json.loads(calls[-1]["input"])
+    assert payload["invalid"] == [2] and "pages" not in payload
+    assert broken.model_dump() == before
+
+
+@pytest.mark.parametrize("links", [
+    [], [dict(position=2, parent_index=2)], [dict(position=2, parent_index=3)],
+    [dict(position=2, parent_index=0)], [dict(position=3, parent_index=None)],
+    [dict(position=2, parent_index=None)] * 2,
+    [dict(position=2, parent_index=None), dict(position=3, parent_index=None)],
+])
+def test_parent_repair_fails_closed_without_rewriting_other_links(links):
+    client, calls, _ = _invalid_tree_client(links)
+    with pytest.raises(DomainError):
+        client.identify(_PAGES)
+    assert len(calls) == 2
+
+
+def test_sibling_with_valid_but_suspicious_parent_is_flagged_without_changing_it():
+    selection = _selection()
+    for i, row in enumerate(selection.requests):
+        row.label = ["A.1", "A.1.i", "A.1.ii"][i]
+    selection.requests[0].description = "Informe sobre las medidas de gestión."
+    selection.requests[0].title = "Medidas"
+    selection.requests[1].parent_index = 1
+    result = OpenAIIdentifier._materialize(selection, _PAGES)
+    assert result.requests[-1].parent_id == "P2"
+    assert any("P3 (posible padre P1)" in line for line in result.warnings)
 
 
 def test_one_call_and_private_titles_follow_renumbered_requests(tmp_path):

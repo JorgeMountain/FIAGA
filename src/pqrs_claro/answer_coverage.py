@@ -581,6 +581,35 @@ def numbered_detail_paragraphs(paragraphs, units=None):
     ]
 
 
+def authority_hints(paragraphs, units):
+    """Pistas de ubicación en el borrador, nunca evidencia ni veredictos."""
+    hints = []
+    for unit in units:
+        for detail in unit.get("details", []):
+            if detail["kind"] != "authority" or not unit["required"]:
+                continue
+            name = _identity_tokens(detail["members"][0]["quote"])
+            if not name:
+                continue
+            for pi, paragraph in enumerate(paragraphs):
+                if detail["citation"]["chunk_id"] not in paragraph["cited_chunk_ids"]:
+                    continue
+                # Mismo sistema de coordenadas que numbered_detail_paragraphs.
+                # No cruzar palabras extrañas para completar una identidad.
+                words = paragraph["text"].split()
+                for start, word in enumerate(words):
+                    if _identity_tokens(word) != name[:1]:
+                        continue
+                    end = start + len(name)
+                    if _identity_tokens(" ".join(words[start:end])) == name:
+                        hints.append(dict(detail_id=detail["id"], paragraph_index=pi,
+                                          word_start=start + 1, word_end=end))
+                        if len(hints) >= 64:
+                            return hints
+                        break
+    return hints
+
+
 def _word_quote(text, start, end):
     words = list(re.finditer(r"\S+", text))
     if not 1 <= start <= end <= len(words):
