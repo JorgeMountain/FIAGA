@@ -14,7 +14,7 @@ from copy import deepcopy
 
 from .source_documents import named_document_candidates, numbered_document_references
 from .source_validity import validity_check_outcome
-from .verification_policy import application_matches_check
+from .verification_policy import application_matches_check, checks_service_availability
 
 STATE_LABELS = {
     "support_found": "Respaldo encontrado",
@@ -295,6 +295,35 @@ def _fulfillment(item, request):
     )
 
 
+def _negative_audit(item, audit):
+    """El negativo tiene que cubrir el objeto buscado y un catálogo efectivo."""
+    if not audit or not audit.get("catalog_complete"):
+        return False
+    count = audit.get("catalog_count")
+    if (("catalog_count" in audit and (type(count) is not int or count <= 0))
+            or audit.get("access_limited") or audit.get("retrieval_error")
+            or audit.get("unread_source_ids") or not audit.get("content_search_complete", True)
+            or not audit.get("full_catalog_text_search", True)):
+        return False
+    description = item.get("description", "")
+    # El número de la norma de partida no identifica las normas posteriores.
+    if re.search(r"\b(?:actos|normas|disposiciones|resoluciones|acuerdos)\s+"
+                 r"(?:posteriores|que\s+(?:hayan\s+)?(?:modific|derog|sustitu|complement)\w*)\b",
+                 _plain(description)):
+        return False
+    refs = set(numbered_document_references(description))
+    return bool(refs and refs <= set(audit.get("negative_sufficient_references", [])))
+
+
+def _retained_check(raw, audit):
+    """Al reabrir, corregir solo el estado de ausencia sin invalidar su clave."""
+    item = deepcopy(raw)
+    if (item.get("state") == "document_missing" and _resolution_status(item) == "open"
+            and not _negative_audit(item, audit)):
+        item["state"] = "confirmation_pending"
+    return item
+
+
 def normalize_item(request, raw, sources=(), search_audit=None):
     links = _linked(raw, sources)
     item = _separate_signature_task(request, raw)
@@ -341,16 +370,7 @@ def normalize_item(request, raw, sources=(), search_audit=None):
         and not located_target
         and reason not in {"transcription", "issued_version", "provenance", "validity"}
     ):
-        references = numbered_document_references(item.get("description", ""))
-        audit = search_audit or {}
-        searched = set(audit.get("negative_sufficient_references", []))
-        if (
-            references
-            and set(references) <= searched
-            and audit.get("catalog_complete")
-            and not audit.get("access_limited")
-            and not audit.get("retrieval_error")
-        ):
+        if _negative_audit(item, search_audit):
             state, reason = "document_missing", "document_search"
         else:
             reason = "search_incomplete"
@@ -379,6 +399,8 @@ def normalize_item(request, raw, sources=(), search_audit=None):
     # Comprobaciones generales del mismo archivo se comparten entre preguntas;
     # aplicaciones de un hecho conservan pregunta/contexto y texto concreto.
     identity = {"reason": reason, "stage": stage, "versions": versions, "scope": scope}
+    if item.get("requires_human_review"):
+        identity["requires_human_review"] = True
     if item.get("catalog_check") == "validity_period" and len(versions) == 1:
         # Recompute even for a saved finding. Older checks displayed only the
         # earliest/latest offending date and cannot prove coverage of other dates.
@@ -928,6 +950,76 @@ def _requested_actions(request, finding):
     return [*generic, *followups]
 
 
+def _review_location(passage):
+    start, end = passage["line_start"], passage["line_end"]
+    return f"pág. {passage['page']}, líneas {start}–{end}"
+
+
+def _covers_service_access(item, request):
+    """La disponibilidad de otro canal no verifica el acceso al servicio de salud."""
+    return (
+        checks_service_availability(item) and item.get("request_ids") == [request["id"]]
+        and item.get("scope_key") == request_scope(request)
+    )
+
+
+def _review_controls(request, finding):
+    """Conservar comprobaciones materiales incluso si el lector omitió una versión."""
+    from .request_intent import classify_request_intent
+    from .review_pairs import iter_review_pairs
+
+    if finding.get("request_id") != request["id"] or finding.get("status") == "error":
+        return
+    intent = classify_request_intent(request)
+    text = _plain(request.get("description") or request.get("title") or "")
+    prior = [*finding.get("checks", []), *finding.get("missing", [])]
+    if (intent.get("service_access_requested")
+            and re.search(r"\b(?:urgente|inmediato|prioritario|riesgo vital)\b", text)
+            and re.search(r"\b(?:salud|psicologic\w*|medic[ao]|psiquiatric\w*|terapia)\b", text)
+            and not any(_covers_service_access(p, request) for p in prior)):
+        yield dict(
+            kind="fact", stage="evidence", basis="content_gap", reason_code="applicability",
+            requires_human_review=True,
+            description="Confirmar de inmediato con el área competente la disponibilidad actual "
+                        "del servicio de salud solicitado y el canal concreto de acceso. "
+                        "Mantener en paralelo la gestión urgente.",
+            affected_claim="Disponibilidad y vía efectiva de acceso al servicio solicitado.",
+            why_unresolved="La descripción general del servicio no acredita su disponibilidad "
+                           "actual ni la activación de la atención individual.",
+        )
+
+    if not intent["document_delivery_requested"]:
+        return
+    for offer, physical in iter_review_pairs(request, finding):
+        chunks = sorted({offer["chunk_id"], physical["chunk_id"]})
+        if any(p.get("basis") == "contradiction" and p.get("stage") == "evidence"
+               and p.get("scope_key") == request_scope(request)
+               and set(p.get("linked_chunk_ids", [])) == set(chunks)
+               and "disposicion" in _plain(p.get("description"))
+               and re.search(r"\b(?:pago|pagar|cobro|cobrar)\b", _plain(p.get("description")))
+               for p in prior):
+            continue
+        # Una oferta y unas condiciones de acceso físico pueden ser compatibles.
+        # Reservar "contradiction" al conflicto ya comprobado evita suprimir
+        # texto parcial válido. Las localizaciones por sí solas no autorizan citas.
+        yield dict(
+            kind="fact", stage="evidence", reason_code="fact_confirmation", basis="content_gap",
+            requires_human_review=True, linked_source_ids=[offer["source_id"]],
+            linked_chunk_ids=chunks,
+            review_pair=[{k: p[k] for k in ("chunk_id", "page", "line_start", "line_end")}
+                         for p in (offer, physical)],
+            description=(
+                f"Contrastar la puesta a disposición de los anexos ({_review_location(offer)}) "
+                f"con las indicaciones de archivo físico y pago ({_review_location(physical)}). "
+                "Confirmar qué archivos se ofrecieron, qué se entregó y si para esta solicitud "
+                "corresponden cobro o comparecencia presencial."
+            ),
+            affected_claim="Modalidad, alcance y condiciones de acceso a los anexos solicitados.",
+            why_unresolved="Una puesta a disposición previa no demuestra la entrega efectiva "
+                           "ni determina las condiciones aplicables a la solicitud actual.",
+        )
+
+
 def pending_registry(request, finding, *, decisions=None):
     """Una vista de los controles conciliados, incluidos los ya resueltos.
 
@@ -944,9 +1036,10 @@ def pending_registry(request, finding, *, decisions=None):
         *finding.get("missing", []),
         *finding.get("actions", []),
         *_requested_actions(request, finding),
+        *_review_controls(request, finding),
     ]:
         item = (
-            deepcopy(raw)
+            _retained_check(raw, finding.get("search_audit"))
             if raw.get("check_key")
             else normalize_item(
                 request,
@@ -984,10 +1077,17 @@ def normalize_pending(request, finding, proposed, *, decisions=None):
             # El registro ya está incluido. Una paráfrasis no puede reabrirlo,
             # convertirlo en entrega ni reemplazar su alcance por otro texto.
             continue
-        item = (deepcopy(raw) if raw.get("check_key") else normalize_item(
-            request, _information_gap(request, raw, finding), sources,
-            finding.get("search_audit"),
-        ))
+        audit = finding.get("search_audit")
+        if raw.get("check_key"):
+            item = _retained_check(raw, audit)
+            if item.get("state") != raw.get("state") and item["check_key"] not in registry:
+                # Una reevaluación puede haber actualizado la clave al pasar de
+                # ausencia a búsqueda incompleta. No duplicar el mismo pendiente.
+                current = normalize_item(request, raw, sources, audit)
+                if registry.get(current["check_key"]) == current:
+                    continue
+        else:
+            item = normalize_item(request, _information_gap(request, raw, finding), sources, audit)
         key = pending_identity(item)
         if key not in resolved:
             items.append(deepcopy(registry.get(key, item)))
@@ -1040,6 +1140,7 @@ def apply_evidence_contract(request, finding, candidates=None, *, applications=(
     raw_items = [
         *(result.get("checks") or [*result.get("missing", []), *result.get("actions", [])]),
         *_requested_actions(request, result),
+        *_review_controls(request, result),
     ]
     for raw in raw_items:
         raw = _information_gap(request, raw, result)
