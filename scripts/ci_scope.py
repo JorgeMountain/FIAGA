@@ -60,7 +60,8 @@ RAG_TESTS = """
 administrative_search directed_* reading_continuity
 *provenance* *validity* *requirement* independent_support compact_assessment evidence_*
 automatic_secop secop_lookup tabular_* document_* application_scope_regressions
-request_trace* request_intent wave8_budget live_trace assessment_* adaptive_assessment
+request_trace* request_intent* specific_pending wave8_budget live_trace
+assessment_* adaptive_assessment
 compare_ia_latency latency_evidence claim_grounding claim_attribution claim_origins
 draft_engine review_engine review_service_api dossier_*
 """

@@ -62,7 +62,7 @@ from .source_semantic import (
 from .source_validity import effective_case_reference_date
 from .storage import Conflict, now
 
-SOURCE_ANALYSIS_VERSION = 42
+SOURCE_ANALYSIS_VERSION = 43
 # Version the prompt, schema and validation policy used by a reader checkpoint.
 SOURCE_READER_POLICY_VERSION = 35
 # Compatibilidad solo para visualizar resultados terminados. Una política
