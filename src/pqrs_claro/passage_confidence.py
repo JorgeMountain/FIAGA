@@ -53,7 +53,7 @@ def _window_warnings(db, row):
     )]
 
 
-def _unit_ok(db, row, unit):
+def _unit_ok(db, row, unit, *, visual=False):
     """Cotejar los segmentos citados de una unidad que puede abarcar varias páginas."""
     if db is None:
         return False
@@ -72,11 +72,49 @@ def _unit_ok(db, row, unit):
         (unit, row["source_id"], row["document_id"], row["page"], expected, end,
          row["version"], row["sha256"], row["extraction_revision"], row["extraction_status"]),
     ):
-        if start != expected or stop < start or review or method != "native":
+        if (start != expected or stop < start or method != row.get("method")
+                or (not visual and (review or method != "native"))):
             return False
         texts.append(text)
         expected = stop + 1
     return expected == end + 1 and "\n".join("".join(texts).splitlines()) == row["quote"]
+
+
+def _visual_scope(norms, row, page):
+    """Vision coteja el texto. Nunca resuelve discrepancias de identidad o vigencia."""
+    meta = row.get("retrieval_metadata") or {}
+    unit = meta.get("unit_id")
+    if (row.get("method") != page.get("method") or row.get("method") not in {"ocr", "native"}
+            or row.get("extraction_status") != "ready" or not row.get("extraction_revision")
+            or row.get("validity") in {"repealed", "superseded"}
+            or meta.get("catalog_validity") in {"repealed", "superseded"}
+            or meta.get("article_status") == "derogado"
+            or meta.get("inferred_doc_status") == "derogada_o_sustituida"):
+        return False
+    if norms is None:
+        return not unit
+    edition = norms.execute(
+        """SELECT version, sha256, extraction_revision, extraction_status, is_latest,
+                  catalog_validity, inferred_doc_status FROM norm_documents WHERE doc_id=?""",
+        (row["source_id"],),
+    ).fetchone()
+    if not edition:
+        return not unit
+    if (edition[:5] != (row["version"], row["sha256"], row["extraction_revision"], "ready", 1)
+            or edition[5] in {"repealed", "superseded"}
+            or edition[6] == "derogada_o_sustituida"):
+        return False
+    # La alerta OCR de los segmentos es precisamente lo que se va a cotejar.
+    # Una unidad citada debe pertenecer a estas líneas y a esta edición.
+    for source, method, status in norms.execute(
+        """SELECT s.source_id, s.method, u.article_status
+           FROM norm_units u JOIN norm_unit_segments s USING(unit_id)
+           WHERE u.doc_id=? AND s.page=? AND s.line_end>=? AND s.line_start<=?""",
+        (row["source_id"], row["page"], row["line_start"], row["line_end"]),
+    ):
+        if source != row["source_id"] or method != row["method"] or status == "derogado":
+            return False
+    return not unit or _unit_ok(norms, row, unit, visual=True)
 
 
 def _confidence(row, doc, page, norms, public, scope):
@@ -234,9 +272,69 @@ def _fingerprint(row, proof):
               "validity", "extraction_revision", "extraction_status", "method", "needs_review",
               "review_status", "retrieval_channel")
     values = [row.get(k) for k in fields] + [meta.get("unit_id")]
+    if "visual_scope_ok" in proof:
+        values.extend((row.get("location_kind"), meta.get("article_status"),
+                       meta.get("inferred_doc_status"), meta.get("catalog_validity")))
+    if proof.get("status") == "vision_verified":
+        values.extend((row.get("ocr_vision_verified"), row.get("ocr_verification")))
     values.extend((k, proof[k]) for k in sorted(proof) if k != "fingerprint")
     encoded = json.dumps(values, ensure_ascii=False, sort_keys=True).encode()
     return hashlib.sha256(encoded).hexdigest()
+
+
+def apply_visual_verdict(row, audit):
+    """Resolver solo la alerta de transcripción en esta copia del pasaje."""
+    meta = row.get("retrieval_metadata") or {}
+    proof = meta.get("passage_confidence")
+    result = dict(row, ocr_verification=audit)
+    if (not audit.get("verified") or row.get("review_status") == "rejected"
+            or row.get("validity") in {"repealed", "superseded"}
+            or row.get("is_latest") is False):
+        return result
+    if not proof:
+        # El flujo anterior y los documentos de expediente carecen de ficha pública.
+        # Conservan el cotejo institucional sin generar una admisión diagnóstica.
+        if "passage_confidence" in meta or any(row.get(k) or meta.get(k) for k in _FLAGS):
+            return result
+        return dict(result, needs_review=False, ocr_vision_verified=True)
+    allowed = {"native_page_review"} if row.get("method") == "native" else {
+        "non_native_text", "ocr_page_review"
+    }
+    if (proof.get("status") != "page_review" or proof.get("visual_scope_ok") is not True
+            or proof.get("literal") is not True or proof.get("page_review") is not True
+            or proof.get("fragment_review") is not False or proof.get("document_partial")
+            or proof.get("review_scope") not in {"all_pages", "some_pages"}
+            or set(proof.get("review_reasons") or []) != allowed
+            or any(row.get(k) or meta.get(k) for k in _FLAGS)
+            or row.get("is_latest") is not True
+            or proof.get("fingerprint") != _fingerprint(row, proof)):
+        return result
+    verified = dict(result, needs_review=False, ocr_vision_verified=True)
+    if (not visual_range_matches(verified)
+            or audit.get("quote_sha256") != hashlib.sha256(row["quote"].encode()).hexdigest()):
+        return result
+    checked = dict(proof, status="vision_verified", page_review=False, extraction_risk=False,
+                   review_reasons=[], review_ranges=[], review_action="none",
+                   original_review=proof)
+    checked["fingerprint"] = _fingerprint(verified, checked)
+    return {**verified, "retrieval_metadata": {**meta, "passage_confidence": checked}}
+
+
+def visual_range_matches(row):
+    """La comprobación corresponde al rango completo, nunca a otros recortes de la página."""
+    audit = row.get("ocr_verification") or {}
+    return (
+        row.get("ocr_vision_verified") is True and row.get("needs_review") is False
+        and isinstance(audit, dict) and audit.get("source_method") == row.get("method")
+        and audit.get("method") == "openai_vision" and audit.get("verified") is True
+        and audit.get("status") == "verified" and audit.get("critical_check") == "matched"
+        and type(audit.get("confidence")) in (float, int) and 0.85 <= audit["confidence"] <= 1
+        and type(audit.get("parts_total")) is int and audit["parts_total"] > 0
+        and not audit.get("mismatches") and audit.get("parts_verified") == audit.get("parts_total")
+        and all(row.get(k) is not None and row[k] == audit.get(k) for k in (
+            "source_id", "sha256", "version", "page", "line_start", "line_end",
+            "extraction_revision", "chunk_id"))
+    )
 
 
 def diagnostic_eligible(row):
@@ -247,7 +345,11 @@ def diagnostic_eligible(row):
         proof.get("public_norm") is True and row.get("category") in _NORMS
         and not row.get("case_id") and not any(meta.get(k) or row.get(k) for k in _FLAGS)
         and proof.get("literal") is True
-        and proof.get("status") in {"clean", "document_review_only"}
+        and (proof.get("status") in {"clean", "document_review_only"}
+             or (proof.get("status") == "vision_verified" and visual_range_matches(row)
+                 and isinstance(row.get("quote"), str)
+                 and row["ocr_verification"].get("quote_sha256")
+                 == hashlib.sha256(row["quote"].encode()).hexdigest()))
         and all(proof.get(k) is False
                 for k in ("page_review", "fragment_review", "extraction_risk"))
         and proof.get("fingerprint") == _fingerprint(row, proof)
@@ -296,6 +398,8 @@ def assess_passages(retriever, rows, *, case_id, allowed_collection_ids, input_s
             page = pages.get((sid, row["page"]), {})
             scope = scopes.get(sid, "unresolved" if doc["needs_review"] else "none")
             proof = _confidence(row, doc, page, norms, public[sid], scope)
+            if proof["page_review"] and proof["literal"]:
+                proof["visual_scope_ok"] = _visual_scope(norms, row, page)
             if proof["review_reasons"] == ["segment_review"] and public[sid]:
                 row, proof = _restore_anchor(row, proof, doc, page, norms, scope)
             proof["fingerprint"] = _fingerprint(row, proof)

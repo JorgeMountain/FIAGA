@@ -8,6 +8,8 @@ import hashlib
 import json
 import re
 
+from .passage_confidence import visual_range_matches
+
 _MARK = re.compile(r"\[([1-9][0-9]{0,4})\]")
 _STOP = re.compile(r"""[.!?][»”’"')\]]*$""")
 _EXCEPTION = re.compile(
@@ -47,7 +49,7 @@ def _digest(n, row, limits):
               "line_end", "quote", "title", "validity", "review_status", "is_latest",
               "needs_review", "extraction_status", "method")
     payload = [n, _window(row, n, limits), [row.get(k) for k in fields],
-               row.get("retrieval_metadata")]
+               row.get("retrieval_metadata"), row.get("ocr_verification")]
     encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()
     return hashlib.sha256(encoded).hexdigest()
 
@@ -89,7 +91,10 @@ def _metadata_ok(row, lines):
         and _line_count_matches(row, lines, proof)
         and row.get("is_latest") is True and row.get("review_status") != "rejected"
         and not row.get("review_only") and not meta.get("review_only")
-        and proof.get("status") in (None, "clean", "document_review_only")
+        and (proof.get("status") in (None, "clean", "document_review_only")
+             or (proof.get("status") == "vision_verified" and _SEAL in row
+                 and proof.get("public_norm") is True and proof.get("literal") is True
+                 and proof.get("visual_scope_ok") is True and visual_range_matches(row)))
         and not any(proof.get(k) for k in ("page_review", "fragment_review", "extraction_risk"))
         and (row.get("needs_review") is False or (
             row.get("needs_review") is True and proof.get("status") == "document_review_only"

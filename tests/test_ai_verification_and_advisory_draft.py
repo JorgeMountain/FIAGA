@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
@@ -129,6 +130,7 @@ def test_ocr_vision_verifier_clears_verified_and_preserves_mismatched_with_cache
             return SimpleNamespace(output_parsed=self.verdict)
 
     good_verdict = _VisionOcrVerdict(
+        visual_anchors="92",
         status="verified",
         confidence=0.96,
         mismatches=[],
@@ -143,7 +145,7 @@ def test_ocr_vision_verifier_clears_verified_and_preserves_mismatched_with_cache
     )
     candidate = {
         "source_id": "doc_ocr_1",
-        "sha256": "abc123",
+        "sha256": hashlib.sha256(pdf_path.read_bytes()).hexdigest(),
         "title": "Estatuto Financiero",
         "location_kind": "page",
         "page": 1,
@@ -480,6 +482,7 @@ def test_ocr_vision_verifier_checks_full_quote_beyond_4000_chars(tmp_path: Path)
                         confidence=0.98,
                         mismatches=[],
                         summary="Prefijo correcto.",
+                        visual_anchors="1 " * prompt_text.count("Artículo 1."),
                     )
                 )
 
@@ -503,7 +506,7 @@ def test_ocr_vision_verifier_checks_full_quote_beyond_4000_chars(tmp_path: Path)
         [
             {
                 "source_id": "doc_long",
-                "sha256": "b" * 64,
+                "sha256": hashlib.sha256(pdf_path.read_bytes()).hexdigest(),
                 "page": 1,
                 "location_kind": "page",
                 "title": "Norma larga",
