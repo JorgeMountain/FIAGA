@@ -61,3 +61,17 @@ def test_separate_clauses_use_original_offsets():
     updated, changes, issues = qualify_conditions(QUESTION, answer)
     assert not issues and len(changes) == 2
     assert updated["respuesta"] == "\n".join([TEXT.replace("Como", "Si")] * 2)
+
+
+def test_emphasis_is_not_proof_of_another_function():
+    text = TEXT.replace("la secretaría", "la propia secretaría")
+    updated, changes, issues = qualify_conditions(QUESTION, draft(text=text))
+    assert updated["respuesta"] == text.replace("Como ", "Si ")
+    assert changes[0]["n"] == 7 and not issues
+    assert qualify_conditions(TEXT, draft(text=text)) == (draft(text=text), [], [])
+
+
+def test_do_not_remove_substantive_ownership():
+    text = TEXT.replace("trámite autorizado", "trámite propio autorizado")
+    assert qualify_conditions(QUESTION, draft(text=text)) == (
+        draft(text=text), [], [dict(code="ambiguous_condition", n=7)])

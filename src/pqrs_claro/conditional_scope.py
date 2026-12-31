@@ -23,9 +23,17 @@ def _terms(words):
     return {w for w in words if len(w) >= 5 and w not in {"donde", "cuando", "dicho", "mismo"}}
 
 
+def _premise_words(text):
+    """Ignorar el énfasis ante un sustantivo, sin borrar «por cuenta propia»."""
+    return _words(re.sub(
+        r"\b(el|la|los|las)\s+propi[oa]s?\s+(?=[^\W\d_]{3,}\b)", r"\1 ",
+        text, flags=re.I,
+    ))
+
+
 def _same_rule(fact, result, premise, consequence):
     """Exigir sujeto y predicado comunes y una consecuencia reconocible."""
-    left, right = _words(fact), _words(premise)
+    left, right = _premise_words(fact), _premise_words(premise)
     if len(left) < 5 or left[:2] != right[:2]:
         return False
     suffix = []
@@ -45,13 +53,13 @@ def qualify_conditions(question, answer):
     No evalúa expedientes individuales ni sustituye el control de fondo.
     """
     text = answer["respuesta"]
-    supplied = " " + " ".join(_words(question)) + " "
+    supplied = " " + " ".join(_premise_words(question)) + " "
     if answer["estado"] == "abstencion":
         return answer, [], []
     changes, pending = [], []
     for match in _CAUSE.finditer(text):
         fact, result = match["fact"], match["result"]
-        if " " + " ".join(_words(fact)) + " " in supplied:
+        if " " + " ".join(_premise_words(fact)) + " " in supplied:
             continue
         # La atribución puede estar al cierre del párrafo, pero nunca se toma
         # de otro apartado. Con varios marcadores no se elige uno por similitud.
@@ -71,7 +79,7 @@ def qualify_conditions(question, answer):
             continue
         n, premise, conclusion = rules[0]
         # No inventar equivalencias entre importes, plazos o requisitos.
-        if (_terms(_words(fact)) - _terms(_words(premise))
+        if (_terms(_premise_words(fact)) - _terms(_premise_words(premise))
                 or re.findall(r"\d+", fact) != re.findall(r"\d+", premise)
                 or re.findall(r"\d+", result) != re.findall(r"\d+", conclusion)
                 or len(aliases) != 1 or len(rules) != 1 or _NEGATIVE.search(fact + " " + premise)
