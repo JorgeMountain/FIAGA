@@ -23,7 +23,7 @@ from .claim_values import claim_values
 from .models import StrictModel
 from .source_sufficiency import coverage_uses
 
-LINE_POLICY = 6
+LINE_POLICY = 7
 
 WRITE_LINES = """
 Cuando haya authorized_passages, usa exclusivamente esos pasajes para afirmar hechos
@@ -127,13 +127,58 @@ _SOURCE_LIMIT = re.compile(
     r"|(?:por sí sol[oa]s|pero) no documentan)\b", re.I,
 )
 
+# La negación recae en lo que informa el pasaje. No equivale a negar una
+# actuación. Las continuaciones sin sujeto exigen una cautela del mismo párrafo.
+_REPORT = r"(?:informan?|identifican?|describen?|se pronuncian? sobre)"
+_IMPERSONAL = r"se (?:formula|describe|identifica|indica|especifica|consigna)"
+_REPORT_LIMIT = re.compile(
+    rf"^(?:sin embargo, |respecto de (?:la|el) \w+ solicitad[ao], |y )?"
+    rf"(?:{_DOCUMENT} no {_REPORT}|en {_DOCUMENT} no {_IMPERSONAL})\s+", re.I,
+)
+_CONTINUATION = re.compile(
+    rf"^tampoco (?:{_IMPERSONAL} allí|{_REPORT})\s+", re.I,
+)
+# Aceptar listas de objetos y calificativos. Una explicación causal, un
+# resultado posterior o un cambio de sujeto exigen otra comprobación.
+_NEW_CLAUSE = re.compile(
+    r"[;:!?]|,(?! ni\b| del? | \w+mente y sin\b)|"
+    r"\b(?:pero|aunque|sin embargo|sino|además|ya|efectivamente|sí|consta|"
+    r"certifica|certificamos|confirmamos|por lo tanto|por lo que|en cambio|"
+    r"porque|pues|después|entonces|luego|por eso|puesto que|dado que|debido a|"
+    r"a causa de|en vista de|en consecuencia|en razón de|toda vez que)\b|"
+    r"\b(?:y|e) (?!del? |sin |\w+ble\b|(?!(?:los|las|nos|les|\w*mos)\b)\w+s\b)|"
+    rf"\bni (?!{_REPORT}\b|{_IMPERSONAL}\b|indican?\b|precisan?\b|"
+    r"(?:el|la|las|los|su|sus) [a-záéíóúüñ]+(?: (?:límite|exact[ao]s?|previst[ao]s?))?\.?$)",
+    re.I,
+)
 
-def _limitation(text):
+
+def _report_limit(prose, continuation):
+    head = _REPORT_LIMIT.match(prose)
+    if not head and continuation:
+        head = _CONTINUATION.match(prose)
+    if not head:
+        return False
+    rest = prose[head.end():]
+    if _NEW_CLAUSE.search(rest):
+        return False
+    # En una pregunta indirecta «no indica si se entregó» el verbo no prueba
+    # entrega. Fuera de la pregunta, una ejecución requiere su propia cita.
+    for clause in re.split(r",? ni ", rest, flags=re.I):
+        if re.search(r"\bse (?!identifica\b|describe\b|indica\b)\w+", clause, re.I):
+            if not re.match(rf"^(?:{_REPORT} )?si ", clause, re.I):
+                return False
+    return True
+
+
+def _limitation(text, *, continuation=False):
+    prose = " ".join(text.split()).removesuffix(";")
+    if _REPORT_LIMIT.match(prose) or _CONTINUATION.match(prose):
+        return _report_limit(prose, continuation)
     if _LIMIT.search(text):
         return True
     # _parts incluye el delimitador al final del enunciado. La oración siguiente
     # se coteja por separado, aunque el modelo haya usado punto y coma.
-    prose = " ".join(text.split()).removesuffix(";")
     prefix = _SOURCE_LIMIT.match(prose)
     if not prefix:
         return False
@@ -195,14 +240,14 @@ def _problem(text, evidence, calculation=None, *, references=None, scope=None):
     return None
 
 
-def _valid_limitation(text, evidence, references, scope):
+def _valid_limitation(text, evidence, references, scope, *, continuation=False):
     if _QUOTE.search(text):
         return False
     if scope:
         return True
     if claim_values(text):
         return limited_reference(text, evidence, references)
-    return _limitation(text)
+    return _limitation(text, continuation=continuation)
 
 
 def _matches(loc, source, citation):
@@ -295,9 +340,12 @@ class Grounding:
         if verdicts is not None and counts.keys() - expected:
             issues.append(dict(code="claim_incomplete", description=_MESSAGES["claim_incomplete"],
                                paragraph_index=None))
+        prior_limit = None
         for statement in self.statements:
             sid = statement["statement_id"]
             number = statement["paragraph_index"]
+            continuation = prior_limit == number
+            prior_limit = None
             text = statement["text"]
             refs = statement["allowed_passage_ids"]
             local = self.local.get(sid)
@@ -329,7 +377,7 @@ class Grounding:
                         reason = _problem(text, [self.passages[p] for p in selected], calculation,
                                           references=references)
                 elif (status != "limitation" or selected or not _valid_limitation(
-                    text, evidence, references, scope
+                    text, evidence, references, scope, continuation=continuation
                 )):
                     reason = "claim_unverified"
                     detail = " " + verdict["explanation"].strip()
@@ -337,6 +385,8 @@ class Grounding:
                         detail = (
                             " La cautela no pasó el control local de forma o referencias." + detail
                         )
+                elif _REPORT_LIMIT.match(" ".join(text.split())):
+                    prior_limit = number
             head = f"Párrafo {number + 1}, enunciado {sid}. "
             if reason:
                 if reason == "number_outside_lines" and document_values(
