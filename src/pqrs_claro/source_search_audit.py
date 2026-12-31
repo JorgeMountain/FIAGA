@@ -224,7 +224,9 @@ def target_document_search(request, finding, catalog, chunks, *, retrieval_error
         request.get("access_limited") or request.get("search_audit", {}).get("access_limited")
         or external_requested
     )
-    complete = not unread and not retrieval_error
+    # Un inventario vacío puede coexistir con candidatos del corpus unificado.
+    # No hay texto cotejado que permita certificar una búsqueda negativa.
+    complete = bool(inventory) and not unread and not retrieval_error
     targets = []
     for reference in references:
         matched = [
