@@ -27,8 +27,11 @@ def public_alias(master, doc):
     ).fetchone() is not None
 
 
-def load_pages(retriever, rows, *, case_id, allowed_collection_ids, input_sha, radius=0):
-    """Reautorizar antes de leer. El radio cero solo devuelve las páginas solicitadas."""
+def load_pages(retriever, rows, *, case_id, allowed_collection_ids, input_sha,
+               radius=0, survey=False):
+    """Reautorizar antes de leer. El barrido acotado exige un alias público vigente."""
+    if survey and not radius:
+        raise ValueError("El barrido requiere el control de acceso a páginas vecinas.")
     with closing(open_corpus_master(retriever.master_db, readonly=True)) as master:
         allowed = retriever._resolve_allowed_collections(master, allowed_collection_ids)
         authorized = retriever._authorize_doc_ids(
@@ -46,7 +49,8 @@ def load_pages(retriever, rows, *, case_id, allowed_collection_ids, input_sha, r
         if radius:
             # En normas cortas se puede cotejar el resto del documento. Para textos
             # extensos se conservan únicamente la página del acierto y sus vecinas.
-            budget = 96
+            budget = 256 if survey else 96
+            max_pages, max_chars = (128, 500000) if survey else (32, 120000)
             for did in dict.fromkeys(r["source_id"] for r in rows):
                 if did not in permitted:
                     continue
@@ -54,7 +58,7 @@ def load_pages(retriever, rows, *, case_id, allowed_collection_ids, input_sha, r
                     "SELECT page_count, char_count FROM document_text_meta WHERE doc_id=?",
                     (did,),
                 ).fetchone()
-                if info and info[0] <= min(budget, 32) and info[1] <= 120000:
+                if info and info[0] <= min(budget, max_pages) and info[1] <= max_chars:
                     requested.update((did, n) for n in range(1, info[0] + 1))
                     budget -= info[0]
         for did, number in sorted(requested):

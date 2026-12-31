@@ -5,6 +5,7 @@ from time import perf_counter
 from .component_search import components, merge_components
 from .directed_evidence import merge_followup, missing_query
 from .evidence_windows import expand_windows
+from .page_rescue import recover_pages
 from .passage_confidence import assess_passages
 from .source_scope import source_in_scope
 
@@ -85,5 +86,10 @@ def refine(session, request, query, rows, limit, anchor_vector):
         start = perf_counter()
         result = assess_passages(retriever, result, **auth)
         trace["confidence_ms"] = (perf_counter() - start) * 1000
+    if {"windows", "confidence", "followup"} <= options:
+        start = perf_counter()
+        result, added = recover_pages(retriever, parts or (query,), result, limit, **auth)
+        trace["rescued_pages"] = added
+        trace["rescue_ms"] = (perf_counter() - start) * 1000
     session.diagnostics.setdefault("evidence_refinement", {})[request["id"]] = trace
     return result
