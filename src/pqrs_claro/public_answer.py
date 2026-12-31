@@ -2,18 +2,18 @@
 
 from __future__ import annotations
 
-import re
 from time import perf_counter
 from typing import Literal
 
+from .citation_identity import check_attributions
 from .conditional_scope import qualify_conditions
 from .evidence_focus import focus_passages, focused_lines
-from .line_support import extend_support
+from .line_support import extend_support, masked_passage
 from .literal_ranges import materialize_with_trace, seal_ranges
 from .models import DomainError, StrictModel
 from .passage_confidence import diagnostic_eligible
 from .public_abstention import ABSTENTION_GUIDE, normalize_abstention
-from .public_support import check_lines
+from .public_support import _units, check_lines
 from .source_scope import source_in_scope
 from .targeted_citations import LineReference, numbered, repair_references
 
@@ -70,11 +70,6 @@ para su marcador. Puedes usar un mismo marcador para varios literales de la mism
 """ + "\n" + ABSTENTION_GUIDE
 
 
-def _masked(text):
-    return re.sub(r"\d{7,}", "[identificador]",
-                  re.sub(r"[\w.+%-]+@[\w.-]+", "[correo]", text))
-
-
 def public_candidates(request, rows):
     """Recibir filas originales de una sesión autorizada, antes de anonimizar o renumerar."""
     if (not request.get("case_id") or not request.get("allowed_collection_ids")
@@ -90,8 +85,7 @@ def public_candidates(request, rows):
                     or editions.setdefault(row["source_id"], edition) != edition):
                 raise DomainError("Hay pasajes repetidos o versiones incompatibles en el lote.")
             chunks.add(row["chunk_id"])
-            selected[n] = {**row, "quote": _masked(row["quote"]),
-                           "title": _masked(row["title"])[:160]}
+            selected[n] = masked_passage(row)
     return selected
 
 
@@ -124,7 +118,9 @@ def write_public_answer(request, rows, *, call, check_scope):
     times["generation_ms"] = 1000 * (perf_counter() - start)
     start = perf_counter()
     proposal, normalized = normalize_abstention(query, proposal, sealed, bounds)
-    proposal, expanded = extend_support(proposal, sealed, bounds)
+    proposal, expanded = extend_support(
+        proposal, sealed, bounds, originals={n: rows[n - 1] for n in sealed},
+    )
     original, problems, trace = materialize_with_trace(proposal, sealed, bounds)
     times["literal_ms"] = 1000 * (perf_counter() - start)
     start = perf_counter()
@@ -145,6 +141,9 @@ def write_public_answer(request, rows, *, call, check_scope):
         patch["actions"].extend(edits)
         patch["issues"].extend(issues)
         patch["answer"] = verified
+        patch["issues"].extend(check_attributions(
+            verified, sealed, _units(verified["respuesta"]),
+        ))
     times["support_ms"] = 1000 * (perf_counter() - start)
     check_scope()
     return dict(

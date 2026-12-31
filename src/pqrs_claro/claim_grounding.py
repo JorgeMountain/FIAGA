@@ -9,6 +9,7 @@ from typing import Literal
 
 from pydantic import Field
 
+from .citation_identity import attribution_issue
 from .claim_attribution import Attribution, local_attributions
 from .claim_execution import execution_shift
 from .claim_origins import (
@@ -24,7 +25,7 @@ from .claim_values import claim_values
 from .models import StrictModel
 from .source_sufficiency import coverage_uses
 
-LINE_POLICY = 7
+LINE_POLICY = 8
 
 WRITE_LINES = """
 Cuando haya authorized_passages, usa exclusivamente esos pasajes para afirmar hechos
@@ -244,6 +245,8 @@ def _problem(text, evidence, calculation=None, *, references=None, scope=None):
         required = required - {("number", p) for p in scope["periods"]}
     if required is None or not required <= values:
         return "number_outside_lines"
+    if issue := attribution_issue(text, [(p.get("locator"), p["text"]) for p in evidence]):
+        return issue
     if execution_shift(text, evidence):
         return "execution_not_established"
     return None
@@ -308,6 +311,8 @@ def _passages(record, sources):
 
 
 _MESSAGES = {
+    "wrong_act": "El acto indicado difiere del documento citado. Comprueba la edición y el acto.",
+    "wrong_article": "El artículo indicado difiere del que figura en las líneas autorizadas.",
     "execution_not_established": (
         "La cita describe una función, petición o acción prevista. Para afirmar su "
         "ejecución cita el pasaje que la acredita o conserva el alcance original."
