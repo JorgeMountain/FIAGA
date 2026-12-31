@@ -14,6 +14,7 @@ from openai import OpenAI, OpenAIError
 from pydantic import Field, StrictInt, ValidationError
 from pydantic.json_schema import SkipJsonSchema
 
+from .citation_binding import bind_reader_citations
 from .config import DEFAULT_SOURCE_SERVICE_TIER
 from .evidence_contract import apply_evidence_contract, requested_delivery_task
 from .evidence_selection import ambiguous_copy, order_candidates, order_selection, reader_fields
@@ -1102,7 +1103,10 @@ class OpenAISourceAssessor:
                 except DomainError as exc:
                     location_errors = [{"reason": "missing_requirement_basis", "message": str(exc)}]
             located = None
+            bindings = []
             if isinstance(parsed, _LocatedSourceSelection) and not location_errors:
+                if not hypotheses:
+                    parsed, bindings = bind_reader_citations(parsed, candidates_by_alias)
                 located = parsed
                 values, locations, location_errors = resolve_passages(parsed, candidates_by_alias)
                 if hypotheses:
@@ -1239,6 +1243,8 @@ class OpenAISourceAssessor:
             )
             if locations:
                 result["citation_locations"] = locations
+            if bindings:
+                result["citation_bindings"] = bindings
             if verifications is not None:
                 result["independent_verifications"] = verifications
             return result
