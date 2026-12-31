@@ -64,11 +64,11 @@ from .storage import Conflict, now
 
 SOURCE_ANALYSIS_VERSION = 43
 # Version the prompt, schema and validation policy used by a reader checkpoint.
-SOURCE_READER_POLICY_VERSION = 36
+SOURCE_READER_POLICY_VERSION = 37
 # Compatibilidad solo para visualizar resultados terminados. Una política
 # futura debe confirmar expresamente que conserva el contrato de lectura.
 _SAVED_READER_POLICIES = (
-    17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36,
+    17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37,
 )
 # Only searches whose catalog includes a bounded edition depend on this policy.
 VALIDITY_PERIOD_POLICY_VERSION = 2
@@ -368,6 +368,8 @@ class SourceService:
             **base,
             "mode": "unified_v2",
             "retriever": UNIFIED_RETRIEVER_VERSION,
+            **({"evidence_refinement": 1}
+               if getattr(self.settings, "unified_evidence_refinement", False) else {}),
             "vector_index": vectors,
             "corpus": corpus,
             "ai_planner": planner,
@@ -449,6 +451,7 @@ class SourceService:
                 input_sha=case.get("sha256"),
                 titles=titles,
                 local_session=local_session,
+                evidence_refinement=getattr(self.settings, "unified_evidence_refinement", False),
                 use_ai_planner=use_planner,
                 use_ai_reranker=use_reranker,
             )
