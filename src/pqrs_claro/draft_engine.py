@@ -1269,6 +1269,12 @@ class OpenAIDraftEngine:
         )
         return result
 
+    def write_public_answer(self, request, candidates, *, check_scope):
+        """Diagnóstico de normas públicas con la sesión vigente, sin persistencia."""
+        from .public_answer import write_public_answer
+
+        return write_public_answer(request, candidates, call=self._call, check_scope=check_scope)
+
     def check_partial(self, request, finding, draft):
         """Verify extracted paragraphs independently, without rewriting them."""
         _supports(request, finding)
