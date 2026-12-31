@@ -7,7 +7,7 @@ import unicodedata
 
 from pydantic import StrictInt
 
-from .literal_ranges import materialize_with_trace
+from .literal_ranges import materialize_with_trace, sealed_literal
 from .models import StrictModel
 from .repair_aliases import repair_aliases
 
@@ -113,6 +113,44 @@ def _problems(answer, candidates, limits):
     return out
 
 
+def _redundant_article(answer, orphan, markers, candidates, limits):
+    """Excluir un duplicado sin marcador. Nunca atribuir una frase a otro PDF."""
+    def article(item):
+        n = item["n"]
+        row = candidates[n]
+        literal = " ".join(item["cita"].split())
+        if (not sealed_literal(item, row, limits)
+                or len(literal) < 120 or not re.match(r"(?i)^artículo \d+\.", literal)
+                or "[" in literal):
+            return None
+        # Verificar tipo, número y fecha de expedición en ambos formatos de catálogo.
+        identity = re.match(
+            r"^([\w ]+? \d+)(?: de (\d{4}) \(| · )(\d{4})[-/](\d\d)[-/](\d\d)\b",
+            row.get("title") or "",
+        )
+        if not identity or identity[2] not in (None, identity[3]):
+            return None
+        return (identity[1], *identity.groups()[2:], literal, row["collection_id"],
+                row.get("category"), row.get("validity"), row["version"])
+
+    found = [item for item in answer["evidencia"] if item["n"] == orphan]
+    if len(found) != 1 or not (key := article(found[0])):
+        return None
+    linked = {item["n"] for item in answer["evidencia"]
+              if item["n"] in markers and article(item) == key}
+    if len(linked) != 1:
+        return None
+    retained = linked.pop()
+    remaining = [item for item in answer["evidencia"] if item["n"] != orphan]
+    updated = {**answer, "evidencia": remaining}
+    if _problems(updated, candidates, limits):
+        return None
+    # Conservar en la traza el alias omitido y el único respaldo ya enlazado.
+    return dict(answer=updated, issues=[], locations=[], called=False, actions=[
+        dict(code="unlinked_duplicate_article", n=orphan, retained=retained),
+    ])
+
+
 def repair_references(question, answer, candidates, limits, call, *, issues=(), legacy=False):
     """Una oportunidad de localizar soportes sin tocar los hechos ni las citas válidas.
 
@@ -146,6 +184,11 @@ def repair_references(question, answer, candidates, limits, call, *, issues=(), 
     markers = _markers(text)
     missing = set(targets) - markers
     if missing:
+        if (not legacy and markers and answer["estado"] != "abstencion"
+                and len(pending) == 1 and pending[0]["code"] == "missing_marker"):
+            duplicate = _redundant_article(answer, targets[0], markers, candidates, limits)
+            if duplicate:
+                return duplicate
         # Si puede haber más de una atribución no inferir dónde iría el marcador.
         if markers or len(targets) != 1 or answer["estado"] == "abstencion":
             return result

@@ -11,9 +11,15 @@ import re
 _MARK = re.compile(r"\[([1-9][0-9]{0,4})\]")
 _STOP = re.compile(r"""[.!?][»”’"')\]]*$""")
 _EXCEPTION = re.compile(
-    r"^(?:salvo|excepto|a menos que|a excepci[oó]n|sin embargo|no obstante|"
+    r"^(?:par[aá]grafo(?:\s+\d+[°º]?)?[.:]\s*)?"
+    r"(?:salvo|excepto|a menos que|a excepci[oó]n|sin embargo|no obstante|"
     r"se except[uú]a[n]?|se excluye[n]?|siempre que|a condici[oó]n de|"
+    r"s[oó]lo si|[uú]nicamente si|cuando excepcionalmente|con excepci[oó]n de|"
     r"lo anterior no|esta (?:regla|disposici[oó]n) no)\b", re.I,
+)
+_RESTRICTED_PARAGRAPH = re.compile(
+    r"^par[aá]grafo(?:\s+\d+[°º]?)?[.:]\s*"
+    r"(?:s[oó]lo|[uú]nicamente|en ning[uú]n(?: caso|a circunstancia))\b", re.I,
 )
 _HEADING = re.compile(r"^(?:art[ií]culo|cap[ií]tulo|t[ií]tulo)\s+(?:\d|[IVXL]+\b)", re.I)
 _DANGLING = re.compile(
@@ -94,7 +100,7 @@ def _metadata_ok(row, lines):
 
 def _joined(left, right):
     """Incluir las restricciones aunque se hayan separado con un punto."""
-    if _EXCEPTION.match(right):
+    if _EXCEPTION.match(right) or _RESTRICTED_PARAGRAPH.match(right):
         return True
     if _STOP.search(left):
         return False
@@ -122,7 +128,97 @@ def _complete(lines, start, end):
     return start, end
 
 
-def _range(item, row, limits):
+def _clean_sealed(n, row, limits):
+    """Exigir una ventana pública íntegra para resolver incidencias sin otro lector."""
+    if not isinstance(row, dict) or _SEAL not in row or not isinstance(row.get("quote"), str):
+        return False
+    if not _metadata_ok(row, row["quote"].splitlines(True)):
+        return False
+    proof = (row.get("retrieval_metadata") or {}).get("passage_confidence") or {}
+    return (row[_SEAL] == _digest(n, row, limits)
+            and proof.get("status") == "clean" and proof.get("public_norm") is True
+            and proof.get("literal") is True and not row.get("case_id")
+            and bool(row.get("collection_id")) and bool(row.get("extraction_revision")))
+
+
+def _web_list(lines, first):
+    # «www.» al comienzo de una ruta de navegación no es una palabra partida.
+    # Conservar la ruta, la oración introductoria completa y las viñetas.
+    if not re.match(r"^(?:www\.|https?://)[\w.-]+\.\w+", lines[0].strip()):
+        return False
+    prefix = " ".join("".join(lines[:first - 1]).split())
+    return (bool(re.search(r"[.!?] [A-ZÁÉÍÓÚÑ][^.!?]{12,}:$", prefix))
+            and bool(re.match(r"^[-•]\s+[A-ZÁÉÍÓÚÑ]", lines[first - 1].strip())))
+
+
+def _page_boundary(row, candidates, limits, same):
+    """Cotejar el fin de la unidad contra otra vista completa ya mostrada."""
+    for n, page in candidates.items():
+        if (not _clean_sealed(n, page, limits) or not same(page) or page["line_start"] != 1
+                or page["page"] != row["page"]
+                or page["retrieval_metadata"].get("window_kind") != "same_page"):
+            continue
+        lines = page["quote"].split("\n")
+        bounds = _window(page, n, limits)
+        if (not isinstance(bounds, (tuple, list)) or not all(map(_valid, bounds))
+                or tuple(bounds) != (1, len(lines))
+                or row["line_end"] != len(lines) - 1
+                or "\n".join(lines[row["line_start"] - 1:-1]) != row["quote"]):
+            continue
+        # La única línea restante debe ser un pie con número de página.
+        parts = re.split(r"\s{2,}", lines[-1].strip())
+        if (len(parts) in (2, 3) and parts[1] == str(row["page"])
+                and (row.get("title") or "").startswith(parts[0])
+                and (len(parts) == 2 or re.fullmatch(r"[A-Z]{2,} - [\w ]{1,60}", parts[2]))):
+            return n
+    return None
+
+
+def _continuation(n, row, literal, answer, candidates, limits):
+    """Comprobar la continuación sin mezclar textos ni generar una cita nueva."""
+    if not _clean_sealed(n, row, limits) or not _HEADING.match(literal.strip()):
+        return None
+    entries = [line.strip() for line in literal.splitlines() if re.match(r"^\s*[a-z]\)", line)]
+    if (not entries or len(entries) >= 26
+            or not literal.rstrip().endswith(entries[-1])
+            or any(not re.fullmatch(rf"{letter}\)\s+.+;", entry)
+                   for letter, entry in zip("abcdefghijklmnopqrstuvwxyz", entries))):
+        return None
+    # El propio redactor debe haber vinculado la misma afirmación a ambos pasajes.
+    pairs = re.findall(rf"\[{n}\]\[([1-9][0-9]{{0,4}})\]", answer["respuesta"])
+    if len(set(pairs)) != 1 or len(pairs) != answer["respuesta"].count(f"[{n}]"):
+        return None
+    other = int(pairs[0])
+    following = candidates.get(other)
+    identity = ("document_id", "source_id", "version", "sha256", "extraction_revision",
+                "collection_id", "title", "category", "validity")
+
+    def same(candidate):
+        return all(row.get(k) == candidate.get(k) for k in identity)
+
+    if (not _clean_sealed(other, following, limits) or not same(following)
+            or following["page"] != row["page"] + 1 or following["line_start"] != 1):
+        return None
+    witness = _page_boundary(row, candidates, limits, same)
+    if witness is None:
+        return None
+    for item in answer["evidencia"]:
+        if not isinstance(item, dict) or item.get("n") != other or not _valid(item["n"]):
+            continue
+        result, error = _range(item, following, limits)
+        if error or result[1]["inicio"] != 1:
+            continue
+        lines = result[0].splitlines()
+        # Puede preceder al literal una cabecera centrada, también dentro de la cita.
+        if lines and re.match(r"^ {8,}[A-ZÁÉÍÓÚÑ][\w ]{2,100}$", lines[0]):
+            lines.pop(0)
+        next_letter = chr(ord("a") + len(entries))
+        if re.match(rf"{next_letter}\)[ \t]+[^;.!?\r\n]+\.", "\n".join(lines).strip()):
+            return dict(continued_by=other, boundary_witness=witness)
+    return None
+
+
+def _range(item, row, limits, *, context=None):
     n, first, last = item["n"], item.get("inicio"), item.get("fin")
     if not isinstance(row, dict) or not isinstance(row.get("quote"), str):
         return None, "invalid_metadata"
@@ -145,15 +241,25 @@ def _range(item, row, limits):
     while not lines[last - 1].strip():
         last -= 1
     start, end = _complete(lines, first, last)
-    if (start < window[0] or end > window[1]
-            or _DANGLING.search(lines[end - 1].strip())
-            or (start == 1 and row["line_start"] > 1 and (
-                _EXCEPTION.match(lines[0].strip()) or lines[0].strip()[:1].islower()
-            ))):
+    if start < window[0] or end > window[1]:
         return None, "incomplete_context"
+    if start == 1 and row["line_start"] > 1:
+        first_line = lines[0].strip()
+        if _EXCEPTION.match(first_line) or _RESTRICTED_PARAGRAPH.match(first_line):
+            return None, "incomplete_context"
+        if first_line[:1].islower() and not (
+            _web_list(lines, first) and _clean_sealed(n, row, limits)
+        ):
+            return None, "incomplete_context"
     literal = "".join(lines[start - 1:end])
     if len(literal) > 10000:
         return None, "passage_too_long"
+    continuation = None
+    if _DANGLING.search(lines[end - 1].strip()):
+        if context and literal.rstrip().endswith(";"):
+            continuation = _continuation(n, row, literal, *context, limits)
+        if not continuation:
+            return None, "incomplete_context"
     info = {key: row[key] for key in ("chunk_id", "source_id", "document_id", "version",
                                       "sha256", "page", "needs_review")}
     info.update(n=n, inicio=start, fin=end, line_start=row["line_start"] + start - 1,
@@ -161,7 +267,21 @@ def _range(item, row, limits):
                 extraction_revision=row.get("extraction_revision"),
                 selected_start=item["inicio"], selected_end=item["fin"],
                 quote_sha256=hashlib.sha256(literal.encode()).hexdigest())
+    if continuation:
+        info.update(continuation)
     return (literal, info), None
+
+
+def sealed_literal(item, row, limits):
+    """Comprobar también los límites de un texto ya materializado antes de excluirlo."""
+    n, quote = item["n"], item["cita"]
+    if not _clean_sealed(n, row, limits) or not quote or row["quote"].count(quote) != 1:
+        return False
+    prefix = row["quote"].partition(quote)[0]
+    start = len(prefix.splitlines()) + 1
+    ref = dict(n=n, inicio=start, fin=start + len(quote.splitlines()) - 1)
+    result, error = _range(ref, row, limits)
+    return error is None and result[0] == quote
 
 
 def materialize_with_trace(answer, candidates, limits=None):
@@ -192,7 +312,7 @@ def materialize_with_trace(answer, candidates, limits=None):
         selected.add(n)
         if n not in markers:
             report(n, "missing_marker")
-        result, error = _range(item, candidates[n], limits)
+        result, error = _range(item, candidates[n], limits, context=(answer, candidates))
         if error:
             report(n, error)
             continue
