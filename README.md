@@ -53,6 +53,8 @@ Cuando están disponibles las bases del [corpus unificado](docs/arquitectura/ARQ
 
 Al preparar una respuesta, FIAGA [consulta automáticamente SECOP II](docs/integraciones/SECOP_AUTOMATICO.md) cuando la petición o la evidencia lo requiere. El seguimiento de cada consulta aparece en Fuentes. Una referencia ambigua queda pendiente de verificación.
 
+En **Fuentes y redacción**, el **Mapa documental del expediente** permite cotejar los anexos de la petición con los adjuntos vigentes. Distingue referencias explícitas y coincidencias temáticas. Si una comunicación niega un consecutivo que figura en otro encabezado o notificación, la alerta enlaza las páginas y señala las líneas para revisión humana. El gestor debe comprobar la identidad de los oficios antes de usar esa información. El mapa no modifica citas, respuestas ni pendientes. Un anexo sin vincular puede estar disponible con otro nombre.
+
 Al revisar los pendientes, FIAGA distingue entre facilitar el acceso a un servicio, hacer una inspección interna y entregar documentos. Si se piden varias actuaciones, conserva las obligaciones de cada una. Una entrega condicionada requiere comprobar la condición. Cuando cada inciso ya tiene una comprobación específica abierta, FIAGA conserva esas tareas y registra por qué omite el aviso genérico de búsqueda. La consolidación no cierra el trámite.
 El [gestor de anexos](docs/flujos/GESTOR_ANEXOS.md) propone originales, inventarios SECOP II para entrega, cuadros de evidencia e informes comparativos por punto. El administrador revisa la selección antes de descargar el oficio y sus anexos numerados en un ZIP.
 

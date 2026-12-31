@@ -10,6 +10,7 @@ from uuid import uuid4
 from langgraph.checkpoint.sqlite import SqliteSaver
 
 from .config import MAX_SOURCE_CONCURRENCY, Settings
+from .dossier_map import prepare_document_map
 from .evidence_contract import apply_evidence_contract, catalog_audit, group_checks
 from .performance_metrics import operation, submit_context, track_case
 from .ra_parallel import MAX_PARALLEL_SEARCHES, ParallelSearch
@@ -795,9 +796,9 @@ class SourceService:
         with self.library.lock:
             case = self.cases.get(case_id)
             run = self.library.latest_run(case_id, compact=compact)
-            return self._checked_map(case, run, _catalog)
+            return self._checked_map(case, run, _catalog, include_document_map=not compact)
 
-    def _checked_map(self, case, run, _catalog=None):
+    def _checked_map(self, case, run, _catalog=None, *, include_document_map=True):
         case_id = case["id"]
         # A caller already holding library.lock may share this exact read within
         # one validation. Nothing is cached across requests or changes of scope.
@@ -869,8 +870,14 @@ class SourceService:
         if not stale and run.get("index_generation"):
             stale = run["index_generation"] != self._generation(case_id)
         stale = stale or not _matches_reader(run, self.reader_policy(), viewing_saved=True)
+        # La revisión de adjuntos también funciona para lecturas vigentes guardadas antes
+        # de incorporar el mapa. No se inyecta en la ejecución ni se envía al lector.
+        document_map = None
+        if include_document_map and not stale and run["status"] == "ready":
+            document_map = prepare_document_map(case, self.library, catalog)
         return {
             **run,
+            **({"document_map": document_map} if document_map else {}),
             "secop_eligible": secop_eligible,
             "status": "stale" if stale and run["status"] != "running" else run["status"],
             "stale": stale,

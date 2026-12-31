@@ -147,6 +147,8 @@ class PoolAdminReview:
                 )
             snapshot = dict(
                 text="\n\n".join(b["text"] for b in workspace["blocks"]),
+                **({"document_map": source_map["document_map"]}
+                   if source_map.get("document_map") and not source_map.get("stale") else {}),
                 letter={
                     "blocks": workspace["blocks"],
                     "letterhead": workspace["letterhead"],
