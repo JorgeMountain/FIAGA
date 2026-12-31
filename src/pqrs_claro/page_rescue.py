@@ -53,7 +53,7 @@ def _replaceable(row):
                         for flag in ("fragment_review", "page_review", "extraction_risk")))
 
 
-def _rank(pattern, bodies, selected):
+def _rank(pattern, bodies, selected, *, gaps=False):
     """Favorecer conceptos distintivos cercanos y el encabezado del artículo buscado."""
     matches = {key: list(pattern.finditer(text)) for key, text in bodies.items()}
     counts = Counter(t for ms in matches.values() for t in {m[0] for m in ms})
@@ -71,6 +71,9 @@ def _rank(pattern, bodies, selected):
         return sum(weight.get(t, 0) for t in terms)
 
     baseline = max((score(hit) for group in covered.values() for hit in group), default=0)
+    if gaps:
+        relevance = {did: max(map(len, sets)) for did, sets in covered.items()}
+        leader = max(relevance.values(), default=0)
     for key, found in matches.items():
         did = key[0]
         if (articles and did not in articles) or len(found) < 2:
@@ -93,13 +96,28 @@ def _rank(pattern, bodies, selected):
                 best, center, terms = total, (match.start() + found[left].start()) // 2, set(recent)
         if len(terms) < 2 or best < 4 or any(terms <= prior for prior in covered[did]):
             continue
-        if (len(terms) < 3 and not articles) or 3 * best < 2 * baseline:
+        if gaps:
+            # Una misma palabra en otra norma no completa el apartado. Medir
+            # novedades frente al conjunto del ejemplar, no al primer resultado.
+            prior = set().union(*covered[did])
+            new = terms - prior
+            nearby = any(r["source_id"] == did and abs(r["page"] - key[1]) <= 1
+                         for r in selected)
+            # Exigir un ancla del apartado en ese ejemplar. Una página vecina
+            # puede reunir por primera vez dos condiciones antes separadas.
+            if (relevance.get(did, 0) < max(2, leader - 1)
+                    or not terms & prior or len(terms) < 3
+                    or (not new and (not nearby or len(terms) < 4))
+                    or (not nearby and len(new) < 2)):
+                continue
+            best += 3 * score(new) + 6 * nearby + relevance[did]
+        elif (len(terms) < 3 and not articles) or 3 * best < 2 * baseline:
             continue
         number = bodies[key].count("\n", 0, center) + 1
         yield best, key, number
 
 
-def recover_pages(retriever, parts, rows, limit, **auth):
+def recover_pages(retriever, parts, rows, limit, *, gaps=False, **auth):
     """Hasta dos ventanas más. Mantener cabecera, controles, anclas y el límite global."""
     limit = max(0, limit)
     out = list(rows[:limit])
@@ -158,11 +176,11 @@ def recover_pages(retriever, parts, rows, limit, **auth):
         head = "\n".join(bodies[did, n + 1].splitlines()[:16])
         if any(len(set(p.findall(head))) >= 2 for p in patterns):
             continuation.append((100, (did, n + 1), 1))
-    ranked = [sorted(_rank(p, bodies, out), reverse=True) for p in patterns]
+    ranked = [sorted(_rank(p, bodies, out, gaps=gaps), reverse=True) for p in patterns]
     proposed, seen = [], {row["chunk_id"] for row in out}
     if continuation:
         ranked.insert(0, continuation)
-    for rank in range(2):
+    for rank in range(1 if gaps else 2):
         for choices in ranked:
             if len(proposed) >= 2:
                 break

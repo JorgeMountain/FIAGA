@@ -7,6 +7,7 @@ from .directed_evidence import merge_followup, missing_query
 from .evidence_windows import expand_windows
 from .page_rescue import recover_pages
 from .passage_confidence import assess_passages
+from .post_confidence import supplement
 from .source_scope import source_in_scope
 
 OPTIONS = frozenset({"components", "windows", "confidence", "followup"})
@@ -90,6 +91,15 @@ def refine(session, request, query, rows, limit, anchor_vector):
         start = perf_counter()
         result, added = recover_pages(retriever, parts or (query,), result, limit, **auth)
         trace["rescued_pages"] = added
+        if request.get("public_norm_only") is True:
+            post = trace["post_confidence"] = {}
+            before = perf_counter()
+            trace["post_lookup_ms"] = 0
+            result = supplement(retriever, query, parts, result, limit, auth,
+                                lambda focus: search(focus, "post_lookup_ms"), post)
+            post["ms"] = (perf_counter() - before) * 1000
+            trace["rescued_pages"] += sum(r["via"] == "page" for r in post["added"])
+            trace["followups"] += post["lookups"]
         trace["rescue_ms"] = (perf_counter() - start) * 1000
     session.diagnostics.setdefault("evidence_refinement", {})[request["id"]] = trace
     return result
