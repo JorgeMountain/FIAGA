@@ -43,8 +43,10 @@ def test_native_api_extracts_original_even_when_provider_does_not_send_text(allo
 
 def test_empty_selection_does_not_manufacture_source():
     call = Mock(side_effect=[dict(estado="abstencion", respuesta="No consta.", evidencia=[]),
-                             supported(verdict="limite")])
+                             dict(afirma_hecho_o_regla=False, explica_limite=True,
+                                  identifica_soporte_faltante=False)])
     r = write_public_answer(REQUEST, ITEMS, check_scope=lambda: None, call=call)
+    assert r["issues"] == [dict(n=0, code="incomplete_abstention")]
     assert r["eligible_count"] == 0 and not r["locations"]
     assert call.call_args_list[0].args[1]["pasajes"] == []
 

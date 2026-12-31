@@ -3,7 +3,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from pqrs_claro.public_support import LineCheck, LineRecheck, check_lines
+from pqrs_claro.public_support import LineCheck, LineRecheck, ReserveCheck, check_lines
 
 
 def draft(text="Se puede pedir [3]. El plazo es 90 días [5]."):
@@ -74,11 +74,18 @@ def test_several_markers_and_uncited_factual_tail():
     assert log[0]["aliases"] == [3, 5]
 
 
-def test_only_limit_may_have_no_evidence():
+@pytest.mark.parametrize("fact,limit,record,blocked", [
+    (False, True, True, False), (True, True, True, True),
+    (False, False, True, True), (False, True, False, True),
+])
+def test_only_limit_may_have_no_evidence(fact, limit, record, blocked):
     src = dict(estado="abstencion", respuesta="Falta constancia del trámite.", evidencia=[])
-    for v, blocked in [(("limite", ""), False), (OK, True), (ERROR, True)]:
-        result, pending, _, _ = check_lines("Consulta", src, Mock(return_value=verdict(v)))
-        assert bool(pending) == blocked and result == src
+    call = Mock(return_value=dict(afirma_hecho_o_regla=fact, explica_limite=limit,
+                                  identifica_soporte_faltante=record))
+    result, pending, _, _ = check_lines("Consulta", src, call)
+    assert bool(pending) == blocked and result == src
+    assert call.call_args.args[2] is ReserveCheck
+    assert check_lines("Consulta", dict(src, estado="completa"), call)[1]
 
 
 def test_empty_unlinked_marker_does_not_reach_provider():
