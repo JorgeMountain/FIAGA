@@ -4,6 +4,7 @@ import logging
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import ExitStack
 from copy import deepcopy
 from uuid import uuid4
 
@@ -15,7 +16,6 @@ from .evidence_contract import apply_evidence_contract, catalog_audit, group_che
 from .performance_metrics import operation, submit_context, track_case
 from .ra_parallel import MAX_PARALLEL_SEARCHES, ParallelSearch
 from .ra_titles import search_titles
-from .reading_budget import choose
 from .request_intent import classify_request_intent
 from .secop_listing import confirmed_receipt
 from .secop_preparation import (
@@ -61,14 +61,15 @@ from .source_semantic import (
 )
 from .source_validity import effective_case_reference_date
 from .storage import Conflict, now
+from .visual_review import prepare_for_reader, reader_verifier
 
 SOURCE_ANALYSIS_VERSION = 43
 # Version the prompt, schema and validation policy used by a reader checkpoint.
-SOURCE_READER_POLICY_VERSION = 37
+SOURCE_READER_POLICY_VERSION = 38
 # Compatibilidad solo para visualizar resultados terminados. Una política
 # futura debe confirmar expresamente que conserva el contrato de lectura.
 _SAVED_READER_POLICIES = (
-    17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37,
+    17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38,
 )
 # Only searches whose catalog includes a bounded edition depend on this policy.
 VALIDITY_PERIOD_POLICY_VERSION = 2
@@ -1421,7 +1422,7 @@ class SourceService:
     ):
         started = started or time.monotonic()
         owned_assessor = None
-        owned_ocr_verifier = None
+        readers = ExitStack()
         search = None
         secop = None
         case_id = case["id"]
@@ -1460,23 +1461,7 @@ class SourceService:
                     provenance_checker=getattr(self.library, "provenance_receipt", None),
                     **assessment_options(self.settings),
                 )
-            ocr_verifier = self.ocr_verifier
-            if (
-                ocr_verifier is None
-                and getattr(self.settings, "ocr_vision_verify", False)
-                and self.settings.api_key
-                and self.assessor is None
-            ):
-                from .ocr_vision_verifier import OcrVisionVerifier
-
-                owned_ocr_verifier = ocr_verifier = OcrVisionVerifier(
-                    self.settings.api_key,
-                    self.settings.resolved_fast_model,
-                    self.settings.data_dir,
-                    self.library,
-                    service_tier=self.settings.general_service_tier,
-                    reasoning_effort=self.settings.auxiliary_reasoning_effort,
-                )
+            ocr_verifier = readers.enter_context(reader_verifier(self))
             check_scope()
             catalog = [s for s in catalog
                        if s.get("sha256") != case["sha256"] and not is_constancia(s)]
@@ -1563,12 +1548,11 @@ class SourceService:
                 # La detección se apoya en todos los indicios cotejables y solapa la red
                 # con la lectura visual. Un hallazgo ambiguo no acredita el contrato.
                 secop.discover(request, selected, followup)
-                if owned_assessor is not None and self.uses_unified_retrieval:
-                    selected = choose(request, selected, followup=bool(followup))
-                if ocr_verifier is not None and any(c.get("needs_review") for c in selected):
-                    with operation("sources.ocr_vision_verify", request_id=request["id"]):
-                        selected = ocr_verifier.verify_candidates(case_id, selected)
-                    check_scope()
+                selected = prepare_for_reader(
+                    search, request, selected, ocr_verifier, check_scope,
+                    case_id=case_id, followup=bool(followup),
+                    budget=owned_assessor is not None and self.uses_unified_retrieval,
+                )
                 if not followup:
                     run.setdefault("first_local_ms", round((time.monotonic() - started) * 1000))
                 return selected
@@ -1727,8 +1711,7 @@ class SourceService:
                 secop.close()
             if search is not None and hasattr(search, "close"):
                 search.close()
-            if owned_ocr_verifier is not None:
-                owned_ocr_verifier.close()
+            readers.close()
             if owned_assessor is not None:
                 owned_assessor.close()
 
