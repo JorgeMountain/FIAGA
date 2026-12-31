@@ -8,9 +8,12 @@ from typing import Literal
 
 from .conditional_scope import qualify_conditions
 from .evidence_focus import focus_passages, focused_lines
+from .line_support import extend_support
 from .literal_ranges import materialize_with_trace, seal_ranges
 from .models import DomainError, StrictModel
 from .passage_confidence import diagnostic_eligible
+from .public_abstention import ABSTENTION_GUIDE, normalize_abstention
+from .public_support import check_lines
 from .source_scope import source_in_scope
 from .targeted_citations import LineReference, numbered, repair_references
 
@@ -48,7 +51,14 @@ evidencia. Sin pasajes pertinentes devuelve evidencia vacía y no inventes refer
 Revisa que todos los marcadores se usen en la respuesta. Si dos pasajes repiten el mismo
 texto, cita el de la versión y el apartado pertinentes. Si una enumeración pasa a otra
 página, enlaza los dos fragmentos por separado. Estado completa, parcial o abstencion.
-"""
+
+El revisor recibirá solo las líneas citadas. Usa un marcador por afirmación o por grupo
+con el mismo sustento. Si una frase necesita líneas separadas del mismo pasaje, incluye
+ambos rangos. Cuando una consulta compare procedimientos, indica a quién se solicita cada
+uno en el caso ordinario y cuándo cambia esa autoridad. No apliques la excepción por la
+mera presencia de una persona, cargo o entidad en otra función. Distingue la disposición
+modificada y el acto modificatorio. Explicita las alternativas que admite el texto.
+""" + "\n" + ABSTENTION_GUIDE
 
 
 def _masked(text):
@@ -104,10 +114,13 @@ def write_public_answer(request, rows, *, call, check_scope):
     proposal = checked(WRITE, payload, PublicAnswer)
     times["generation_ms"] = 1000 * (perf_counter() - start)
     start = perf_counter()
+    proposal, normalized = normalize_abstention(query, proposal, sealed, bounds)
+    proposal, expanded = extend_support(proposal, sealed, bounds)
     original, problems, trace = materialize_with_trace(proposal, sealed, bounds)
     times["literal_ms"] = 1000 * (perf_counter() - start)
     start = perf_counter()
     patch = repair_references(query, original, sealed, bounds, checked, issues=problems)
+    patch["actions"] = normalized + expanded + patch["actions"]
     times["repair_ms"] = 1000 * (perf_counter() - start)
     start = perf_counter()
     if not patch["issues"]:
@@ -116,8 +129,17 @@ def write_public_answer(request, rows, *, call, check_scope):
         patch["actions"].extend(edits)
         patch["issues"].extend(pending)
     times["conditions_ms"] = 1000 * (perf_counter() - start)
+    start = perf_counter()
+    before_check, support = patch["answer"], []
+    if not patch["issues"]:
+        verified, issues, edits, support = check_lines(query, before_check, checked)
+        patch["actions"].extend(edits)
+        patch["issues"].extend(issues)
+        patch["answer"] = verified
+    times["support_ms"] = 1000 * (perf_counter() - start)
     check_scope()
     return dict(
+        before_check=before_check, support=support,
         answer=patch["answer"], issues=patch["issues"], locations=trace + patch["locations"],
         actions=patch["actions"], repair_called=patch["called"],
         initial=original, initial_issues=problems, windows=bounds, timings=times,
