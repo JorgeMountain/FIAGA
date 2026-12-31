@@ -123,7 +123,9 @@ def create_app(
         source_extractor = PDFExtractor(source_ocr)
     corpus = None
     if settings.effective_retrieval_mode == "unified_v2":
-        corpus = UnifiedCorpusBridge(settings.resolved_corpus_dir)
+        corpus = UnifiedCorpusBridge(
+            settings.resolved_corpus_dir, library_data_dir=settings.data_dir,
+        )
         if settings.retrieval_mode == "unified_v2" and not corpus.is_ready():
             raise DomainError(
                 "El modo unified_v2 requiere corpus_master.sqlite y corpus_text.sqlite "
