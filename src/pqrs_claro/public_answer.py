@@ -6,6 +6,7 @@ import re
 from time import perf_counter
 from typing import Literal
 
+from .conditional_scope import qualify_conditions
 from .evidence_focus import focus_passages, focused_lines
 from .literal_ranges import materialize_with_trace, seal_ranges
 from .models import DomainError, StrictModel
@@ -29,6 +30,12 @@ el documento lo permita. No omitas negaciones, excepciones, fechas, condiciones 
 Si falta respaldo, explica qué falta y qué constancia permitiría verificarlo. La falta de
 soporte no prueba que el hecho no ocurrió. Distingue la solicitud de la actuación cumplida.
 
+Comprueba la condición que activa cada excepción. Distingue funciones, etapas y sujetos,
+aunque se trate de la misma persona. Si la pregunta no acredita esa condición, explica la
+regla general y formula la excepción con «si», sin dar por cumplida su premisa. No deduzcas
+obligatoriedad, exclusión ni incompatibilidad solo a partir del orden de un procedimiento.
+Distingue «el documento lo contradice» de «el pasaje no permite confirmarlo».
+
 Cada pasaje es [n, título, página, texto con líneas numeradas]. Los números al inicio de
 las líneas son locales a ese pasaje. El título orienta pero no prueba el contenido.
 En respuesta presenta un borrador conciso y completo. Después de cada afirmación incluye
@@ -38,7 +45,9 @@ la regla completa en ese mismo pasaje. Puedes seleccionar varios rangos por marc
 No transcribas citas en evidencia. Comprueba que el documento y las líneas respaldan lo
 atribuido y conserva las limitaciones. No incluyas alias sin marcador ni marcadores sin
 evidencia. Sin pasajes pertinentes devuelve evidencia vacía y no inventes referencias.
-Estado completa, parcial o abstencion.
+Revisa que todos los marcadores se usen en la respuesta. Si dos pasajes repiten el mismo
+texto, cita el de la versión y el apartado pertinentes. Si una enumeración pasa a otra
+página, enlaza los dos fragmentos por separado. Estado completa, parcial o abstencion.
 """
 
 
@@ -100,6 +109,13 @@ def write_public_answer(request, rows, *, call, check_scope):
     start = perf_counter()
     patch = repair_references(query, original, sealed, bounds, checked, issues=problems)
     times["repair_ms"] = 1000 * (perf_counter() - start)
+    start = perf_counter()
+    if not patch["issues"]:
+        answer, edits, pending = qualify_conditions(query, patch["answer"])
+        patch["answer"] = answer
+        patch["actions"].extend(edits)
+        patch["issues"].extend(pending)
+    times["conditions_ms"] = 1000 * (perf_counter() - start)
     check_scope()
     return dict(
         answer=patch["answer"], issues=patch["issues"], locations=trace + patch["locations"],
