@@ -14,7 +14,7 @@ _FLAGS = ("identity_conflict", "review_only", "partial_extract", "row_example",
           "mention_only", "locator_only", "is_external_case_antecedent", "origin_case_id")
 
 
-def _localized_warning(master, text, doc):
+def _warning_scope(master, text, doc):
     """La página nativa limpia se trata aparte solo si el inventario está completo."""
     key = (doc["doc_id"], doc["sha256"], doc["extractor_version"])
     record = master.execute(
@@ -23,7 +23,7 @@ def _localized_warning(master, text, doc):
         (*key, doc["extract_status"]),
     ).fetchone()
     if not record or not record[0]:
-        return False
+        return "unresolved"
     count, first, last, alerts = text.execute(
         """SELECT count(*), min(p.page_no), max(p.page_no), sum(p.needs_review)
            FROM document_pages p JOIN document_text_meta m USING(doc_id)
@@ -31,26 +31,30 @@ def _localized_warning(master, text, doc):
              AND m.any_page_needs_review=1 AND m.page_count=?""",
         (*key, record[0]),
     ).fetchone()
-    return count == last == record[0] and first == 1 and 0 < alerts < count
+    if count != last or count != record[0] or first != 1 or not alerts:
+        return "unresolved"
+    return "some_pages" if 0 < alerts < count else "all_pages"
 
 
-def _segments_ok(db, row, unit):
+def _window_warnings(db, row):
+    """Una ventana no puede borrar la alerta de un segmento al perder el ID de unidad."""
+    if db is None:
+        return []
+    start, end = row["line_start"], row["line_end"]
+    return [(max(start, a), min(end, b)) for a, b in db.execute(
+        """SELECT DISTINCT s.line_start, s.line_end
+           FROM norm_units u JOIN norm_unit_segments s USING(unit_id)
+           JOIN norm_documents d USING(doc_id)
+           WHERE u.doc_id=? AND d.sha256=? AND d.version=? AND s.page=?
+             AND s.line_end>=? AND s.line_start<=?
+             AND (s.needs_review=1 OR s.method!='native' OR s.source_id!=u.doc_id)
+           ORDER BY s.line_start, s.line_end""",
+        (row["source_id"], row["sha256"], row["version"], row["page"], start, end),
+    )]
+
+
+def _unit_ok(db, row, unit):
     """Cotejar los segmentos citados de una unidad que puede abarcar varias páginas."""
-    if unit is None:
-        # Una ventana ya no lleva el identificador del artículo original. El cambio
-        # de granularidad no puede borrar una alerta dentro de las líneas visibles.
-        if db is None:
-            return True
-        return db.execute(
-            """SELECT 1 FROM norm_units u JOIN norm_unit_segments s USING(unit_id)
-               JOIN norm_documents d USING(doc_id)
-               WHERE u.doc_id=? AND d.sha256=? AND d.version=? AND s.page=?
-                 AND s.line_end>=? AND s.line_start<=?
-                 AND (s.needs_review=1 OR s.method!='native' OR s.source_id!=u.doc_id)
-               LIMIT 1""",
-            (row["source_id"], row["sha256"], row["version"], row["page"],
-             row["line_start"], row["line_end"]),
-        ).fetchone() is None
     if db is None:
         return False
     expected = row["line_start"]
@@ -75,7 +79,8 @@ def _segments_ok(db, row, unit):
     return expected == end + 1 and "\n".join("".join(texts).splitlines()) == row["quote"]
 
 
-def _confidence(row, doc, page, norms, public, localized):
+def _confidence(row, doc, page, norms, public, scope):
+    localized = scope == "some_pages"
     meta = row.get("retrieval_metadata") or {}
     start, end = row.get("line_start"), row.get("line_end")
     quote = row.get("quote") or ""
@@ -88,29 +93,73 @@ def _confidence(row, doc, page, norms, public, localized):
     )
     document_review = bool(doc["needs_review"] or page.get("any_page_needs_review"))
     page_review = bool(page.get("needs_review", True))
-    extraction_risk = (
-        not literal or "\ufffd" in quote or "\x00" in quote
-        or page.get("method") != "native" or row.get("method") != "native"
-        or page.get("char_count") != len(page.get("literal_text", ""))
-        or page.get("line_count") != len(lines)
-        or row.get("extraction_status") != doc["extract_status"]
-        or doc["extract_status"] not in {"ready", "partial"}
-        or (doc["extract_status"] == "partial" and not localized)
-        or not page.get("extractor_version")
-        or page["extractor_version"] != doc["extractor_version"]
-        or page.get("sha256") != doc["sha256"] or meta.get("partial_extract") is True
-        or not row.get("extraction_revision")
-        or (not unit and row["extraction_revision"] != doc["extractor_version"])
-    )
+    # Cada motivo se liga a la huella del pasaje. Los intervalos son absolutos y
+    # se limitan a lo observado, sin afirmar que el resto de la página esté libre.
+    reasons, ranges = [], []
+
+    def alert(reason, first=start, last=end):
+        if reason not in reasons:
+            reasons.append(reason)
+        if type(first) is int and type(last) is int and 1 <= first <= last <= len(lines):
+            ranges.append(dict(reason=reason, line_start=first, line_end=last))
+
+    if not literal:
+        alert("literal_mismatch")
+    if "\ufffd" in quote or "\x00" in quote:
+        alert("damaged_text")
+    if page.get("method") != "native" or row.get("method") != "native":
+        alert("non_native_text")
+    if (page.get("char_count") != len(page.get("literal_text", ""))
+            or page.get("line_count") != len(lines)):
+        alert("invalid_page_counts")
+    if (row.get("extraction_status") != doc["extract_status"]
+            or not page.get("extractor_version")
+            or page["extractor_version"] != doc["extractor_version"]
+            or page.get("sha256") != doc["sha256"] or not row.get("extraction_revision")
+            or (not unit and row["extraction_revision"] != doc["extractor_version"])):
+        alert("edition_mismatch")
+    if (doc["extract_status"] not in {"ready", "partial"}
+            or (doc["extract_status"] == "partial" and not localized)
+            or meta.get("partial_extract")):
+        alert("incomplete_extraction")
+    extraction_risk = bool(reasons)
+    if page_review:
+        if page.get("method") == "native":
+            alert("native_page_review")
+        elif page.get("method") == "ocr":
+            alert("ocr_page_review")
+        else:
+            alert("unverified_page")
+
     # Una alerta de origen desconocido no se atribuye a otra página por descarte.
-    fragment_review = (
-        any(meta.get(k) or row.get(k) for k in _FLAGS)
-        or row.get("review_status") == "rejected"
-        or row.get("needs_review") is not (document_review or page_review)
-        or bool(doc["needs_review"]) != bool(page.get("any_page_needs_review"))
-        or (document_review and not page_review and not localized)
-        or (not extraction_risk and not page_review and not _segments_ok(norms, row, unit))
-    )
+    before = len(reasons)
+    if any(meta.get(k) or row.get(k) for k in _FLAGS) or row.get("review_status") == "rejected":
+        alert("restricted_fragment")
+    if (row.get("needs_review") is not (document_review or page_review)
+            or bool(doc["needs_review"]) != bool(page.get("any_page_needs_review"))
+            or (document_review and not page_review and not localized)):
+        alert("unresolved_review")
+    if not extraction_risk and not page_review:
+        if unit is None:
+            for first, last in _window_warnings(norms, row):
+                alert("segment_review", first, last)
+        elif not _unit_ok(norms, row, unit):
+            alert("unverified_unit")
+    fragment_review = len(reasons) > before
+    if "restricted_fragment" in reasons:
+        action = "check_restrictions"
+    elif "edition_mismatch" in reasons or "literal_mismatch" in reasons:
+        action = "refresh_source"
+    elif "invalid_page_counts" in reasons or "damaged_text" in reasons:
+        action = "reextract"
+    elif "non_native_text" in reasons:
+        action = "verify_ocr"
+    elif page_review or extraction_risk or "unresolved_review" in reasons:
+        action = "compare_original"
+    elif fragment_review:
+        action = "check_segment"
+    else:
+        action = "none"
     if page_review:
         status = "page_review"
     elif extraction_risk:
@@ -125,7 +174,56 @@ def _confidence(row, doc, page, norms, public, localized):
                 document_partial=doc["extract_status"] == "partial",
                 other_page_review=localized and not page_review,
                 page_review=page_review, fragment_review=fragment_review,
-                extraction_risk=extraction_risk, literal=literal)
+                extraction_risk=extraction_risk, literal=literal, review_scope=scope,
+                review_reasons=reasons, review_ranges=ranges, review_action=action)
+
+
+def _restore_anchor(row, proof, doc, page, norms, scope):
+    """Deshacer solo una ampliación que invadió un segmento externo dudoso."""
+    meta = row.get("retrieval_metadata") or {}
+    anchor = meta.get("window_anchor")
+    if (meta.get("window_kind") != "same_page" or not isinstance(anchor, str)
+            or meta.get("unit_id") is not None or meta.get("explicit_article")
+            or row.get("needs_review") or row.get("version") != 1
+            or row.get("validity") in {"superseded", "repealed"}):
+        return row, proof
+    parts = anchor.rsplit(":", 2)
+    if (len(parts) != 3 or parts[0] != f"{row['source_id']}:{row['page']}"
+            or not all(0 < len(v) <= 6 and v.isdecimal() for v in parts[1:])):
+        return row, proof
+    start, end = map(int, parts[1:])
+    if (not row["line_start"] <= start <= end <= row["line_end"]
+            or any(r["line_start"] <= end and r["line_end"] >= start
+                   for r in proof["review_ranges"])):
+        return row, proof
+    # Un identificador en los metadatos no acredita por sí solo el rango inicial.
+    # Admitir solo una unidad completa e inequívoca en el mismo índice autorizado.
+    units = norms.execute(
+        """SELECT u.unit_id FROM norm_units u JOIN norm_unit_segments s USING(unit_id)
+           JOIN norm_documents d USING(doc_id)
+           WHERE u.doc_id=? AND s.page=? AND s.line_start=? AND s.line_end=?
+             AND u.is_subchunk=0 AND u.any_segment_needs_review=0
+             AND COALESCE(u.article_status,'')!='derogado'
+             AND COALESCE(d.inferred_doc_status,'')!='derogada_o_sustituida'
+             AND COALESCE(d.catalog_validity,'unknown')=?
+             AND (SELECT count(*) FROM norm_unit_segments WHERE unit_id=u.unit_id)=1
+           LIMIT 2""",
+        (row["source_id"], row["page"], start, end, row["validity"]),
+    ).fetchall()
+    if len(units) != 1:
+        return row, proof
+    lines = page["literal_text"].splitlines()
+    # Nunca ensamblar trozos ni aceptar una transcripción proporcionada por el cliente.
+    original = dict(row, chunk_id=anchor, line_start=start, line_end=end,
+                    quote="\n".join(lines[start-1:end]))
+    if not _unit_ok(norms, original, units[0][0]):
+        return row, proof
+    checked = _confidence(original, doc, page, norms, True, scope)
+    if checked["status"] != "clean":
+        return row, proof
+    checked["discarded_window"] = dict(chunk_id=row["chunk_id"],
+                                       review_ranges=proof["review_ranges"])
+    return original, checked
 
 
 def _fingerprint(row, proof):
@@ -137,7 +235,8 @@ def _fingerprint(row, proof):
               "review_status", "retrieval_channel")
     values = [row.get(k) for k in fields] + [meta.get("unit_id")]
     values.extend((k, proof[k]) for k in sorted(proof) if k != "fingerprint")
-    return hashlib.sha256(json.dumps(values, ensure_ascii=False).encode()).hexdigest()
+    encoded = json.dumps(values, ensure_ascii=False, sort_keys=True).encode()
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def diagnostic_eligible(row):
@@ -169,13 +268,11 @@ def assess_passages(retriever, rows, *, case_id, allowed_collection_ids, input_s
             open_corpus_master(retriever.master_db, readonly=True)
         ))
         public = {sid: public_alias(master, doc) for sid, doc in docs.items()}
-        localized = set()
-        if any(not p["needs_review"] and docs[sid]["needs_review"]
-               for (sid, _), p in pages.items()):
+        scopes = {}
+        flagged = {sid for sid, _ in pages if docs[sid]["needs_review"]}
+        if flagged:
             text = stack.enter_context(closing(retriever._open_text()))
-            localized = {sid for sid in {s for (s, _), p in pages.items()
-                                         if not p["needs_review"] and docs[s]["needs_review"]}
-                         if _localized_warning(master, text, docs[sid])}
+            scopes = {sid: _warning_scope(master, text, docs[sid]) for sid in flagged}
         norms = None
         if retriever.norm_db.is_file():
             uri = retriever.norm_db.resolve().as_uri() + "?mode=ro"
@@ -197,7 +294,10 @@ def assess_passages(retriever, rows, *, case_id, allowed_collection_ids, input_s
                     or type(row.get("page")) is not int or row["page"] <= 0):
                 continue
             page = pages.get((sid, row["page"]), {})
-            proof = _confidence(row, doc, page, norms, public[sid], sid in localized)
+            scope = scopes.get(sid, "unresolved" if doc["needs_review"] else "none")
+            proof = _confidence(row, doc, page, norms, public[sid], scope)
+            if proof["review_reasons"] == ["segment_review"] and public[sid]:
+                row, proof = _restore_anchor(row, proof, doc, page, norms, scope)
             proof["fingerprint"] = _fingerprint(row, proof)
             meta = {**(row.get("retrieval_metadata") or {}), "passage_confidence": proof}
             result.append({**row, "retrieval_metadata": meta})
