@@ -656,11 +656,120 @@ def _consolidate_transcription(request, items, sources, decisions=(), *, resolve
     return retained, decisions
 
 
-def _consolidate_redundancies(request, items, sources, decisions=(), *, resolved_checks=()):
+def support_fallback(request):
+    return {
+        "kind": "clarification",
+        "description": (
+            "Localizar soporte pertinente para responder: "
+            f"{request.get('description') or request.get('title')}. "
+            "La búsqueda local sin resultados no demuestra inexistencia."
+        ),
+    }
+
+
+def _specific_tasks(request, finding, items, *, action=None):
+    """Requiere un control material abierto de la misma evaluación por cada inciso."""
+    from .request_intent import specific_action
+    from .request_requirements import build_requirements
+
+    sufficiency = finding.get("sufficiency") or {}
+    requirements = build_requirements(request)
+    reviews = sufficiency.get("requirement_checks", [])
+    gaps = sufficiency.get("evaluated_gaps", [])
+    if (not requirements or requirements != sufficiency.get("request_requirements")
+            or requirements != request.get("request_requirements", requirements)
+            or len(reviews) != len(requirements)
+            or finding.get("status") == "error" or finding.get("request_id") != request["id"]
+            or (finding.get("search_audit") or {}).get("retrieval_error")):
+        return []
+    scope = request_scope(request)
+    fields = ("kind", "stage", "basis", "description", "affected_claim", "why_unresolved")
+    covering = set()
+    for requirement in requirements:
+        checks = [r for r in reviews if r.get("requirement_id") == requirement["id"]]
+        if len(checks) != 1 or checks[0].get("status") != "pending":
+            return []
+        matches = set()
+        for index in checks[0].get("missing_indexes", []):
+            if type(index) is not int or not 0 <= index < len(gaps):
+                return []
+            gap = gaps[index]
+            if gap.get("stage") != ("fulfillment" if action else "evidence"):
+                continue
+            if (gap.get("basis") not in {"content_gap", "contradiction", "unavailable_document"}
+                    or not gap.get("affected_claim") or not gap.get("why_unresolved")
+                    or (action and not specific_action(request, gap, action))):
+                continue
+            keys = {i["check_key"] for i in items
+                    if i.get("scope_key") == scope and i.get("request_ids") == [request["id"]]
+                    and i.get("blocks_approval") is (not action)
+                    and _resolution_status(i) == "open"
+                    and all(i.get(k) == gap.get(k) for k in fields)}
+            if not keys:
+                return []
+            matches.update(keys)
+        if not matches:
+            return []
+        covering.update(matches)
+    return sorted(covering)
+
+
+def _consolidate_local_tasks(request, finding, items, decisions):
+    """Solo las plantillas locales exactas, nunca una corrección o decisión humana."""
+    from .request_intent import ACTION_FALLBACKS, DELIVERY_FALLBACK, classify_request_intent
+
+    generic = support_fallback(request)
+    intent = classify_request_intent(request)
+    replacements = []
+    if not finding.get("supports") and any(
+        i.get("description") == generic["description"] for i in items
+    ):
+        keys = _specific_tasks(request, finding, items)
+        if keys:
+            replacements.append((generic, keys, "covered_support_fallback",
+                                 "Cada inciso conserva una comprobación de evidencia abierta."))
+    for action, description in ACTION_FALLBACKS.items():
+        if not intent.get(f"{action}_requested"):
+            continue
+        keys = _specific_tasks(request, finding, items, action=action)
+        if keys:
+            replacements.append((dict(kind="clarification", stage="fulfillment",
+                                      reason_code=action, description=description),
+                                 keys, f"covered_{action}",
+                                 "Se conserva la actuación específica solicitada."))
+        if not intent["document_delivery_requested"]:
+            # Las evaluaciones anteriores al cambio de intención pueden conservar
+            # estas dos plantillas. Un archivo explícito o un cotejo material siguen.
+            for template in [
+                dict(kind="clarification", stage="fulfillment", reason_code="document_delivery",
+                     description=DELIVERY_FALLBACK),
+                dict(kind="clarification", stage="evidence", reason_code="source_identity",
+                     basis="content_gap", description=(
+                         "Precisar la identidad del archivo cuya copia se solicita. "
+                         "La referencia no identifica un objeto documental único. "
+                         "Esta duda no demuestra que el archivo falte.")),
+            ]:
+                replacements.append((template, keys, f"{action}_without_document_delivery",
+                                     "La actuación solicitada no incluye una entrega de archivos."))
+    for raw, keys, code, reason in replacements:
+        expected = normalize_item(request, raw)
+        if expected not in items:
+            continue
+        items = [i for i in items if i != expected]
+        decision = dict(decision=code, original=expected, covering_check_keys=keys, reason=reason)
+        if decision not in decisions:
+            decisions.append(decision)
+    return items, decisions
+
+
+def _consolidate_redundancies(
+    request, finding, items, sources, decisions=(), *, resolved_checks=()
+):
     items, decisions = _consolidate_provenance(
         request, items, sources, decisions, resolved_checks=resolved_checks)
-    return _consolidate_transcription(
+    items, decisions = _consolidate_transcription(
         request, items, sources, decisions, resolved_checks=resolved_checks)
+    return _consolidate_local_tasks(request, finding, items, decisions)
 
 
 def _copy_delivery_signature(text):
@@ -819,7 +928,7 @@ def _requested_actions(request, finding):
     return [*generic, *followups]
 
 
-def pending_registry(request, finding):
+def pending_registry(request, finding, *, decisions=None):
     """Una vista de los controles conciliados, incluidos los ya resueltos.
 
     ``checks`` conserva identidad, alcance y resolución. Las vistas antiguas se
@@ -847,18 +956,21 @@ def pending_registry(request, finding):
             )
         )
         registry.setdefault(pending_identity(item), item)
-    items, _ = _consolidate_redundancies(
-        request, list(registry.values()), sources, finding.get("gap_decisions", [])
+    items, audit = _consolidate_redundancies(
+        request, finding, list(registry.values()), sources, finding.get("gap_decisions", [])
     )
+    if decisions is not None:
+        decisions.extend(row for row in audit if row not in finding.get("gap_decisions", []))
     return items
 
 
-def normalize_pending(request, finding, proposed):
+def normalize_pending(request, finding, proposed, *, decisions=None):
     """Deriva pendientes abiertos y reutiliza referencias sin cambiar su alcance."""
     from .models import DomainError
 
     sources = [*finding.get("supports", []), *finding.get("candidate_documents", [])]
-    registry = {pending_identity(item): item for item in pending_registry(request, finding)}
+    registry = {pending_identity(item): item
+                for item in pending_registry(request, finding, decisions=decisions)}
     resolved = {key for key, item in registry.items()
                 if _resolution_status(item) == "resolved"}
     items = [deepcopy(item) for key, item in registry.items() if key not in resolved]
@@ -879,10 +991,13 @@ def normalize_pending(request, finding, proposed):
         key = pending_identity(item)
         if key not in resolved:
             items.append(deepcopy(registry.get(key, item)))
-    items, _ = _consolidate_redundancies(
-        request, items, sources, finding.get("gap_decisions", []),
+    items, audit = _consolidate_redundancies(
+        request, finding, items, sources, finding.get("gap_decisions", []),
         resolved_checks=list(registry.values()),
     )
+    if decisions is not None:
+        decisions.extend(row for row in audit
+                         if row not in finding.get("gap_decisions", []) and row not in decisions)
     result = {}
     for item in items:
         result.setdefault(pending_identity(item), item)
@@ -942,7 +1057,8 @@ def apply_evidence_contract(request, finding, candidates=None, *, applications=(
                 "recorded_by": application.get("recorded_by"),
             }
     retained, decisions = _consolidate_redundancies(
-        request, items, [*result.get("supports", []), *sources], result.get("gap_decisions", [])
+        request, result, items, [*result.get("supports", []), *sources],
+        result.get("gap_decisions", []),
     )
     if decisions:
         result["gap_decisions"] = decisions

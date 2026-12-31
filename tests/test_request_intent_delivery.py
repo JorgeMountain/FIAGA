@@ -18,6 +18,120 @@ from pqrs_claro.source_sufficiency import document_delivery_states
 
 
 @pytest.mark.parametrize("text", [
+    "Se solicita que se facilite al peticionario el acceso inmediato al programa de salud mental.",
+    "Faciliten a la estudiante el acceso oportuno a los servicios de orientación.",
+    "Solicito acceso a la atención psicológica.",
+    "Coordinar y facilitar el acceso al servicio de bienestar.",
+])
+def test_service_is_an_action_without_a_document_target(text):
+    req = {"description": text}
+    assert classify_request_intent(req)["intents"] == ["future_action"]
+    assert delivery_document_target(req)["status"] == "not_requested"
+    assert not document_delivery_states(req, [])
+    assert [a["reason_code"] for a in fulfillment_actions(req)] == ["service_access"]
+    assert not fulfillment_actions(req)[0]["blocks_approval"]
+
+
+@pytest.mark.parametrize("text", [
+    "Facilite el acceso inmediato al servicio y remita copia del acta.",
+    "Solicito copia del acta y solicito acceso a la asesoría.",
+    "Facilite el acceso a la atención médica y suministre el documento.",
+])
+def test_mixed_service_and_document_preserve_both(text):
+    req = {"description": text}
+    assert classify_request_intent(req)["intents"] == ["document_delivery", "future_action"]
+    assert {a["reason_code"] for a in fulfillment_actions(req)} == {
+        "service_access", "document_delivery"}
+    assert "acceso" not in delivery_request_text(req)
+
+
+def test_explicit_transfer_after_an_information_request_preserves_the_condition():
+    req = {"description": (
+        "Informe si existen actas. En caso afirmativo, indique el criterio "
+        "adoptado y suministrar copia de las actas cuando sean de carácter público."
+    )}
+    assert classify_request_intent(req)["intents"] == ["information", "document_delivery"]
+    assert "suministrar copia" in delivery_request_text(req)
+    [action] = fulfillment_actions(req)
+    assert not action["blocks_approval"]
+    assert "afirmativa" in action["description"] and "público" in action["description"]
+
+
+@pytest.mark.parametrize("text", [
+    "Informe cómo se facilita el acceso al servicio.",
+    "Indique si el usuario debe solicitar y suministrar copia de la cédula.",
+    "Por favor, facilite al solicitante el acceso inmediato a la plataforma.",
+])
+def test_no_new_command_from_a_procedure_or_platform(text):
+    assert classify_request_intent({"description": text})["intents"] == ["information"]
+
+
+def test_internal_copy_is_distinct_from_an_explicit_delivery():
+    text = ("Solicito que se realice de oficio una auditoría e inspección de archivos "
+            "para ubicar, asegurar y extraer de manera íntegra la copia fiel del acta.")
+    assert classify_request_intent({"description": text})["intents"] == ["future_action"]
+    assert not delivery_request_text({"description": text})
+    mixed = {"description": text + " Y remita una copia a mi correo."}
+    assert classify_request_intent(mixed)["intents"] == ["document_delivery", "future_action"]
+    assert delivery_request_text(mixed).startswith("remita una copia")
+
+
+@pytest.mark.parametrize("text", [
+    "Facilite una copia del programa de bienestar.",
+    "Solicito copia del protocolo de acceso a los servicios.",
+    "Solicito acceso al expediente de la consulta médica.",
+    "Facilite el informe de la auditoría.",
+])
+def test_document_about_a_service_is_still_a_document(text):
+    assert classify_request_intent({"description": text})["intents"] == ["document_delivery"]
+
+
+@pytest.mark.parametrize("text", [
+    "No realice una auditoría. Solicito el informe anual.",
+    "No garantice el acceso al programa de bienestar.",
+    "No se me facilite el acceso al servicio de orientación.",
+    "No se adelante la inspección de archivos.",
+])
+def test_negated_action_is_not_a_mandate(text):
+    assert fulfillment_actions({"description": text}) == []
+
+
+@pytest.mark.parametrize("text", [
+    "Solicito que se me facilite acceso a la asesoría jurídica en formato PDF.",
+    "Solicito acceso a la asesoría jurídica escrita del 7 de marzo.",
+    "No realice la auditoría y remita copia del acta.",
+])
+def test_written_advice_and_explicit_positive_delivery_are_retained(text):
+    assert classify_request_intent({"description": text})["intents"] == ["document_delivery"]
+
+
+@pytest.mark.parametrize("text", [
+    "Solicito una auditoría para ubicar la copia del acta y su entrega digital.",
+    "Realice una auditoría para extraer la copia digital del contrato "
+    "para su remisión al suscrito.",
+    "Realizar una inspección para extraer la copia del expediente y suministrármela.",
+])
+def test_audit_and_explicit_transfer_of_the_same_copy(text):
+    req = {"description": text}
+    assert {a["reason_code"] for a in fulfillment_actions(req)} == {
+        "internal_inspection", "document_delivery"}
+    assert "copia" in delivery_request_text(req)
+
+
+@pytest.mark.parametrize("text", [
+    "Envíen copia de las actas si son públicas.",
+    "Remita el oficio siempre que tenga carácter público.",
+    "Adjunte el contrato cuando sea de carácter público.",
+    "Si las actas son públicas, entregue copia.",
+])
+def test_public_condition_is_independent_of_delivery_verb(text):
+    [action] = fulfillment_actions({"description": text})
+    assert "carácter público" in action["description"]
+    assert "respuesta es afirmativa" not in action["description"]
+    assert not action["blocks_approval"]
+
+
+@pytest.mark.parametrize("text", [
     "Ayer envié los documentos.",
     "Envié una copia del acta al comité.",
     unicodedata.normalize("NFD", "ENVIÉ el informe."),

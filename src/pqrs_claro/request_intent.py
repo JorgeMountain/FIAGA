@@ -67,8 +67,15 @@ _DELIVERY = re.compile(
 )
 # _DELIVERY también sirve de filtro conservador de respuestas históricas en
 # ra_replies. Solo al interpretar el mandato distinguimos persona y contexto.
-_IMPERATIVE = r"(?:anexe|adjunte|remita|entregue|env[ií]e|facilite)n?(?:(?:me|nos)(?:l[oa]s?)?)?"
-_INFINITIVE = r"(?:anexar|adjuntar|remitir|entregar|enviar|facilitar)(?:me|nos)?"
+_COPY_OBJECT = r"(?=\s+(?:(?:una?|el|las?|los?)\s+)?(?:copias?|archivos?|documentos?)\b)"
+_IMPERATIVE = (
+    r"(?:(?:anexe|adjunte|remita|entregue|env[ií]e|facilite)n?(?:(?:me|nos)(?:l[oa]s?)?)?"
+    rf"|suministren?(?:me|nos)?{_COPY_OBJECT})"
+)
+_INFINITIVE = (
+    r"(?:(?:anexar|adjuntar|remitir|entregar|enviar|facilitar)(?:me|nos)?"
+    rf"|suministrar(?:me|nos)?{_COPY_OBJECT})"
+)
 _DIRECTED = (
     r"(?:(?:haga|hiciera)n?(?:me|nos)?|hacer(?:me|nos)?) llegar|"
     r"(?:me|nos) (?:compartieran?|enviaran?|remitieran?|pudieran? compartir)|"
@@ -88,10 +95,56 @@ _DOCUMENT_ACT = re.compile(
     r"acceso\s+a|acceso\s+al(?=\s+(?:expediente|archivo|documento|acta|registro|"
     r"informe|contrato|correo|oficio|convenio|original|acuerdo|certificado)\b))\b"
 )
+_RECIPIENT = r"(?:(?:al|a la)\s+(?:peticionari[oa]|solicitante|estudiante|usuari[oa])\s+)?"
+_ACCESS = r"acceso\s+(?:(?:inmediato|urgente|gratuito|prioritario|oportuno)\s+){0,2}al?\s+"
 _DIGITAL_ACCESS = re.compile(
-    r"\s*(?:el\s+)?acceso\s+al?\s+(?:(?:la|el|mi|su|nuestra|nuestro|una?)\s+)?"
+    rf"\s*{_RECIPIENT}(?:el\s+)?{_ACCESS}(?:(?:la|el|mi|su|nuestra|nuestro|una?)\s+)?"
     r"(?:plataforma|campus|portal|sistema|cuenta(?! de cobro)|buzon|intranet|"
     r"correo(?! (?:del? (?:fecha|\d)|enviado|recibido)))\b"
+)
+# «Facilitar al solicitante el acceso inmediato al servicio» pide una
+# actuación. El objeto de «facilitar una copia del programa» es otro.
+_SERVICE_OBJECT = (
+    r"(?:servicios?(?!\s+de\s+(?:copias?|consulta\s+de\s+documentos))|"
+    r"programas?\s+de\s+(?:salud|bienestar|atencion|apoyo|orientacion|asistencia)|"
+    r"(?:atencion|asistencia|consulta)\s+(?:medica|psicologica|psiquiatrica|en\s+salud)|"
+    r"salud\s+mental|asesoria|terapia|tratamiento)"
+)
+_SERVICE_ACCESS = re.compile(
+    rf"\b{_ACCESS}(?:(?:la|el|los|las|un|una|mis?|sus?)\s+)?{_SERVICE_OBJECT}\b"
+)
+_WRITTEN_OBJECT = re.compile(
+    r"(?:\s+(?!(?:y|e|que|para|o)\b)\w+){0,3}\s+"
+    r"(?:por escrito|escrit[ao]s?|documentad[ao]s?|firmad[ao]s?|"
+    r"(?:en\s+)?(?:formato\s+)?(?:pdf|docx?|digital|impreso))\b"
+)
+_SERVICE_VERB = (
+    r"(?:facilit(?:en?|ar)(?:me|nos)?|garantiz(?:ar|a)|garanticen?|permitan?)"
+)
+_SERVICE_ORDER = re.compile(
+    rf"\b(?:{_SERVICE_VERB}|solicit[oa]|pid[oe]|requier[oe]|necesit[oa]|dese[oa]|quiero)\s+"
+    rf"{_RECIPIENT}(?:(?:el|mi|su|un)\s+)?$"
+)
+_INSPECTION_VERB = r"(?:realicen?|realizar|practiquen?|practicar|adelanten?|adelantar)"
+_INSPECTION_ORDER = re.compile(
+    rf"\b(?:{_INSPECTION_VERB}|solicit[oa])\s+"
+    r"(?:de oficio\s+)?(?:(?:una|la)\s+)?(?:auditoria|inspeccion)\b"
+)
+_PUBLIC_CONDITION = re.compile(
+    r"\b(?:si|cuando|siempre (?:y )?que|en caso de que|solo (?:los|las) que)\s+"
+    r"(?:(?:los|las|estos|estas|dichos|dichas)\s+(?:documentos|actas|registros|archivos)\s+)?"
+    r"(?:sean?|es|son|tengan?|tienen?)\s+(?:(?:de\s+)?caracter\s+)?public[oa]s?\b"
+)
+_INTERNAL_TASK = r"(?:ubicar|localizar|asegurar|extraer|cotejar|verificar)"
+_INTERNAL_COPY = re.compile(
+    rf"\b(?:para|con el fin de)\s+{_INTERNAL_TASK}(?:\s*(?:,|y|e)\s+{_INTERNAL_TASK})*"
+    r"(?:\s+de manera [^.;!?]{1,60})?\s+(?:la|las|una|unas)\s+$"
+)
+_TRANSFER_CUE = re.compile(
+    r"\b(?:entrega|envio|remision|suministro)\s+(?:digital|electronic[ao]|al?|por)\b|"
+    r"\b(?:su|la|el)\s+(?:entrega|envio|remision|suministro)\b|"
+    r"\b(?:suministrar|remitir|enviar|entregar|facilitar)(?:me|nos|se)l[oa]s?\b|"
+    r"\bpara\s+(?:(?:el|la)\s+)?(?:mi|suscrit[oa]|peticionari[oa]|solicitante)\b"
 )
 _UNACCENTED_PAST = r"(?:ayer|ya|previamente)\s+(?:(?:le|les|te)\s+)?"
 _PAST_WITH_ACCENT = r"envié|adjunté|anexé|facilité|entregué"
@@ -145,8 +198,10 @@ def _request_clauses(text: str) -> list[str]:
         )
         if not _is_information_clause(clause):
             clause = re.sub(
-                rf"\bno\s+(?:(?:se|me|nos)\s+)?(?:{_IMPERATIVE}|{_INFINITIVE})\b"
-                r".*?(?=(?:[;,]\s*|\b)(?:pero|solo|solamente|ademas)\b|$)",
+                r"\bno\s+(?:se\s+)?(?:(?:me|nos)\s+)?"
+                rf"(?:{_IMPERATIVE}|{_INFINITIVE}|{_SERVICE_VERB}|{_INSPECTION_VERB})\b"
+                r".*?(?=(?:[;,]\s*|\b)(?:pero|solo|solamente|ademas)\b|"
+                rf"(?:\by\s+|[;,]\s*)(?:{_IMPERATIVE}|{_SERVICE_VERB}|{_INSPECTION_VERB})\b|$)",
                 "", clause,
             )
         if clause.strip():
@@ -184,9 +239,23 @@ def _is_information_clause(clause: str) -> bool:
     return not other or information.start() < min(match.start() for match in other)
 
 
-def _delivery_match(clause: str) -> re.Match[str] | None:
+def _service_spans(clause):
+    for access in _SERVICE_ACCESS.finditer(clause):
+        if _WRITTEN_OBJECT.match(clause, access.end()):
+            continue
+        order = _SERVICE_ORDER.search(clause[:access.start()])
+        yield order.start() if order else access.start(), access.end(), bool(order)
+
+
+def _delivery_match(clause: str, service_spans=(), inspection=None) -> re.Match[str] | None:
     """Una mención previa no anula una orden posterior ni identifica su objeto."""
     for match in _DOCUMENT_ACT.finditer(clause):
+        if (inspection and match[0] in {"copia", "copias"}
+                and _INTERNAL_COPY.search(clause[inspection.end():match.start()])
+                and not _TRANSFER_CUE.search(clause[match.end():])):
+            continue
+        if any(start <= match.start() < end for start, end, _ in service_spans):
+            continue
         if (_DIGITAL_ACCESS.match(clause, match.start())
                 or _DIGITAL_ACCESS.match(clause, match.end())):
             continue
@@ -307,7 +376,14 @@ def _request_acts(clauses: list[str]) -> tuple[set[str], list[str]]:
             rf"\bno\s+(?:se\s+)?(?:{_IMPERATIVE}|{_INFINITIVE})\b",
             lambda m: " " * len(m[0]), clause,
         )
-        delivery, future = _delivery_match(directive), _FUTURE.search(directive)
+        service_spans = list(_service_spans(directive))
+        if any(ordered for _, _, ordered in service_spans):
+            intents.add("service_access")
+        inspection = _INSPECTION_ORDER.search(directive)
+        if inspection:
+            intents.add("internal_inspection")
+        delivery = _delivery_match(directive, service_spans, inspection)
+        future = _FUTURE.search(directive)
         if delivery and i + 1 < len(clauses) and _other_point(clause, clauses[i + 1]):
             delivery = None
         # Supervisar que otro responda o entregue es una actuación futura. No
@@ -334,6 +410,10 @@ def classify_request_intent(request: dict[str, Any]) -> dict[str, Any]:
     intents, _ = _request_acts(clauses)
     if certification:
         intents.add("future_action")
+    actions = intents.intersection({"service_access", "internal_inspection"})
+    other_action = "future_action" in intents
+    if actions:
+        intents.add("future_action")
     if not intents:
         intents.add("information")
     ordered = [
@@ -345,6 +425,8 @@ def classify_request_intent(request: dict[str, Any]) -> dict[str, Any]:
         "certification_requested": certification,
         "document_delivery_requested": "document_delivery" in intents,
         "future_action_requested": "future_action" in intents,
+        **{f"{act}_requested": True for act in sorted(actions)},
+        **({"other_action_requested": other_action} if actions else {}),
     }
 
 
@@ -358,6 +440,59 @@ def delivery_request_text(request: dict[str, Any]) -> str:
     return "; ".join(deliveries)
 
 
+DELIVERY_FALLBACK = (
+    "Preparar la entrega de los archivos que correspondan a esta pregunta y "
+    "comprobar su inclusión al generar la comunicación. Mantener aparte cualquier "
+    "búsqueda o cotejo pendiente; localizar un archivo no acredita su entrega."
+)
+ACTION_FALLBACKS = {
+    "service_access": (
+        "Coordinar con el área responsable el acceso al servicio solicitado. "
+        "La respuesta no acredita que se haya prestado el servicio."
+    ),
+    "internal_inspection": (
+        "Tramitar la auditoría o inspección solicitada y documentar su alcance y resultado. "
+        "No dar por realizada la actuación."
+    ),
+}
+
+
+def _action_object(text, reason):
+    """Compara el objeto pedido, sin confundir el trámite con su finalidad."""
+    if reason == "internal_inspection":
+        target = re.search(r"\b(?:auditoria|inspeccion)\b", text)
+        if not target:
+            return None
+        obj = re.split(r"[.;!?]|\b(?:para|con el fin de|indicando)\b", text[target.start():])[0]
+        omit = {"incluido", "incluidos"}
+    else:
+        access = list(_SERVICE_ACCESS.finditer(text))
+        if len(access) != 1:
+            return None
+        obj = re.split(r"[.,;!?]", text[access[0].start():])[0]
+        omit = {"acceso", "servicio", "programa", "inmediato", "urgente",
+                "prioritario", "oportuno", "gratuito"}
+    omit |= {"el", "las", "la", "los", "del", "en", "al", "a", "de", "un", "una",
+             "y", "e", "o", "solicitado", "solicitada"}
+    terms = set(re.findall(r"\w+", obj)) - omit
+    return terms if terms - {"auditoria", "inspeccion"} else None
+
+
+def specific_action(request, action, reason):
+    """No sustituir dos actuaciones distintas ni un cotejo de disponibilidad."""
+    text = _plain(action.get("description", ""))
+    target = _action_object(_intent_text(request), reason)
+    if not target or target != _action_object(text, reason):
+        return False
+    if reason == "internal_inspection":
+        return bool(len(_INSPECTION_ORDER.findall(_intent_text(request))) == 1
+                    and re.match(r"(?:realizar|practicar|adelantar|tramitar)\b", text))
+    return (
+        reason == "service_access"
+        and any(ordered for _, _, ordered in _service_spans(text))
+    )
+
+
 def fulfillment_actions(request: dict[str, Any]) -> list[dict[str, Any]]:
     """Obligaciones futuras visibles; no se dan por cumplidas ni impiden redactar.
 
@@ -367,6 +502,9 @@ no puede exigirse como prueba de ese mismo contenido antes de prepararlo.
     intent = classify_request_intent(request)
     text = _plain(str(request.get("description") or request.get("title") or ""))
     actions = []
+    for reason, description in ACTION_FALLBACKS.items():
+        if intent.get(f"{reason}_requested"):
+            actions.append(dict(kind="clarification", reason_code=reason, description=description))
     if intent["certification_requested"]:
         actions.append({
             "kind": "clarification",
@@ -377,7 +515,7 @@ no puede exigirse como prueba de ese mismo contenido antes de prepararlo.
                 "el borrador no acredita que la certificación ya haya sido expedida."
             ),
         })
-    elif intent["future_action_requested"]:
+    elif intent.get("other_action_requested", intent["future_action_requested"]):
         if re.search(r"\b(?:firme[n]?|firmar)\b", text):
             reason, description = "response_signature", (
                 "Tramitar la firma de la respuesta aprobada por el responsable solicitado. "
@@ -400,13 +538,21 @@ no puede exigirse como prueba de ese mismo contenido antes de prepararlo.
         actions.append({"kind": "clarification", "reason_code": reason,
                         "description": description})
     if intent["document_delivery_requested"]:
+        description = DELIVERY_FALLBACK
+        if (_PUBLIC_CONDITION.search(delivery_request_text(request))
+                or any(_PUBLIC_CONDITION.match(clause) and _request_acts([clause])[1]
+                       for clause in _request_clauses(_intent_text(request)))):
+            condition = ("la respuesta es afirmativa y "
+                         if "en caso afirmativo" in text else "")
+            description = (
+                f"Preparar la entrega solo si {condition}se cumplen las "
+                "condiciones indicadas para la copia. "
+                "Comprobar el carácter público de cada documento antes de suministrarlo. "
+                "Localizar un archivo no acredita su entrega."
+            )
         actions.append({
             "kind": "clarification",
             "reason_code": "document_delivery",
-            "description": (
-                "Preparar la entrega de los archivos que correspondan a esta pregunta y "
-                "comprobar su inclusión al generar la comunicación. Mantener aparte cualquier "
-                "búsqueda o cotejo pendiente; localizar un archivo no acredita su entrega."
-            ),
+            "description": description,
         })
     return [{**item, "stage": "fulfillment", "blocks_approval": False} for item in actions]

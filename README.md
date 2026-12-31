@@ -53,6 +53,7 @@ Cuando están disponibles las bases del [corpus unificado](docs/arquitectura/ARQ
 
 Al preparar una respuesta, FIAGA [consulta automáticamente SECOP II](docs/integraciones/SECOP_AUTOMATICO.md) cuando la petición o la evidencia lo requiere. El seguimiento de cada consulta aparece en Fuentes. Una referencia ambigua queda pendiente de verificación.
 
+Al revisar los pendientes, FIAGA distingue entre facilitar el acceso a un servicio, hacer una inspección interna y entregar documentos. Si se piden varias actuaciones, conserva las obligaciones de cada una. Una entrega condicionada requiere comprobar la condición. Cuando cada inciso ya tiene una comprobación específica abierta, FIAGA conserva esas tareas y registra por qué omite el aviso genérico de búsqueda. La consolidación no cierra el trámite.
 El [gestor de anexos](docs/flujos/GESTOR_ANEXOS.md) propone originales, inventarios SECOP II para entrega, cuadros de evidencia e informes comparativos por punto. El administrador revisa la selección antes de descargar el oficio y sus anexos numerados en un ZIP.
 
 
