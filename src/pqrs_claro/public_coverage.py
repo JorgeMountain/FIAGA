@@ -24,7 +24,7 @@ class PartCheck(StrictModel):
 Relation = Literal["coincide", "contradice", "parcial", "indeterminada", "no_aplica"]
 
 
-COVERAGE = """
+_PARTS = """
 Evalúa también cada apartado solicitado, incluso si se omitió por completo. Devuelve
 apartados en el orden dado con los números de las unidades que lo atienden. Respondido
 exige contestar todos sus puntos, incluidas excepciones. Reserva significa que se
@@ -32,6 +32,9 @@ identifica precisamente la parte faltante y qué constancia la probaría. Omitid
 falta algún punto sin esa explicación. No des crédito por el mero número del apartado.
 Una unidad puede atender varios apartados solo si su texto los contesta expresamente.
 Un inciso que solo precisa el alcance se verifica junto al asunto al que se refiere.
+"""
+
+COVERAGE = _PARTS + """\
 Si hay nota, evalúa primero nota_segun_citas comparando literalmente lo que sostiene
 con las citas. Compara permiso y prohibición, negación, umbral y condiciones. Después,
 en nota_segun_respuesta, clasifica la conclusión que el borrador da sobre la misma nota.
@@ -40,6 +43,35 @@ base. Si omite el contraste, marca el apartado omitido. Si dice que coincide per
 explica lo contrario, marca la unidad contradicho y corrige la conclusión en ajuste.
 Sin nota usa no_aplica en ambos campos.
 """
+
+NOTE_COVERAGE = _PARTS + """
+Hay una nota citada por el usuario. Compara DOS veces la misma proposición de la nota.
+Primero lee exclusivamente las citas. En evidencias_sobre_nota indica si confirman
+la tesis de la nota, la refutan, acreditan una mezcla de aciertos y errores o faltan
+datos. Una condición que cambia un permiso, plazo o umbral refuta la tesis alterada.
+Después lee la respuesta. En postura_del_borrador indica qué hace el borrador con
+la NOTA DEL USUARIO. No juzgues en ese campo si el borrador está bien respaldado.
+Si dice que la nota es incompatible con la norma, elige rechaza_la_nota, aunque la
+explicación sea correcta. Si valida toda la nota elige acepta_la_nota. Clasifica el
+acuerdo parcial, la reserva y la ausencia de contraste por separado. Si afirma que
+la nota es cierta y luego explica lo contrario, marca contradiccion_interna, juicio
+contradicho y propone la corrección solo en la unidad correspondiente.
+En unidad_de_contraste indica el número de la unidad que declara esa postura, o 0
+si no se expresa. Ninguna premisa de la nota es evidencia de un hecho.
+"""
+
+EvidencePosition = Literal["confirman_tesis", "refutan_tesis", "mixtas", "insuficientes"]
+DraftPosition = Literal[
+    "acepta_la_nota", "rechaza_la_nota", "acepta_en_parte", "reserva", "omite",
+    "contradiccion_interna",
+]
+
+_MATCH = {
+    "confirman_tesis": "acepta_la_nota",
+    "refutan_tesis": "rechaza_la_nota",
+    "mixtas": "acepta_en_parte",
+    "insuficientes": "reserva",
+}
 
 RESERVATIONS = """
 En apartados_reservados lista una vez y en orden los números de los apartados para
@@ -85,11 +117,20 @@ def audit(data, result, log, state):
             log[n - 1]["aliases"] and log[n - 1]["verdict"] != "limite" for n in units
         ):
             issues.append(dict(n=0, code="unsupported_request", part=i))
-    source, conclusion = result["nota_segun_citas"], result["nota_segun_respuesta"]
     if data["nota"]:
-        log[0]["contrast"] = dict(citations=source, answer=conclusion)
-        if "no_aplica" in (source, conclusion):
+        source = result["evidencias_sobre_nota"]
+        conclusion = result["postura_del_borrador"]
+        index = result["unidad_de_contraste"]
+        if not 1 <= index <= len(log) or conclusion == "omite":
             issues.append(dict(n=0, code="missing_contrast"))
-        elif source != conclusion:
-            issues.append(dict(n=0, code="contradictory_conclusion"))
+        else:
+            target = log[index - 1]
+            target["contrast"] = dict(citations=source, answer=conclusion)
+            if _MATCH[source] != conclusion:
+                issues.append(dict(n=0, code="contradictory_conclusion"))
+            elif conclusion == "reserva":
+                if state == "completa":
+                    issues.append(dict(n=0, code="unresolved_contrast"))
+            elif not target["aliases"] or target["verdict"] == "limite":
+                issues.append(dict(n=0, code="unsupported_contrast"))
     return issues

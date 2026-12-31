@@ -5,8 +5,8 @@ import pytest
 from pqrs_claro.component_search import components, explicit_components
 from pqrs_claro.public_support import (
     CoverageCheck,
-    CoverageRecheck,
     CoverageReserveCheck,
+    NoteRecheck,
     check_lines,
 )
 from pqrs_claro.request_requirements import build_requirements
@@ -116,7 +116,8 @@ def contrast():
     src = dict(estado="completa", respuesta="Sí, coincide. No se permite entrar sin permiso [2].",
                evidencia=[dict(n=2, cita="No se permite entrar sin permiso.")])
     result = dict(controles=verdict()["controles"][:1], apartados=verdict()["apartados"][:1],
-                  nota_segun_citas="contradice", nota_segun_respuesta="coincide")
+                  evidencias_sobre_nota="refutan_tesis", postura_del_borrador="acepta_la_nota",
+                  unidad_de_contraste=1)
     return src, result
 
 
@@ -125,7 +126,7 @@ def test_contradictory_conclusion_blocks_a_supported_unit():
     call = Mock(return_value=v)
     assert check_lines(NOTE, src, call)[1] == [dict(n=0, code="contradictory_conclusion")]
     assert call.call_args.args[1]["nota"] == "Se puede entrar sin permiso"
-    v.update(nota_segun_citas="no_aplica", nota_segun_respuesta="no_aplica")
+    v.update(postura_del_borrador="omite", unidad_de_contraste=0)
     assert check_lines(NOTE, src, call)[1][0]["code"] == "missing_contrast"
 
 
@@ -136,10 +137,10 @@ def test_repair_rechecks_the_conclusion_and_leaves_out_control_id(correct):
                               ajuste="1. No coincide. No se permite entrar sin permiso")
     _, final = contrast()
     if correct:
-        final["nota_segun_respuesta"] = "contradice"
+        final["postura_del_borrador"] = "rechaza_la_nota"
     call = Mock(side_effect=[v, final])
     answer, issues, edits, _ = check_lines(NOTE, src, call)
-    assert call.call_count == 2 and call.call_args.args[2] is CoverageRecheck
+    assert call.call_count == 2 and call.call_args.args[2] is NoteRecheck
     if correct:
         assert not issues and edits
         assert answer["respuesta"] == "No coincide. No se permite entrar sin permiso [2]."
@@ -161,3 +162,32 @@ def test_reject_wrong_unit_and_preserve_previous_coverage():
     result, pending, edits, _ = check_lines(QUESTION, src, call)
     assert pending and result == src and not edits
     assert call.call_args.args[1]["unidades"][1]["texto"] == "2) La jornada es de noche"
+
+
+@pytest.mark.parametrize("stance,claim,expected", [
+    ("acepta_la_nota", "confirman_tesis", None),
+    ("rechaza_la_nota", "refutan_tesis", None),
+    ("acepta_en_parte", "mixtas", None),
+    ("reserva", "insuficientes", "unresolved_contrast"),
+    ("contradiccion_interna", "refutan_tesis", "contradictory_conclusion"),
+    ("acepta_en_parte", "refutan_tesis", "contradictory_conclusion"),
+    ("rechaza_la_nota", "confirman_tesis", "contradictory_conclusion"),
+    ("omite", "insuficientes", "missing_contrast"),
+])
+def test_note_and_draft_have_different_axes(stance, claim, expected):
+    src, v = contrast()
+    v.update(postura_del_borrador=stance, evidencias_sobre_nota=claim)
+    call = Mock(return_value=v)
+    issues = check_lines(NOTE, src, call)[1]
+    assert [i["code"] for i in issues] == ([expected] if expected else [])
+    call.assert_called_once()
+
+
+def test_contrast_must_link_a_real_supported_unit():
+    src, v = contrast()
+    v.update(postura_del_borrador="rechaza_la_nota", unidad_de_contraste=2)
+    assert check_lines(NOTE, src, Mock(return_value=v))[1][0]["code"] == "missing_contrast"
+    v["unidad_de_contraste"] = 1
+    v["controles"][0]["juicio"] = "limite"
+    codes = [r["code"] for r in check_lines(NOTE, src, Mock(return_value=v))[1]]
+    assert "unsupported_contrast" in codes
