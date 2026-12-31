@@ -22,22 +22,26 @@ _PERIOD = re.compile(r"(?<![\w/-])(?:19|20)\d{2}[-/]0?[12](?!\w|[.,:/-]\d|\s*%)"
 # Se admite exclusivamente un límite de conocimiento sobre el objeto consultado.
 # Un período alegado en la petición jamás se incorpora a los valores de la fuente.
 _LIMIT_START = re.compile(
-    r"^(?:sin embargo, )?(?:(?:este|ese|el) (?:pasaje|fragmento|texto) no "
-    r"(?:describe|explica|acredita|permite determinar)\b|"
+    r"^(?:sin embargo, )?(?:(?:(?:este|ese|el) (?:pasaje|fragmento|texto)|"
+    r"(?:esta|esa|la) regla) no (?:describe|explica|acredita|permite determinar|informa si)\b|"
     r"con (?:los|las) (?:pasajes|fuentes|soportes) (?:disponibles|citados|citadas) "
     r"no es posible (?:precisar|confirmar|establecer|determinar)\b|"
-    r"(?:y )?no (?:explica|acredita|describe)\b)", re.I,
+    r"(?:y )?no (?:explica|acredita|describe)\b|pero no permite determinar\b)", re.I,
 )
 _SCOPE_PREFIX = re.compile(
     r"\b(?:que (?:el inciso|la solicitud|la petición) (?:ubica|sitúa|menciona) en "
     r"(?:(?:el )?(?:período|semestre) )?|"
-    r"(?:la consulta|la pregunta|la solicitud) sobre [^.;:!?]{1,120}\ben )$", re.I,
+    r"(?:la consulta|la pregunta|la solicitud) sobre [^.;:!?]{1,120}\ben |"
+    r"(?:período|semestre) consultado,? |"
+    r"consultad[oa] para (?:el (?:período|semestre) )?)$", re.I,
 )
 _SCOPE_SUFFIX = re.compile(
     r"^ (?:indicad[oa]|señalad[oa]|mencionad[oa]) en (?:la solicitud|la petición|el inciso)\b",
     re.I,
 )
 _ASSERTION = re.compile(
+    r"\b(?:dado que|debido a|a causa de|en vista de|puesto que|porque|pues|"
+    r"en consecuencia|en razón de|toda vez que|por lo que|por eso)\b|"
     r"[«»“”\";:!?]|\b(?:pero|aunque|además|sin embargo|en cambio|efectivamente|"
     r"consta|ocurrió|hubo|fue|fueron|está|quedó|ya|sí|hemos|certificamos|confirmamos|"
     r"se (?:ha|han|pag\w*|cobr\w*|realiz\w*|matricul\w*|aprob\w*|remit\w*|"
@@ -57,8 +61,10 @@ def period_scope(text, request):
     if claim_values(prose) != {("number", p[0]) for p in periods}:
         return None
     tail = _SCOPE_SUFFIX.sub("", prose[periods[-1].end():])
-    if tail not in ("", ".") and not re.match(r"^,? ni (?:acredita|identificar|confirma)\b",
-                                              tail, re.I):
+    if tail not in ("", ".", ",") and not re.match(
+        r"^,? ni(?: (?:acredita|identificar|confirma)\b|(?:, de ser así,)? por qué\.?$)",
+        tail, re.I,
+    ):
         return None
     for i, match in enumerate(periods):
         left, right = prose[:match.start()], prose[match.end():]
@@ -81,7 +87,13 @@ def period_scope(text, request):
              if re.search(r"\b(?:semestre|per[ií]odo)(?: académico)? $",
                           original[:m.start()], re.I)]
     values = [p[0] for p in periods]
-    if not any(asked[i:i+len(values)] == values for i in range(len(asked))):
+    # Distintos separadores de un mismo semestre. Mantener los dígitos exactos
+    # y el texto original en la traza y en los controles de cifras de hechos.
+    def normalized(sequence):
+        return [period.replace("/", "-") for period in sequence]
+
+    if not any(normalized(asked[i:i+len(values)]) == normalized(values)
+               for i in range(len(asked))):
         return None
     return dict(page=ref["page"], line_start=ref["line_start"], line_end=ref["line_end"],
                 periods=values)
@@ -169,14 +181,35 @@ def document_values(text, evidence, references):
     return None if invalid else claim_values(remaining)
 
 
+_STATUS = (
+    r"(?:(?:(?:aún|todavía) )?(?:está|continúa|sigue) vigente|conserva vigencia(?: parcial)?|"
+    r"(?:fue|ha sido) (?:modificada|derogada|revocada)(?: o (?:derogada|revocada))?"
+    r"(?: posteriormente)?)"
+)
+_STATUS_QUESTION = re.compile(
+    r"^(?:esta|esa|la) (?:referencia|concordancia|fuente) no "
+    r"(?:permite (?:establecer|determinar|confirmar)|informa|indica) si (?:la )?"
+    rf"ACTO {_STATUS}(?:, {_STATUS})*"
+    r"(?:,? ni (?:precisa|indica) su (?:incidencia|aplicación|alcance)"
+    r"(?: actual)?(?: respecto de (?P<scope>[a-záéíóúüñ]+(?: [a-záéíóúüñ]+){0,6}))?)?[.;]?$",
+    re.I,
+)
+
+
 def limited_reference(text, evidence, references):
     """Autorizar solo la mención del acto al delimitar una pregunta de vigencia."""
-    return bool(
-        references and not _identities(text)
-        and not _ASSERTION.search(re.sub(r"\bestá vigente\b", "", text, flags=re.I))
-        and re.match(
-            r"^(?:esta|esa|la) (?:referencia|concordancia|fuente) no permite "
-            r"(?:establecer|determinar|confirmar) si (?:la )?resolución\b", text, re.I,
-        )
-        and document_values(text, evidence, references) == set()
-    )
+    matches = list(resolution_spans(text, references))
+    if (len(matches) != 1 or _identities(text)
+            or document_values(text, evidence, references) != set()):
+        return False
+    match, pair = matches[0]
+    if not any(pair in full_resolutions(p["text"]) for p in evidence):
+        return False
+    question = text[:match.start()] + "ACTO" + text[match.end():]
+    parsed = _STATUS_QUESTION.fullmatch(question)
+    if not parsed:
+        return False
+    subject = parsed["scope"] or ""
+    return not (_ASSERTION.search(subject) or re.search(
+        r"\b(?:y|se|ni|que|certifica|confirma|cuando|desde|pues|\w+ó|\w+aron)\b", subject, re.I,
+    ))
