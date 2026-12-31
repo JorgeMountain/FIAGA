@@ -132,19 +132,29 @@ def test_scope_revocation_before_read():
 
 def _hide_attachment(module, monkeypatch):
     real = module.retrieve
+    build = module.build_source_graph
+    maps = []
 
     def first(*args, **kwargs):
         return [r for r in real(*args, **kwargs) if r["category"] != "case_evidence"]
 
+    def observe(*args, **kwargs):
+        maps.append(kwargs.get("document_map"))
+        return build(*args, **kwargs)
+
     monkeypatch.setattr(module, "retrieve", first)
+    monkeypatch.setattr(module, "build_source_graph", observe)
+    return maps
 
 
 def test_pool_recovers_file_from_current_catalog(engine_and_case, monkeypatch):  # noqa: F811
     client, case, engine = engine_and_case
     response = upload_source(client, category="case_evidence", case_id=case["id"])
     assert response.status_code == 201
-    _hide_attachment(pool_drafts, monkeypatch)
+    maps = _hide_attachment(pool_drafts, monkeypatch)
     initial = engine.initial(case["id"])
+    assert maps == [initial["document_map"]]
+    assert maps[0]["documents"][0]["source_id"] == response.json()["id"]
     for req in initial["requests"]:
         assert req["initial_coverage"]["added_case_passages"] == 1
         assert req["sources"][0]["source_id"] == response.json()["id"]
@@ -155,10 +165,13 @@ def test_service_recovers_local_file(source_app, pdf_bytes, monkeypatch):  # noq
     case = make_case(client, pdf_bytes)
     response = upload_source(client, category="case_evidence", case_id=case["id"])
     assert response.status_code == 201
-    _hide_attachment(source_service, monkeypatch)
+    maps = _hide_attachment(source_service, monkeypatch)
     start_search(client, case)
     run = wait_search(app, client, case["id"])
     assert len(run["results"]) == 2
+    assert len(maps) == 2 and maps[0] is maps[1]
+    assert maps[0]["case_id"] == case["id"]
+    assert maps[0]["documents"][0]["source_id"] == response.json()["id"]
     for f in run["results"]:
         assert f["initial_coverage"]["added_case_passages"] == 1
         assert f["supports"][0]["source_id"] == response.json()["id"]

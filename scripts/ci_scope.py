@@ -46,7 +46,8 @@ def groups(files):
 # Solo se acotan módulos con controles de integración identificados. Las rutas
 # compartidas de permisos, almacenamiento, modelos y API quedan en la suite completa.
 RAG = set("""
-article_context assessment_guard directed_search document_links field_review field_routing
+administrative_search article_context assessment_guard directed_search document_links
+field_review field_routing initial_coverage
 independent_support evidence_selection claim_grounding claim_attribution dossier_map
 dossier_conflicts
 reading_budget retrieval_documental retrieval_generation retrieval_local retrieval_normative
@@ -56,6 +57,7 @@ source_semantic source_sufficiency source_uncertainties unified_retriever unifie
 """.split())
 RAG_TESTS = """
 *retrieval* rag_* source_* semantic_* unified_* *citation* *coverage* *scope*
+administrative_search directed_* reading_continuity
 *provenance* *validity* *requirement* independent_support compact_assessment evidence_*
 automatic_secop secop_lookup tabular_* document_* application_scope_regressions
 request_trace* request_intent* specific_pending wave8_budget live_trace

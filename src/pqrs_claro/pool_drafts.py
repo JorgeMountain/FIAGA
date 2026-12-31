@@ -403,6 +403,7 @@ class PoolDrafts:
                 lambda req, rows: enriched(req, batch.get(req, rows)),
                 assessor, read_saver, check_scope=check_scope,
                 case_passages=audit_view.case_passages if audit_view else (),
+                document_map=document_map,
                 followup=lambda req, query: enriched(req, batch.followup(req, query)),
                 local_followup=lambda req, query: batch.followup(req, query, local_only=True),
                 review_external=secop.review, field_preview=fields.preview,

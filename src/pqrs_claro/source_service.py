@@ -62,7 +62,7 @@ from .source_semantic import (
 from .source_validity import effective_case_reference_date
 from .storage import Conflict, now
 
-SOURCE_ANALYSIS_VERSION = 40
+SOURCE_ANALYSIS_VERSION = 41
 # Version the prompt, schema and validation policy used by a reader checkpoint.
 SOURCE_READER_POLICY_VERSION = 35
 # Compatibilidad solo para visualizar resultados terminados. Una política
@@ -1514,6 +1514,11 @@ class SourceService:
                                 else chunks)
                 audit_view = (CatalogInventory(requests[0], catalog, audit_chunks)
                               if requests else None)
+                # Un solo cotejo por expediente. Las pistas se usan únicamente para
+                # localizar pasajes del inventario autorizado de esta generación.
+                document_map = (prepare_document_map(case, self.library, catalog)
+                                if audit_view and audit_view.case_passages else None)
+                check_scope()
             run["retrieval_warning"] = semantic.warning
             run["retrieval_progress"] = {"phase": "searching", **semantic.diagnostics}
             if (semantic.diagnostics.get("budget_exhausted") and self.semantic_preparation
@@ -1603,6 +1608,7 @@ class SourceService:
                         lambda req, chunks: enriched(req, batch.get(req, chunks)),
                         assessor, saver, prior_config=prior_config, recheck_only=recheck_only,
                         case_passages=audit_view.case_passages,
+                        document_map=document_map,
                         followup=lambda req, query: enriched(req, batch.followup(req, query)),
                         local_followup=lambda req, q: batch.followup(req, q, local_only=True),
                         review_external=secop.review, field_preview=fields.preview,

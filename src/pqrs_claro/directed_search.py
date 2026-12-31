@@ -4,6 +4,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass
 
+from .administrative_search import administrative_probe
 from .document_links import _CODE, _CONTRACT
 from .external_connectors import _strip_contacts
 from .reading_continuity import preserve_passages
@@ -143,7 +144,7 @@ def contract_review(request, finding, feedback):
     return None, "document_review"
 
 
-def local_probe(request, finding, feedback=None):
+def local_probe(request, finding, feedback=None, *, document_map=None):
     """Solo la propia petición o una cita por líneas pueden proporcionar la clave."""
     if finding.get("status") not in {"needs_evidence", "no_matches"}:
         return None, "not_pending"
@@ -170,6 +171,12 @@ def local_probe(request, finding, feedback=None):
             if passage["use"] not in {"manual", "written_fact"}:
                 refs.update(_literal_refs(passage["text"]))
     if not refs:
+        if not mentioned and not contract_ids(own):
+            if probe := administrative_probe(request, document_map):
+                # Un número de oficio compuesto también puede coincidir con la
+                # gramática de SECOP. No arrastrar identificadores contractuales.
+                if not set(_references(own)) - {ref[2] for ref in probe.references}:
+                    return probe, "local_literal"
         return None, "no_literal_anchor"
     if (len(refs | mentioned) != 1 or contract_ids(own)
             or {s.casefold() for s in _references(own)} - refs):
