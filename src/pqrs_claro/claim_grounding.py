@@ -10,12 +10,20 @@ from typing import Literal
 from pydantic import Field
 
 from .claim_attribution import Attribution, local_attributions
+from .claim_origins import (
+    document_values,
+    factual_values,
+    full_resolutions,
+    limited_reference,
+    period_scope,
+    resolution_scope,
+)
 from .claim_totals import contract_sum
 from .claim_values import claim_values
 from .models import StrictModel
 from .source_sufficiency import coverage_uses
 
-LINE_POLICY = 5
+LINE_POLICY = 6
 
 WRITE_LINES = """
 Cuando haya authorized_passages, usa exclusivamente esos pasajes para afirmar hechos
@@ -30,10 +38,15 @@ Conserva las denominaciones, los verbos y las condiciones del pasaje al explicar
 reglas, beneficios y obligaciones. No añadas acciones a un requisito, no sustituyas
 el beneficio por su plazo ni amplíes el nombre de una entidad con datos de contexto.
 Al corregir una frase conserva las demás condiciones en sus términos originales.
+Para identificar una fuente, cita su encabezado autorizado junto al contenido si ambos
+pertenecen a la misma versión. Mantén el número y el año completos del acto. No uses el
+nombre de archivo como prueba. Si el período solo figura en el inciso, indica expresamente
+que es el período consultado y separa los hechos del antecedente en otra oración.
 Escribe desde la voz de la institución. Separa la afirmación de la fuente y la cautela
-en oraciones distintas. En la cautela indica solo el límite del pasaje. Si una fecha,
-un nombre entre comillas o una cifra procede solo de la solicitud, remite a «el documento
-solicitado» y conserva la identificación en el pendiente. No la atribuyas a la fuente.
+en oraciones distintas. En la cautela indica solo el límite del pasaje. Si una fecha
+de un documento, un nombre entre comillas o una cifra solo procede de la solicitud,
+remite a «el documento solicitado» y conserva la identificación en el pendiente. No la
+atribuyas a la fuente.
 Conserva literalmente los nombres completos de autoridades tal como aparecen en las
 líneas autorizadas. No deduzcas una autoridad ni un artículo del título o del plan.
 """
@@ -67,6 +80,12 @@ Sin statement_review devuelve claim_checks vacío.
 Una cautela como «Los pasajes no permiten determinar si se cumplió la condición»
 es limitation con passage_ids vacío. Una afirmación sobre lo que sucedió, incluso
 negativa o acompañada de una reserva, requiere respaldo. Nunca la marques limitation.
+request_periods solo identifica períodos de la pregunta cotejados contra el original.
+Usa limitation sin citas si el texto únicamente delimita la consulta y no afirma el hecho.
+resolution_references identifica referencias abreviadas al acto ya citado en el párrafo.
+RR número/año y Resolución Rectoral número de año identifican el mismo par. Comprueba
+su función y sentido. Distingue el pasaje autorizado del bloque circundante al evaluar
+una negación. No atribuyas al pasaje palabras que solo aparecen fuera de sus líneas.
 """
 
 
@@ -104,7 +123,8 @@ _SOURCE_LIMIT = re.compile(
     r"(?:permiten (?:determinar|establecer|precisar|concluir)|"
     r"precisan?|determinan?|establecen?|indican?|acreditan?|confirman?|aportan?)"
     rf"|con {_DOCUMENT} no es posible (?:informar|determinar|establecer|confirmar|concluir)"
-    r"|pero no determinan por sí mism[oa]s)\b", re.I,
+    r"|pero no determinan por sí mism[oa]s"
+    r"|(?:por sí sol[oa]s|pero) no documentan)\b", re.I,
 )
 
 
@@ -149,7 +169,7 @@ def _contains(passage, literal):
     return True
 
 
-def _problem(text, evidence, calculation=None):
+def _problem(text, evidence, calculation=None, *, references=None, scope=None):
     if not evidence:
         return "missing_passage"
     for item in evidence:
@@ -162,12 +182,27 @@ def _problem(text, evidence, calculation=None):
         if not any(_contains(item["text"], literal) for item in evidence):
             return "quote_outside_lines"
     # Whole values only. A year or an amount cannot be assembled from other numbers.
-    values = {n for item in evidence for n in claim_values(item["text"])}
+    values = {n for item in evidence for n in factual_values(item["text"])}
     if calculation:
         values.add(("cop", calculation["total_cop_cents"]))
-    if not claim_values(text) <= values:
+    required = document_values(text, evidence, references or {})
+    if scope and required is not None:
+        # Solo la comprobación previa. Un veredicto de hecho exige revalidar
+        # el período contra los pasajes elegidos, sin esta excepción.
+        required = required - {("number", p) for p in scope["periods"]}
+    if required is None or not required <= values:
         return "number_outside_lines"
     return None
+
+
+def _valid_limitation(text, evidence, references, scope):
+    if _QUOTE.search(text):
+        return False
+    if scope:
+        return True
+    if claim_values(text):
+        return limited_reference(text, evidence, references)
+    return _limitation(text)
 
 
 def _matches(loc, source, citation):
@@ -267,8 +302,11 @@ class Grounding:
             refs = statement["allowed_passage_ids"]
             local = self.local.get(sid)
             calculation = statement.get("contract_sum")
+            references = statement.get("resolution_references", {})
+            scope = statement.get("request_periods")
+            evidence = [self.passages[p] for p in refs]
             reason = (local.error if local else
-                      _problem(text, [self.passages[p] for p in refs], calculation))
+                      _problem(text, evidence, calculation, references=references, scope=scope))
             selected = []
             detail = ""
             if local:
@@ -288,9 +326,11 @@ class Grounding:
                     if calculation and not set(calculation["passage_ids"]) <= set(selected):
                         reason = "claim_incomplete"
                     else:
-                        reason = _problem(text, [self.passages[p] for p in selected], calculation)
-                elif (status != "limitation" or selected or not _limitation(text)
-                      or _QUOTE.search(text) or claim_values(text)):
+                        reason = _problem(text, [self.passages[p] for p in selected], calculation,
+                                          references=references)
+                elif (status != "limitation" or selected or not _valid_limitation(
+                    text, evidence, references, scope
+                )):
                     reason = "claim_unverified"
                     detail = " " + verdict["explanation"].strip()
                     if status == "limitation":
@@ -299,6 +339,12 @@ class Grounding:
                         )
             head = f"Párrafo {number + 1}, enunciado {sid}. "
             if reason:
+                if reason == "number_outside_lines" and document_values(
+                    text, evidence, references
+                ) is None:
+                    detail = (" Comprueba el tipo y número del acto con su encabezado en las "
+                              "líneas autorizadas de la misma versión. El nombre del archivo "
+                              "no acredita su identidad.")
                 message = head + _MESSAGES[reason] + detail
                 issues.append(dict(code=reason, description=message, paragraph_index=number))
             elif verdicts is not None:
@@ -318,6 +364,11 @@ class Grounding:
                 else:
                     message = head + (" / ".join(labels) if labels
                                       else "Cautela sin hechos nuevos.")
+                    if scope and not selected:
+                        message += (f" Período consultado en la petición, página {scope['page']}, "
+                                    f"líneas {scope['line_start']}–{scope['line_end']}.")
+                    if references:
+                        message += " Referencia al mismo acto del párrafo."
             else:
                 continue
             if calculation and not reason:
@@ -370,12 +421,21 @@ def grounding(record, paragraphs, *, aliases=None, request=None):
         refs = [p for k in keys for p in by_source[k]] if all(by_source[k] for k in keys) else []
         parts = list(_parts(paragraph["text"]))
         origins = local_attributions(request, record, parts, keys, sources, refs, passages)
+        prior = set()
         for i, part in enumerate(parts):
             sid = f"T{len(statements)+1}"
             if i in origins:
                 local[sid] = origins[i]
             statement = dict(statement_id=sid, paragraph_index=number,
                              text=part, allowed_passage_ids=refs)
+            if i not in origins and refs:
+                if (request and request.get("id") == record.get("request_id")
+                        and request.get("case_id") == record.get("case_id", request.get("case_id"))
+                        and (scope := period_scope(part, request))):
+                    statement["request_periods"] = scope
+                if resolved := resolution_scope(part, prior, [passages[p] for p in refs]):
+                    statement["resolution_references"] = resolved
+                prior.update(full_resolutions(part))
             if i not in origins and refs and len(keys) >= 2:
                 calculation = contract_sum(
                     request, record, paragraph, part, sources, by_source, passages,
