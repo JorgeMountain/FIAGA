@@ -209,7 +209,10 @@ def check_lines(question, answer, call):
             return answer, [dict(n=0, code="incomplete_support_check")], [], []
         issues = []
         if data and verdict["apartados_reservados"] != [p["apartado"] for p in data["apartados"]]:
-            issues.append(dict(n=0, code="incomplete_request_reservation"))
+            if public_coverage.shared_reservation(data, verdict, answer):
+                verdict["shared_scope"] = dict(part=2, reserved_with=1)
+            else:
+                issues.append(dict(n=0, code="incomplete_request_reservation"))
         if verdict["afirma_hecho_o_regla"] or answer["estado"] == "completa":
             issues.append(dict(n=0, code="uncited_claim"))
         if not verdict["explica_limite"] or not verdict["identifica_soporte_faltante"]:
@@ -218,6 +221,10 @@ def check_lines(question, answer, call):
                                         verdict="insuficiente" if issues else "limite",
                                         **verdict)]
     log, pending, changes = _review(question, answer, call, final=False)
+    if public_coverage.scope_limit(question, answer, pending, log):
+        # Conservar la reserva y su dictamen. Corregir únicamente la etiqueta.
+        action = dict(code="partial_scope_reservation", n=0, part=pending[0]["part"])
+        return {**answer, "estado": "parcial"}, [], [action], log
     claims = [i for i in pending if i["code"] == "unsupported_claim"]
     if not changes or len(changes) != len(claims) or any(
         item["code"] not in {"unsupported_claim", "contradictory_conclusion"}

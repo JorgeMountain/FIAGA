@@ -95,6 +95,97 @@ def requests(question):
                 nota=next((x for x in note.groups() if x), "") if note else "")
 
 
+_SCOPE = re.compile(
+    r"(?:me interesa|quiero|necesito|solicito) (?:conocer |saber )?"
+    r"(?:el (?P<data>dato)|la (?P<date>fecha)|la decisión|el resultado) "
+    r"(?:registrad[oa]|concret[oa]|exact[oa]|efectiv[oa]|individual)"
+    r"(?:,? no (?:el plazo|la regla|el procedimiento) general)?\.?", re.I,
+)
+_RECORD = re.compile(
+    r"\b(?:constancia|acta|registro|certificado|comprobante|expediente|resolución)\b", re.I,
+)
+_EVENT = re.compile(
+    r"\b(?:decisión|resultado|fallo|veredicto|concepto|recomendación) (?:des)?favorable\b", re.I,
+)
+_ASSERTION = re.compile(
+    r"\b(?:pero(?! no\b)|sin embargo|sí|consta que|se confirma|se acredita|en realidad|"
+    r"fue (?:aceptad|aprobad|rechazad)[ao])\b|\d", re.I,
+)
+
+
+def shared_reservation(data, verdict, answer):
+    """Una precisión de alcance no crea un segundo hecho que acreditar.
+
+    Se conserva el dictamen original. Solo se admite una precisión sin objeto
+    nuevo, tras una única pregunta ya reservada sobre el mismo dato individual.
+    """
+    parts = data["apartados"]
+    if (data["nota"] or len(parts) != 2 or verdict["apartados_reservados"] != [1]
+            or verdict["afirma_hecho_o_regla"] or not verdict["explica_limite"]
+            or not verdict["identifica_soporte_faltante"] or answer["estado"] != "abstencion"):
+        return False
+    first, last = (p["solicitud"] for p in parts)
+    scope = _SCOPE.fullmatch(last)
+    question = re.fullmatch(r"[^¿?]*¿([^¿?]+)\?", first)
+    text = answer["respuesta"]
+    if (not scope or not question or re.search(r"\b(?:y|además|también)\b", question[1], re.I)):
+        return False
+    limit = re.match(
+        r"no (?:puedo|podemos|se puede|es posible) (?:confirmar|determinar|verificar) "
+        r"([^.:;]+)", text, re.I,
+    )
+    if not limit or not _RECORD.search(text, limit.end()):
+        return False
+    # No compartir la constancia entre trámites distintos.
+    refs = r"\b(?=\w*\d)(?=\w*[a-zA-Z])\w{6,}\b"
+    if (set(re.findall(refs, first)) != set(re.findall(refs, text))
+            or _ASSERTION.search(re.sub(refs, "", text[limit.end():]))):
+        return False
+    if scope["data"] or scope["date"]:
+        event = re.search(r"\b(\w{4,}?)(?:ó|aron|ieron|ación|ado|ada)\b", question[1], re.I)
+        return bool(event and re.search(r"\b(?:qué (?:día|fecha)|cuándo)\b", question[1], re.I)
+                    and re.search(r"\b(?:día|fecha|cuándo)\b", limit[1], re.I)
+                    and re.search(rf"\b{re.escape(event[1])}(?:ó|aron|ieron|ación|ado|ada)\b",
+                                  limit[1], re.I))
+    event = _EVENT.search(question[1])
+    return bool(event and event[0].casefold() in limit[1].casefold()
+                and not re.search(r"\b(?:qué|quién|cómo|cuándo|dónde|cuánto)\b", question[1], re.I))
+
+
+def scope_limit(question, answer, pending, log):
+    """Identificar una reserva explícita sobre lo que puede probar una norma."""
+    if (len(pending) != 1 or pending[0]["code"] != "unresolved_request"
+            or answer["estado"] != "completa"):
+        return False
+    part = pending[0]["part"]
+    data = requests(question)
+    if data["nota"] or not any(
+        p["status"] == "respondido" for row in log for p in row.get("parts", [])
+    ):
+        return False
+    target = data["apartados"][part - 1]["solicitud"]
+    scope = re.fullmatch(
+        r"(?:con (?:el solo|la sola)|(?:solo|únicamente) con (?:el|la)) "
+        r"(reglamento|norma|acuerdo|ley|estatuto|resolución),? "
+        r"¿(?:se sabe|se puede (?:confirmar|determinar|saber)) si ([^¿?;,.]+)\?", target, re.I,
+    )
+    units = [u for u in log if any(p["part"] == part for p in u.get("parts", []))]
+    if (not scope or len(units) != 1 or not units[0]["aliases"]
+            or units[0]["verdict"] != "limite"):
+        return False
+    u = units[0]
+    text = answer["respuesta"][u["start"]:u["end"]]
+    # Exigir la misma proposición literal, salvo el cambio de persona gramatical.
+    predicate = re.sub(r"\b(?:mi|tu|su)\b", "su", scope[2].casefold())
+    statement = re.sub(r"\b(?:mi|tu|su)\b", "su", text.casefold())
+    match = re.match(
+        rf"(?:\d+[.)] )?(?:el|la) {scope[1].casefold()} (?:por sí sol[oa] |citad[oa] )?"
+        rf"no permite (?:confirmar|saber|determinar) si {re.escape(predicate)}[.:;]", statement,
+    )
+    return bool(match and _RECORD.search(statement, match.end())
+                and not _ASSERTION.search(statement, match.end()))
+
+
 def audit(data, result, log, state):
     """Los enlaces de cobertura nunca sustituyen la verificación de afirmaciones."""
     parts = result["apartados"]
