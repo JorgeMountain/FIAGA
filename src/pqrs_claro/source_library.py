@@ -919,6 +919,47 @@ class SourceLibrary:
         if current() != (sources, corpus_sources):
             raise SourceScopeError("Las fuentes cambiaron durante la comprobación.")
 
+    def authorize_original(self, candidate, case_id):
+        """Renueva permisos y edición aun si el cotejo va a reutilizarse de caché."""
+        self._candidate_original(candidate, case_id, verify_sha=False)
+
+    def original_for_candidate(self, candidate, case_id):
+        """Abre la edición solicitada como evidencia, sin permisos de visor histórico."""
+        return self._candidate_original(candidate, case_id, verify_sha=True)
+
+    def _candidate_original(self, candidate, case_id, *, verify_sha):
+        sid = candidate.get("source_id")
+        if not isinstance(sid, str) or not sid or not case_id:
+            raise SourceScopeError("Faltan la fuente o el expediente del cotejo.")
+        if self.corpus is not None and sid.startswith("doc_"):
+            allowed = self.linked_collections(case_id)
+            if candidate.get("collection_id") not in allowed:
+                raise SourceScopeError("La colección del cotejo ya no está autorizada.")
+            return self.corpus.original(
+                sid, case_id=case_id, allowed_collections=[candidate["collection_id"]],
+                verify_sha=verify_sha, candidate=candidate,
+            )
+
+        sources = self._scoped_sources(case_id, evidence_only=True, source_ids=[sid])
+        if not sources:
+            raise SourceScopeError("La fuente del cotejo ya no pertenece al expediente.")
+        source = sources[0]
+        if (
+            source["id"] != sid
+            or source.get("review_status") == "rejected"
+            or source.get("validity") == "repealed"
+            or any(candidate.get(k) != source.get(k) for k in (
+                "document_id", "version", "sha256", "collection_id", "case_id"
+            ))
+        ):
+            raise SourceScopeError("El cotejo no corresponde a esta versión de la fuente.")
+        path = (self.root / sid / ("original" + Path(source["filename"]).suffix.lower())).resolve()
+        if not path.is_relative_to(self.root.resolve()) or not path.is_file():
+            raise DomainError("No se encontró el original autorizado para el cotejo.")
+        if verify_sha:
+            self.verify_originals(sources)
+        return path
+
     def original(self, source_id, case_id=None):
         # Verifying the original only needs its authorized filename and digest.
         # Source pages can be large and are read separately by the document viewer.
