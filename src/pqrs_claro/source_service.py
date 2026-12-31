@@ -64,11 +64,11 @@ from .storage import Conflict, now
 
 SOURCE_ANALYSIS_VERSION = 43
 # Version the prompt, schema and validation policy used by a reader checkpoint.
-SOURCE_READER_POLICY_VERSION = 35
+SOURCE_READER_POLICY_VERSION = 36
 # Compatibilidad solo para visualizar resultados terminados. Una política
 # futura debe confirmar expresamente que conserva el contrato de lectura.
 _SAVED_READER_POLICIES = (
-    17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35,
+    17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36,
 )
 # Only searches whose catalog includes a bounded edition depend on this policy.
 VALIDITY_PERIOD_POLICY_VERSION = 2

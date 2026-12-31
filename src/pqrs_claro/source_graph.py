@@ -15,6 +15,7 @@ from .independent_support import assess_with_independent_support
 from .initial_coverage import initial_candidates, initial_coverage
 from .performance_metrics import operation
 from .reading_continuity import keep_open_controls, preserve_passages
+from .review_pairs import preserve_review_pairs
 from .source_library import digest
 from .source_scope import source_in_scope
 
@@ -135,6 +136,15 @@ def build_source_graph(
         # El estado de recuperación inicial se conserva para comparar checkpoints.
         # Cada ronda usa todos los soportes aceptados por la lectura anterior.
         candidates = state["candidates"]
+        batches = [candidates]
+
+        def read_round(req, rows):
+            result = read(req, rows)
+            # El lector puede omitir una cara al seleccionar soportes. El conjunto
+            # se limita a las rondas de este punto, no al catálogo ni a otros lotes.
+            batches.append(rows)
+            return result
+
         seen = {c["chunk_id"] for c in candidates}
         rounds = []
         queries = set()
@@ -197,7 +207,7 @@ def build_source_graph(
             started = time.monotonic()
             with operation(stage, request_id=request["id"]):
                 finding = supplement(
-                    request, finding, candidates, query, directed, read, check_scope,
+                    request, finding, candidates, query, directed, read_round, check_scope,
                     external=external, accepted=accepted, seen=seen, local=local_only,
                 )
             trace = finding["second_search"]
@@ -233,7 +243,7 @@ def build_source_graph(
                 state["candidates"], state.get("added_case_passages", 0), finding
             )
             finding = {**finding, "initial_coverage": detail}
-        return {"finding": finding}
+        return {"finding": preserve_review_pairs(request, finding, batches)}
 
     graph = StateGraph(SourceState)
     graph.add_node("retrieve_sources", retrieve_sources)
