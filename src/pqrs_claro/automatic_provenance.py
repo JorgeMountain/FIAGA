@@ -35,7 +35,6 @@ _FIELDS = (
     "validity",
     "extraction_revision",
     "filename",
-    "title",
     "location_kind",
     "extraction_status",
     "case_id",
@@ -274,7 +273,11 @@ def _verify(library, case_id, source):
         elif rec["extract_status"] not in {"ready", "partial"}:
             return None
         metadata = bridge._to_source_body(rec, current_case_id=case_id)
-        if any(source.get(field) != metadata[field] for field in _FIELDS):
+        if (
+            not isinstance(source.get("title"), str)
+            or not source["title"].strip()
+            or any(source.get(field) != metadata[field] for field in _FIELDS)
+        ):
             return None
         root, path = _resolve_root_and_path(bridge, rec)
         if root is None or path is None:
