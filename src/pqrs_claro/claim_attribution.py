@@ -7,8 +7,92 @@ from dataclasses import dataclass
 
 from .evidence_partial import COPY_CONDITION, COPY_PENDING, IDENTITY_CAUTIONS, _contract
 from .information_requests import _POSITIVE, _open, conditional_copy
+from .request_intent import classify_request_intent
 from .source_context import period_scope_digest
+from .source_documents import available_copy_matches
 from .source_scope import _plain_lexical_text, source_in_scope
+
+_COPY_AVAILABILITY = re.compile(
+    r"^(?:el archivo(?: conservado)?|la copia conservada|este archivo) "
+    r"permite preparar (?:su consulta(?: o copia)?|la copia)"
+    r"(?: digital)?(?: simple)?(?: solicitada)?[.;]?$",
+    re.I,
+)
+_COPY_FORBIDDEN = re.compile(
+    r"\b(?:entregad[ao]|remitid[ao]|enviad[ao]|adjunt[ao]|certificad[ao]|autentic[ao]|"
+    r"firmad[ao]|oficial|expedid[ao]|cotejad[ao]|verificad[ao])\b",
+    re.I,
+)
+
+
+def identified_copy_passages(request, record, keys, sources, passage_ids, passages):
+    """Map authorized passages whose stored file availability was verified by FIAGA.
+
+    Only availability=identified_copy is surfaced. Authenticity and delivery
+    remain uncertified and pending.
+    """
+    states = (record.get("sufficiency") or {}).get("document_states") or {}
+    if not states or not passage_ids:
+        return {}
+    matched = bool(
+        request
+        and request.get("id")
+        and request["id"] == record.get("request_id")
+        and request.get("case_id") == record.get("case_id", request.get("case_id"))
+    )
+    if request and not matched:
+        return {}
+    if matched and not classify_request_intent(request)["document_delivery_requested"]:
+        return {}
+    verified_sources = {}
+    for key in keys:
+        source = sources.get(key)
+        if not source:
+            continue
+        sid = source.get("source_id")
+        state = states.get(sid) if sid else None
+        if (
+            not isinstance(state, dict)
+            or state.get("availability") != "identified_copy"
+            or source.get("role") != "document"
+            or source.get("is_latest") is False
+            or source.get("validity") == "superseded"
+            or source.get("origin_selection") == "candidate"
+        ):
+            continue
+        if matched and (
+            not source_in_scope(request, source) or not available_copy_matches(request, source)
+        ):
+            continue
+        verified_sources[sid] = state
+    if not verified_sources:
+        return {}
+    by_alias = {
+        passages[pid]["source"]: sid
+        for key in keys
+        if (src := sources.get(key)) and src.get("source_id") in verified_sources
+        for pid in passage_ids
+        if passages[pid].get("source")
+        and passages[pid].get("use") == "document_delivery"
+        and key == src.get("chunk_id")
+    }
+    result = {}
+    for pid in passage_ids:
+        item = passages[pid]
+        if item.get("use") != "document_delivery":
+            continue
+        sid = by_alias.get(item.get("source"))
+        if not sid:
+            continue
+        state = verified_sources[sid]
+        result[pid] = {
+            "source": item["source"],
+            "availability": "identified_copy",
+            "authenticity": "not_inferred_from_availability",
+            "delivery": "pending",
+            "authentication_requested": bool(state.get("authentication_requested")),
+        }
+    return result
 
 
 @dataclass(frozen=True)
@@ -178,4 +262,20 @@ def local_attributions(request, record, parts, keys, sources, passage_ids, passa
             result[0] = Attribution("located_quote", "Encabezado localizado literalmente.", pid)
             for i in (1, 2):
                 result[i] = Attribution("procedural_caution", "Cautela de identificación de FIAGA.")
+    copy_passages = identified_copy_passages(request, record, keys, sources, passage_ids, passages)
+    if copy_passages:
+        for i, part in enumerate(parts):
+            if i in result:
+                continue
+            prose = " ".join(part.split())
+            if (
+                not re.search(r'[«»“”"\d]', prose)
+                and not _COPY_FORBIDDEN.search(prose)
+                and _COPY_AVAILABILITY.fullmatch(prose)
+            ):
+                result[i] = Attribution(
+                    "identified_copy_availability",
+                    "Disponibilidad del archivo conservado verificada por FIAGA "
+                    "(sin acreditar autenticidad ni entrega).",
+                )
     return result

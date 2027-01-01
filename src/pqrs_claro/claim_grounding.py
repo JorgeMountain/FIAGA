@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from pydantic import Field
 
-from .citation_identity import attribution_issue
-from .claim_attribution import Attribution, local_attributions
+from .citation_identity import _ACT, _HEADING, _fold, _same, attribution_issue
+from .claim_attribution import Attribution, identified_copy_passages, local_attributions
 from .claim_execution import execution_shift
 from .claim_origins import (
     document_values,
@@ -25,7 +25,7 @@ from .claim_values import claim_values
 from .models import StrictModel
 from .source_sufficiency import coverage_uses
 
-LINE_POLICY = 8
+LINE_POLICY = 9
 
 WRITE_LINES = """
 Cuando haya authorized_passages, usa exclusivamente esos pasajes para afirmar hechos
@@ -55,6 +55,9 @@ Separa enunciados de petición, función, antecedente y ejecución. Si el antece
 describe quién realiza una tarea, conserva ese alcance y el tiempo verbal. Para
 afirmar que ya la realizó exige constancia de la actuación y su objeto en las líneas.
 Si hay dos antecedentes, identifica cada uno por sus propios pasajes autorizados.
+Cuando document_states marque availability=identified_copy para un soporte document,
+puedes informar que se localizó el archivo conservado y que permite preparar la copia
+simple solicitada, sin afirmar entrega efectiva, firma, autenticidad ni certificación.
 """
 
 CHECK_LINES = """
@@ -94,6 +97,13 @@ resolution_references identifica referencias abreviadas al acto ya citado en el 
 RR número/año y Resolución Rectoral número de año identifican el mismo par. Comprueba
 su función y sentido. Distingue el pasaje autorizado del bloque circundante al evaluar
 una negación. No atribuyas al pasaje palabras que solo aparecen fuera de sus líneas.
+Si identified_copy_passages incluye un passage_id autorizado del enunciado, Python ya
+verificó que el archivo conservado está localizado y permite preparar su consulta o
+copia simple (availability=identified_copy). No rechaces por falta de mención literal
+en el texto del PDF frases como «se localizó el archivo conservado» o «el archivo
+permite preparar la copia simple» cuando la identificación del documento esté respaldada
+por ese pasaje. Mantén el rechazo si el texto afirma entrega efectiva, envío, firma,
+autenticidad o certificación no acreditadas.
 """
 
 
@@ -179,8 +189,22 @@ def _report_limit(prose, continuation):
     return True
 
 
+_SCOPE_CAUTION = re.compile(
+    r"^(?:pero |(?:esto|ello|lo anterior) )?no (?:significa|implica|supone|equivale a|"
+    r"indica|informa|se (?:afirma|certifica|acredita|confirma|declara)) que\s+"
+    r"(?:(?:la|esta|esa|el|este|ese) (?:copia|archivo|documento|ejemplar|entrega) )?"
+    r"(?:(?:ya )?(?:haya sido|se haya|fue|esté|quede) "
+    r"(?:entregad[ao]|remitid[ao]|enviad[ao]|expedid[ao]|certificad[ao]|autenticad[ao]|"
+    r"verificad[ao]|cotejad[ao]|aprobad[ao])|"
+    r"la entrega (?:ya )?(?:haya ocurrido|se haya realizado|haya tenido lugar))\.?$",
+    re.I,
+)
+
+
 def _limitation(text, *, continuation=False):
     prose = " ".join(text.split()).removesuffix(";")
+    if _SCOPE_CAUTION.fullmatch(prose):
+        return True
     if _REPORT_LIMIT.match(prose) or _CONTINUATION.match(prose):
         return _report_limit(prose, continuation)
     if _LIMIT.search(text):
@@ -327,11 +351,75 @@ _MESSAGES = {
 }
 
 
+_SCOPE_YEAR = re.compile(
+    r"\b(?:para\s+la\s+vigencia|vigencia)\s+((?:19|20)\d{2})\b|"
+    r"\bpresupuesto[^.;]{0,60}\b((?:19|20)\d{2})\b"
+)
+
+
+def _norm_passage_meta(source, passage_text, start):
+    """Derive structural norm identity strictly from the cited verified norm support."""
+    if (
+        not source
+        or source.get("category") not in {"institutional_norm", "national_norm"}
+        or source.get("is_latest") is False
+        or source.get("validity") == "superseded"
+        or source.get("origin_selection") == "candidate"
+    ):
+        return {}
+    meta = {}
+    quote_lines = (source.get("quote") or "").splitlines()
+    # Enclosing article heading: only when the passage itself does not start an article.
+    if not _HEADING.search(_fold(passage_text)) and start > 1:
+        for line in reversed(quote_lines[: start - 1]):
+            if heading := _HEADING.match(_fold(line)):
+                meta["_enclosing_article"] = heading.group(1)
+                break
+    # Verified act identity: prefer literal top-of-chunk header; never let a
+    # conflicting catalog title override literal text in the chunk header.
+    top_text = _fold("\n".join(quote_lines[:5]))
+    header_match = _ACT.search(top_text)
+    header_act = header_match.groups() if header_match else None
+    title_folded = _fold(source.get("title") or "")
+    title_match = _ACT.match(title_folded.lstrip(" «"))
+    if not title_match and "·" in title_folded:
+        _, _, after = title_folded.partition("·")
+        title_match = _ACT.match(after.lstrip())
+    title_act = title_match.groups() if title_match else None
+    if header_act and title_act:
+        if _same(header_act, title_act):
+            year = header_act[3] or title_act[3]
+            subtype = header_act[1] or title_act[1]
+            meta["_norm_act"] = (header_act[0], subtype, header_act[2], year)
+        else:
+            meta["_norm_act"] = header_act
+    elif header_act:
+        meta["_norm_act"] = header_act
+    elif title_act:
+        meta["_norm_act"] = title_act
+    scope_years = {
+        y for m in _SCOPE_YEAR.finditer(title_folded) if (y := m.group(1) or m.group(2))
+    }
+    if scope_years:
+        meta["_norm_scope_years"] = scope_years
+    return meta
+
+
 @dataclass
 class Grounding:
     passages: dict
     statements: list
     local: dict[str, Attribution]
+    passage_meta: dict[str, dict] = field(default_factory=dict)
+    identified_copies: dict[str, dict] = field(default_factory=dict)
+
+    def _evidence(self, passage_ids):
+        return [
+            {**self.passages[p], **self.passage_meta[p]}
+            if p in self.passage_meta
+            else self.passages[p]
+            for p in passage_ids
+        ]
 
     @property
     def needs_model(self):
@@ -346,8 +434,13 @@ class Grounding:
             for s in self.statements
             if (entry := self.local.get(s["statement_id"])) and not entry.error
         ]
-        return {"passages": {k: v for k, v in self.passages.items() if k in cited},
-                "statements": remaining, **({"verified_context": context} if context else {})}
+        copies = {k: v for k, v in self.identified_copies.items() if k in cited}
+        return {
+            "passages": {k: v for k, v in self.passages.items() if k in cited},
+            "statements": remaining,
+            **({"verified_context": context} if context else {}),
+            **({"identified_copy_passages": copies} if copies else {}),
+        }
 
     def validate(self, verdicts=None):
         """Use structural checks alone before IA, then require every semantic verdict."""
@@ -370,7 +463,7 @@ class Grounding:
             calculation = statement.get("contract_sum")
             references = statement.get("resolution_references", {})
             scope = statement.get("request_periods")
-            evidence = [self.passages[p] for p in refs]
+            evidence = self._evidence(refs)
             reason = (local.error if local else
                       _problem(text, evidence, calculation, references=references, scope=scope))
             selected = []
@@ -380,7 +473,7 @@ class Grounding:
                     reason = "missing_passage"
                 elif local.passage_id:
                     selected = [local.passage_id]
-                    reason = _problem(text, [self.passages[local.passage_id]])
+                    reason = _problem(text, self._evidence([local.passage_id]))
             elif verdicts is not None and not reason:
                 verdict = by_id.get(sid) or {}
                 selected = verdict.get("passage_ids", [])
@@ -392,7 +485,7 @@ class Grounding:
                     if calculation and not set(calculation["passage_ids"]) <= set(selected):
                         reason = "claim_incomplete"
                     else:
-                        reason = _problem(text, [self.passages[p] for p in selected], calculation,
+                        reason = _problem(text, self._evidence(selected), calculation,
                                           references=references)
                 elif (status != "limitation" or selected or not _valid_limitation(
                     text, evidence, references, scope, continuation=continuation
@@ -472,7 +565,7 @@ def grounding(record, paragraphs, *, aliases=None, request=None):
     if aliases is None:
         aliases = {key: f"S{i}" for i, key in enumerate(sources, 1)}
         aliases.update({f["id"]: f"F{i}" for i, f in enumerate(record.get("facts", []), 1)})
-    passages, statements, local = {}, [], {}
+    passages, statements, local, passage_meta, identified_copies = {}, [], {}, {}, {}
     if request is None:
         request = record.get("request_snapshot")
     by_source = defaultdict(list)
@@ -483,12 +576,19 @@ def grounding(record, paragraphs, *, aliases=None, request=None):
             item["locator"] = source_label(sources[key])
         pid = f"L{len(passages)+1}"
         passages[pid] = dict(source=aliases[key], **item)
+        if key in sources and "start" in item:
+            if meta := _norm_passage_meta(sources[key], item["text"], item["start"]):
+                passage_meta[pid] = meta
         by_source[key].append(pid)
     for number, paragraph in enumerate(paragraphs):
         keys = [*paragraph["cited_chunk_ids"], *paragraph.get("cited_fact_ids", [])]
         refs = [p for k in keys for p in by_source[k]] if all(by_source[k] for k in keys) else []
         parts = list(_parts(paragraph["text"]))
         origins = local_attributions(request, record, parts, keys, sources, refs, passages)
+        if refs:
+            identified_copies.update(
+                identified_copy_passages(request, record, keys, sources, refs, passages)
+            )
         prior = set()
         for i, part in enumerate(parts):
             sid = f"T{len(statements)+1}"
@@ -511,4 +611,4 @@ def grounding(record, paragraphs, *, aliases=None, request=None):
                 if calculation:
                     statement["contract_sum"] = calculation
             statements.append(statement)
-    return Grounding(passages, statements, local)
+    return Grounding(passages, statements, local, passage_meta, identified_copies)
