@@ -355,6 +355,17 @@ _SCOPE_YEAR = re.compile(
     r"\b(?:para\s+la\s+vigencia|vigencia)\s+((?:19|20)\d{2})\b|"
     r"\bpresupuesto[^.;]{0,60}\b((?:19|20)\d{2})\b"
 )
+# Only a standalone document/page header line at the top of a page (line_start==1).
+# Never match another norm merely mentioned inside running prose.
+_STANDALONE_ACT_LINE = re.compile(
+    r"^(?:(?:universidad de antioquia|rectoria|consejo (?:superior|academico))"
+    r"\s*[-|·:]\s*)?"
+    r"(acuerdo|resolucion|decreto|ley|circular)"
+    r"(?:\s+(academico|superior|rectoral|administrativa|de facultad))?"
+    r"\s+(?:n(?:o\.?|[°º])?\s*)?(\d{1,8})"
+    r"(?:(?:\s+de\s+|\s*[-·/]\s*)((?:19|20)\d{2}))?"
+    r"(?:\s+\d{1,4})?[.\s]*$"
+)
 
 
 def _norm_passage_meta(source, passage_text, start):
@@ -375,11 +386,15 @@ def _norm_passage_meta(source, passage_text, start):
             if heading := _HEADING.match(_fold(line)):
                 meta["_enclosing_article"] = heading.group(1)
                 break
-    # Verified act identity: prefer literal top-of-chunk header; never let a
-    # conflicting catalog title override literal text in the chunk header.
-    top_text = _fold("\n".join(quote_lines[:5]))
-    header_match = _ACT.search(top_text)
-    header_act = header_match.groups() if header_match else None
+    # Verified act identity: only accept a standalone header line on line_start==1;
+    # if a standalone header and catalog title disagree, fail closed (no _norm_act).
+    header_act = None
+    if source.get("line_start") == 1:
+        for raw_line in quote_lines[:3]:
+            cleaned = " ".join(_fold(raw_line).split())
+            if header_match := _STANDALONE_ACT_LINE.fullmatch(cleaned):
+                header_act = header_match.groups()
+                break
     title_folded = _fold(source.get("title") or "")
     title_match = _ACT.match(title_folded.lstrip(" «"))
     if not title_match and "·" in title_folded:
@@ -391,8 +406,6 @@ def _norm_passage_meta(source, passage_text, start):
             year = header_act[3] or title_act[3]
             subtype = header_act[1] or title_act[1]
             meta["_norm_act"] = (header_act[0], subtype, header_act[2], year)
-        else:
-            meta["_norm_act"] = header_act
     elif header_act:
         meta["_norm_act"] = header_act
     elif title_act:
@@ -584,10 +597,14 @@ def grounding(record, paragraphs, *, aliases=None, request=None):
         keys = [*paragraph["cited_chunk_ids"], *paragraph.get("cited_fact_ids", [])]
         refs = [p for k in keys for p in by_source[k]] if all(by_source[k] for k in keys) else []
         parts = list(_parts(paragraph["text"]))
-        origins = local_attributions(request, record, parts, keys, sources, refs, passages)
+        origins = local_attributions(
+            request, record, parts, keys, sources, refs, passages, by_source=by_source
+        )
         if refs:
             identified_copies.update(
-                identified_copy_passages(request, record, keys, sources, refs, passages)
+                identified_copy_passages(
+                    request, record, keys, sources, refs, passages, by_source=by_source
+                )
             )
         prior = set()
         for i, part in enumerate(parts):

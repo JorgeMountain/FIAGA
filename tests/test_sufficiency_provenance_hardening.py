@@ -29,6 +29,21 @@ from tests.test_validity_provenance_visual_fixes import _build_biblioteca_corpus
             "los cupos no usados al cierre del año?"
         ),
         "En el Decreto 512 de 2018, ¿qué dependencias integraban el comité de hemeroteca?",
+        "¿Qué dice la Resolución 604 de 2020 sobre los derechos pecuniarios del laboratorio?",
+        "Según el artículo 8 del Acuerdo 730 de 2021, ¿a quién corresponde aprobar el plan?",
+        "Según el Acuerdo 730 de 2021, ¿es obligatoria la asistencia presencial al taller?",
+        "¿Qué materias regula el artículo 5 del Acuerdo 730 de 2021?",
+        "Según el Reglamento 512 de 2018, ¿en qué casos procede la suspensión del préstamo?",
+        (
+            "Según el artículo 12 del Acuerdo 910 para la vigencia fiscal 2026, "
+            "¿con cargo a qué fondos se cubre el mantenimiento?"
+        ),
+        "Según el Acuerdo 730 de 2021, ¿cómo se evalúa la práctica y cómo se determina el cupo?",
+        (
+            "En el Acuerdo 730 de 2021, ¿en qué supuestos puede ser revocada una beca "
+            "o anulada una inscripción?"
+        ),
+        "En la reforma del Acuerdo 815 de 2022, ¿qué denominación fue sustituida?",
     ],
 )
 def test_synthetic_descriptive_norms_including_singular_circular_waive_only_catalog_validity(
@@ -79,6 +94,12 @@ def test_synthetic_descriptive_norms_including_singular_circular_waive_only_cata
         "¿Se me permite inscribirme en 2027 al amparo del Acuerdo 730?",
         "Según la Circular 48 de 2019, ¿todavía es válida para mi caso?",
         "Describe el texto de la Circular 48 y dime si quedó sin vigencia.",
+        "¿La Resolución 604 de 2020 dejó de regir?",
+        "¿La Resolución 604 de 2020 fue suspendida provisionalmente?",
+        "¿El Acuerdo 730 de 2021 ha sido modificado posteriormente?",
+        "¿Qué norma prima sobre el Acuerdo 730 si hay antinomia con el 945?",
+        "¿Es obligatorio el trámite del artículo 12 del Estatuto de Laboratorios?",
+        "¿Qué norma regula el préstamo de equipos en el observatorio?",
     ],
 )
 def test_synthetic_validity_conflict_and_personal_application_always_keep_validity_check(question):

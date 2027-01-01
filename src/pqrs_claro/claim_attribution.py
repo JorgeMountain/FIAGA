@@ -25,14 +25,19 @@ _COPY_FORBIDDEN = re.compile(
 )
 
 
-def identified_copy_passages(request, record, keys, sources, passage_ids, passages):
+def identified_copy_passages(
+    request, record, keys, sources, passage_ids, passages, *, by_source=None
+):
     """Map authorized passages whose stored file availability was verified by FIAGA.
 
     Only availability=identified_copy is surfaced. Authenticity and delivery
-    remain uncertified and pending.
+    remain uncertified and pending. Each passage is bound strictly to its own
+    owning chunk/source so citing multiple documents never cross-attributes copy
+    availability.
     """
-    states = (record.get("sufficiency") or {}).get("document_states") or {}
-    if not states or not passage_ids:
+    sufficiency = record.get("sufficiency")
+    states = sufficiency.get("document_states") if isinstance(sufficiency, dict) else None
+    if not isinstance(states, dict) or not states or not passage_ids:
         return {}
     matched = bool(
         request
@@ -44,10 +49,34 @@ def identified_copy_passages(request, record, keys, sources, passage_ids, passag
         return {}
     if matched and not classify_request_intent(request)["document_delivery_requested"]:
         return {}
-    verified_sources = {}
+    allowed_pids = set(passage_ids)
+    # Resolve each chunk_id strictly to its own passage_ids; never cross-join
+    # keys with passages belonging to another cited document.
+    if by_source is not None:
+        chunk_pids = {key: [p for p in by_source.get(key, ()) if p in allowed_pids] for key in keys}
+    else:
+        chunk_keys = [k for k in keys if k in sources]
+        if len(chunk_keys) == 1:
+            chunk_pids = {chunk_keys[0]: list(passage_ids)}
+        else:
+            # Without by_source on a multi-source paragraph, match only by exact
+            # unique locator; fail closed if ambiguous.
+            from .claim_grounding import source_label
+
+            by_loc: dict[str, list[str]] = {}
+            for k in chunk_keys:
+                by_loc.setdefault(source_label(sources[k]), []).append(k)
+            chunk_pids = {k: [] for k in chunk_keys}
+            for pid in passage_ids:
+                item = passages.get(pid)
+                loc = item.get("locator") if isinstance(item, dict) else None
+                owners = by_loc.get(loc, ()) if loc else ()
+                if len(owners) == 1:
+                    chunk_pids[owners[0]].append(pid)
+    result = {}
     for key in keys:
         source = sources.get(key)
-        if not source:
+        if not isinstance(source, dict):
             continue
         sid = source.get("source_id")
         state = states.get(sid) if sid else None
@@ -64,34 +93,21 @@ def identified_copy_passages(request, record, keys, sources, passage_ids, passag
             not source_in_scope(request, source) or not available_copy_matches(request, source)
         ):
             continue
-        verified_sources[sid] = state
-    if not verified_sources:
-        return {}
-    by_alias = {
-        passages[pid]["source"]: sid
-        for key in keys
-        if (src := sources.get(key)) and src.get("source_id") in verified_sources
-        for pid in passage_ids
-        if passages[pid].get("source")
-        and passages[pid].get("use") == "document_delivery"
-        and key == src.get("chunk_id")
-    }
-    result = {}
-    for pid in passage_ids:
-        item = passages[pid]
-        if item.get("use") != "document_delivery":
-            continue
-        sid = by_alias.get(item.get("source"))
-        if not sid:
-            continue
-        state = verified_sources[sid]
-        result[pid] = {
-            "source": item["source"],
-            "availability": "identified_copy",
-            "authenticity": "not_inferred_from_availability",
-            "delivery": "pending",
-            "authentication_requested": bool(state.get("authentication_requested")),
-        }
+        for pid in chunk_pids.get(key, ()):
+            item = passages.get(pid)
+            if (
+                not isinstance(item, dict)
+                or not item.get("source")
+                or item.get("use") != "document_delivery"
+            ):
+                continue
+            result[pid] = {
+                "source": item["source"],
+                "availability": "identified_copy",
+                "authenticity": "not_inferred_from_availability",
+                "delivery": "pending",
+                "authentication_requested": bool(state.get("authentication_requested")),
+            }
     return result
 
 
@@ -227,7 +243,9 @@ def _located_header(request, source, paragraph, passage_ids, passages):
     return None
 
 
-def local_attributions(request, record, parts, keys, sources, passage_ids, passages):
+def local_attributions(
+    request, record, parts, keys, sources, passage_ids, passages, *, by_source=None
+):
     """Derivar la procedencia de nuevo tras una edición. Los índices son del párrafo."""
     if not parts:
         return {}
@@ -262,8 +280,16 @@ def local_attributions(request, record, parts, keys, sources, passage_ids, passa
             result[0] = Attribution("located_quote", "Encabezado localizado literalmente.", pid)
             for i in (1, 2):
                 result[i] = Attribution("procedural_caution", "Cautela de identificación de FIAGA.")
-    copy_passages = identified_copy_passages(request, record, keys, sources, passage_ids, passages)
-    if copy_passages:
+    copy_passages = identified_copy_passages(
+        request, record, keys, sources, passage_ids, passages, by_source=by_source
+    )
+    cited_sids = {
+        sources[k].get("source_id") for k in keys if isinstance(sources.get(k), dict)
+    }
+    has_facts = any(k not in sources for k in keys)
+    # Only clear anaphoric «El archivo permite preparar...» locally when the
+    # paragraph cites unambiguously ONE verified identified_copy document.
+    if copy_passages and len(cited_sids) == 1 and not has_facts:
         for i, part in enumerate(parts):
             if i in result:
                 continue
