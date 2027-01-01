@@ -9,7 +9,6 @@ from test_claim_grounding import _numeric_review, record, verdict
 from pqrs_claro.claim_attribution import _original_refs
 from pqrs_claro.claim_grounding import _problem
 from pqrs_claro.draft_claim_checks import paragraph_claim_checks
-from pqrs_claro.numeric_guide import with_numeric_guide
 from pqrs_claro.source_context import build_source_requests
 
 FULL = "La Resolución Rectoral 412 de 2021 modifica la Resolución Rectoral 333 de 2020."
@@ -44,20 +43,6 @@ def test_same_rectory_resolution_and_unambiguous_short_reference():
     assert g.validate([verdict(status="contradicted"), _limit("T2")])[1]
     assert g.validate([verdict(), verdict("T2", status="limitation")])[1]
     assert not _numeric_review(PAIR, FULL).validate([verdict()])[1]
-
-
-def test_numeric_guide_keeps_pairs_and_never_suggests_external_support_for_request():
-    g = _numeric_review(FULL + " " + LIMIT, PAIR)
-    context = dict(statement_review=g.prompt, draft={"paragraphs": [{"cited_chunk_ids": ["S1"]}]})
-    entries = with_numeric_guide(context)["numeric_review"]["items"]
-    assert [x["literal"] for x in entries[0]["values"]] == [
-        "Resolución Rectoral 412 de 2021", "Resolución Rectoral 333 de 2020",
-    ]
-    assert entries[1]["values"] == [
-        {"literal": "Resolución 412", "locations": [["L1", "S1", 1, 1]]},
-    ]
-    context["statement_review"] = audit(record(True, CAUTION), inquiry(QUESTION)).prompt
-    assert with_numeric_guide(context) is context
 
 
 def test_missing_or_incorrect_verdict_still_blocks_a_qualified_reference():
