@@ -69,7 +69,7 @@ def _eligible(row):
         row.get("category") in {"institutional_norm", "national_norm"}
         and meta.get("lane") == "normative" and row.get("location_kind") == "page"
         and row.get("needs_review") is True and row.get("is_latest") is True
-        and row.get("version") == 1 and row.get("extraction_status") == "ready"
+        and row.get("version") == 1 and row.get("extraction_status") in {"ready", "partial"}
         and row.get("review_status") in ("pending", None)
         and row.get("validity") in ("current", "unknown", "not_applicable")
         and not row.get("case_id") and not any(row.get(k) or meta.get(k) for k in _GUARDS)
@@ -80,12 +80,21 @@ def _eligible(row):
 
 def _review(row):
     proof = row["retrieval_metadata"]["passage_confidence"]
+    reasons = set(proof["review_reasons"])
+    allowed = (
+        reasons in ({"native_page_review"}, {"non_native_text", "ocr_page_review"})
+        or (
+            proof.get("document_partial") is True
+            and reasons in (
+                {"native_page_review", "incomplete_extraction"},
+                {"non_native_text", "ocr_page_review", "incomplete_extraction"},
+            )
+        )
+    )
     return (proof["public_norm"] and proof["status"] == "page_review"
             and proof.get("visual_scope_ok") is True
             and proof["review_scope"] in {"some_pages", "all_pages"}
-            and proof["review_reasons"] in (
-                ["native_page_review"], ["non_native_text", "ocr_page_review"],
-            ))
+            and allowed)
 
 
 def _anchors(rows, query, wanted):

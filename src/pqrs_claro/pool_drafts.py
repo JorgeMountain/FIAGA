@@ -384,8 +384,7 @@ class PoolDrafts:
                 return prepare_for_reader(
                     search, request, selected, verifier, check_scope,
                     case_id=case_id, followup=bool(followup),
-                    budget=(verifier is not None and self.sources.assessor is None
-                            and self.sources.uses_unified_retrieval),
+                    budget=False,
                 )
 
             def enriched(request, selected):

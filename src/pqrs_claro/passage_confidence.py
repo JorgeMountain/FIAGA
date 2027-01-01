@@ -8,6 +8,7 @@ from contextlib import ExitStack, closing
 from .corpus_master import open_corpus_master
 from .evidence_windows import load_pages, public_alias
 from .ocr_text import has_ocr_text
+from .text_trust import visual_range_matches
 
 _NORMS = {"institutional_norm", "national_norm"}
 _FLAGS = ("identity_conflict", "review_only", "partial_extract", "row_example",
@@ -85,7 +86,9 @@ def _visual_scope(norms, row, page):
     meta = row.get("retrieval_metadata") or {}
     unit = meta.get("unit_id")
     if (row.get("method") != page.get("method") or row.get("method") not in {"ocr", "native"}
-            or row.get("extraction_status") != "ready" or not row.get("extraction_revision")
+            or row.get("extraction_status") not in {"ready", "partial"}
+            or meta.get("partial_extract")
+            or not row.get("extraction_revision")
             or row.get("validity") in {"repealed", "superseded"}
             or meta.get("catalog_validity") in {"repealed", "superseded"}
             or meta.get("article_status") == "derogado"
@@ -100,7 +103,8 @@ def _visual_scope(norms, row, page):
     ).fetchone()
     if not edition:
         return not unit
-    if (edition[:5] != (row["version"], row["sha256"], row["extraction_revision"], "ready", 1)
+    if (edition[:5] != (row["version"], row["sha256"], row["extraction_revision"],
+                        row["extraction_status"], 1)
             or edition[5] in {"repealed", "superseded"}
             or edition[6] == "derogada_o_sustituida"):
         return False
@@ -173,7 +177,17 @@ def _confidence(row, doc, page, norms, public, scope):
     before = len(reasons)
     if any(meta.get(k) or row.get(k) for k in _FLAGS) or row.get("review_status") == "rejected":
         alert("restricted_fragment")
-    if (row.get("needs_review") is not (document_review or page_review)
+    expected_review = document_review or page_review
+    page_clean_localized = (
+        localized and not page_review and not extraction_risk
+        and page.get("method") == "native" and row.get("method") == "native"
+    )
+    review_mismatch = (
+        type(row.get("needs_review")) is not bool
+        if page_clean_localized
+        else row.get("needs_review") is not expected_review
+    )
+    if (review_mismatch
             or bool(doc["needs_review"]) != bool(page.get("any_page_needs_review"))
             or (document_review and not page_review and not localized)):
         alert("unresolved_review")
@@ -297,44 +311,47 @@ def apply_visual_verdict(row, audit):
         if "passage_confidence" in meta or any(row.get(k) or meta.get(k) for k in _FLAGS):
             return result
         return dict(result, needs_review=False, ocr_vision_verified=True)
-    allowed = {"native_page_review"} if row.get("method") == "native" else {
-        "non_native_text", "ocr_page_review"
-    }
-    if (proof.get("status") != "page_review" or proof.get("visual_scope_ok") is not True
-            or proof.get("literal") is not True or proof.get("page_review") is not True
-            or proof.get("fragment_review") is not False or proof.get("document_partial")
-            or proof.get("review_scope") not in {"all_pages", "some_pages"}
-            or set(proof.get("review_reasons") or []) != allowed
-            or any(row.get(k) or meta.get(k) for k in _FLAGS)
+    if (any(row.get(k) or meta.get(k) for k in _FLAGS)
             or row.get("is_latest") is not True
+            or proof.get("literal") is not True
+            or proof.get("fragment_review") is not False
             or proof.get("fingerprint") != _fingerprint(row, proof)):
         return result
+    if proof.get("status") == "document_review_only":
+        if (proof.get("page_review") is not False or proof.get("extraction_risk") is not False
+                or proof.get("other_page_review") is not True
+                or proof.get("review_scope") != "some_pages"
+                or proof.get("review_reasons")):
+            return result
+    else:
+        allowed = {"native_page_review"} if row.get("method") == "native" else {
+            "non_native_text", "ocr_page_review"
+        }
+        reasons = set(proof.get("review_reasons") or [])
+        partial_ok = (
+            proof.get("document_partial") is True
+            and not meta.get("partial_extract")
+            and reasons == (allowed | {"incomplete_extraction"})
+        )
+        if (proof.get("status") != "page_review" or proof.get("visual_scope_ok") is not True
+                or proof.get("page_review") is not True
+                or proof.get("review_scope") not in {"all_pages", "some_pages"}
+                or (reasons != allowed and not partial_ok)):
+            return result
     verified = dict(result, needs_review=False, ocr_vision_verified=True)
     if (not visual_range_matches(verified)
             or audit.get("quote_sha256") != hashlib.sha256(row["quote"].encode()).hexdigest()):
         return result
-    checked = dict(proof, status="vision_verified", page_review=False, extraction_risk=False,
-                   review_reasons=[], review_ranges=[], review_action="none",
-                   original_review=proof)
+    checked = dict(
+        proof,
+        status=("document_review_only" if proof.get("status") == "document_review_only"
+                else "vision_verified"),
+        page_review=False, extraction_risk=False,
+        review_reasons=[], review_ranges=[], review_action="none",
+        original_review=proof,
+    )
     checked["fingerprint"] = _fingerprint(verified, checked)
     return {**verified, "retrieval_metadata": {**meta, "passage_confidence": checked}}
-
-
-def visual_range_matches(row):
-    """La comprobación corresponde al rango completo, nunca a otros recortes de la página."""
-    audit = row.get("ocr_verification") or {}
-    return (
-        row.get("ocr_vision_verified") is True and row.get("needs_review") is False
-        and isinstance(audit, dict) and audit.get("source_method") == row.get("method")
-        and audit.get("method") == "openai_vision" and audit.get("verified") is True
-        and audit.get("status") == "verified" and audit.get("critical_check") == "matched"
-        and type(audit.get("confidence")) in (float, int) and 0.85 <= audit["confidence"] <= 1
-        and type(audit.get("parts_total")) is int and audit["parts_total"] > 0
-        and not audit.get("mismatches") and audit.get("parts_verified") == audit.get("parts_total")
-        and all(row.get(k) is not None and row[k] == audit.get(k) for k in (
-            "source_id", "sha256", "version", "page", "line_start", "line_end",
-            "extraction_revision", "chunk_id"))
-    )
 
 
 def diagnostic_eligible(row):

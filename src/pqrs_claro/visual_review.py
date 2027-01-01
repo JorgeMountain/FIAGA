@@ -21,7 +21,9 @@ def reader_verifier(service):
 
     verifier = OcrVisionVerifier(
         settings.api_key, settings.resolved_fast_model, settings.data_dir,
-        service.library, service_tier=settings.general_service_tier,
+        service.library,
+        max_pages_per_request=getattr(settings, "ocr_vision_max_pages", 4),
+        service_tier=settings.general_service_tier,
         reasoning_effort=settings.auxiliary_reasoning_effort,
     )
     try:

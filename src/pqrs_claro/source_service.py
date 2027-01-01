@@ -661,6 +661,9 @@ class SourceService:
                 policy["assessment_profile"] = profile
         if getattr(self.settings, "ocr_vision_verify", False) or self.ocr_verifier is not None:
             policy["ocr_vision_verify"] = True
+            max_pages = getattr(self.settings, "ocr_vision_max_pages", 4)
+            if max_pages != 4:
+                policy["ocr_vision_max_pages"] = max_pages
         if self.assessor is None or policy.get("ocr_vision_verify"):
             policy.update(getattr(self.settings, "auxiliary_profile", {}))
         return policy

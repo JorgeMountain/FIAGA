@@ -49,6 +49,7 @@ class Settings:
     unified_ai_planner: bool = True
     unified_ai_reranker: bool = True
     ocr_vision_verify: bool = False
+    ocr_vision_max_pages: int = field(default=4, kw_only=True)
     draft_with_advisory_checks: bool = False
     numeric_review: bool = field(default=False, kw_only=True)
     # Opt-in for isolated live_pqrs comparisons only. Never loaded from the environment.
@@ -231,6 +232,19 @@ class Settings:
         ).strip().lower()
         if raw_ocr_vision not in {"0", "1", "false", "true"}:
             raise ValueError("PQRS_CLARO_OCR_VISION_VERIFY debe indicar 1 o 0.")
+        raw_vision_pages = (
+            os.environ.get("PQRS_CLARO_OCR_VISION_MAX_PAGES")
+            or local.get("PQRS_CLARO_OCR_VISION_MAX_PAGES")
+            or 4
+        )
+        try:
+            ocr_vision_max_pages = int(raw_vision_pages)
+        except ValueError:
+            raise ValueError(
+                "PQRS_CLARO_OCR_VISION_MAX_PAGES debe ser un número entero."
+            ) from None
+        if not 1 <= ocr_vision_max_pages <= 24:
+            raise ValueError("PQRS_CLARO_OCR_VISION_MAX_PAGES debe estar entre 1 y 24.")
         numeric_review = (
             os.environ.get("PQRS_CLARO_NUMERIC_REVIEW")
             or local.get("PQRS_CLARO_NUMERIC_REVIEW")
@@ -263,5 +277,6 @@ class Settings:
                    unified_ai_planner=unified_flag("AI_PLANNER"),
                    unified_ai_reranker=unified_flag("AI_RERANKER"),
                    ocr_vision_verify=raw_ocr_vision in {"true", "1"},
+                   ocr_vision_max_pages=ocr_vision_max_pages,
                    numeric_review=numeric_review in {"true", "1"},
                    draft_with_advisory_checks=raw_advisory_draft in {"true", "1"})
