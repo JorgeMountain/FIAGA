@@ -495,7 +495,10 @@ _AUTHORITY_STOPWORDS = frozenset({
     "las", "un", "una", "unos", "unas", "su", "sus", "este", "esta", "estos", "estas",
     "ese", "esa", "esos", "esas",
 })
-_AUTHORITY_BAD_START = frozenset({"y", "e", "o", "u", "ni", "que", "de", "del"})
+_AUTHORITY_BAD_START = frozenset({"y", "e", "o", "u", "ni", "que"})
+_AUTHORITY_TRAILING_VERB = re.compile(
+    r"^[a-záéíóúüñ]{4,}(?:ar[aá]n|er[aá]n|ir[aá]n|aron|ieron)$"
+)
 
 
 def _strip_leading_preposition(tokens):
@@ -582,6 +585,7 @@ def _validate_details(unit):
                 all(tok in _AUTHORITY_STOPWORDS for tok in key)
                 or key[-1] in _AUTHORITY_STOPWORDS
                 or key[0] in _AUTHORITY_BAD_START
+                or bool(_AUTHORITY_TRAILING_VERB.fullmatch(key[-1]))
             ):
                 raise DomainError(
                     f"Un miembro de autoridad es un fragmento incompleto o conector: "

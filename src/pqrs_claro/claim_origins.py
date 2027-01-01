@@ -186,26 +186,66 @@ def factual_values(text):
     return claim_values(text)
 
 
+def _act_matches_passage(wanted, passage):
+    found = passage.get("_norm_act")
+    if not found:
+        return False
+    if wanted[3] and wanted[3] != found[3]:
+        return False
+    return _same(wanted, found)
+
+
 def _strip_verified_norm_refs(text, evidence):
     """Strip typed article/act/budget-year refs verified on the cited norm passage.
 
-    Never converts act/article/title numbers into bare factual quantities: only
-    explicit typed references (e.g. «artículo 33», «Acuerdo Académico 615 de 2024»,
-    «presupuesto de 2026 consultado») matching verified metadata of the cited
-    normative support are masked.
+    Never converts act/article/title numbers into bare factual quantities, and
+    never attaches a passage's enclosing article to a different norm mentioned in
+    the text or in another cited passage.
     """
-    enclosing_articles = {
-        str(p["_enclosing_article"]) for p in evidence if p.get("_enclosing_article")
-    }
+    enclosing_passages = [p for p in evidence if p.get("_enclosing_article")]
     norm_acts = [p["_norm_act"] for p in evidence if p.get("_norm_act")]
     scope_years = {y for p in evidence for y in (p.get("_norm_scope_years") or ())}
-    if not (enclosing_articles or norm_acts or scope_years):
+    if not (enclosing_passages or norm_acts or scope_years):
         return text
-    if enclosing_articles:
-        text = _TYPED_ARTICLE.sub(
-            lambda m: "el artículo citado" if m["num"] in enclosing_articles else m[0],
-            text,
-        )
+    if enclosing_passages:
+        mentioned_acts = []
+        for am in _TYPED_ACT_REF.finditer(text):
+            if folded := _ACT.match(_fold(am[0])):
+                mentioned_acts.append((am.start(), am.end(), folded.groups()))
+
+        def _replace_article(match):
+            num = match["num"]
+            owners = [p for p in enclosing_passages if str(p["_enclosing_article"]) == num]
+            if not owners:
+                return match[0]
+            # If the article is immediately coupled to an explicit act
+            # (e.g. «artículo 21 del Decreto 111»), require THAT exact act to
+            # match the SAME passage that owns the enclosing article.
+            after = text[match.end() :]
+            coupled = re.match(
+                r"^\s*(?:del|de\s+la|de\s+el)\s+(?:[^.;:!?]{0,60}\bdel\s+)?",
+                after,
+                re.I,
+            )
+            if coupled:
+                act_start = match.end() + coupled.end()
+                for s, _, wanted in mentioned_acts:
+                    if s == act_start:
+                        return (
+                            "el artículo citado"
+                            if any(_act_matches_passage(wanted, p) for p in owners)
+                            else match[0]
+                        )
+            # If any other act is named in the same statement without matching an
+            # owner of this enclosing article, do not guess which norm owns it.
+            if mentioned_acts and not all(
+                any(_act_matches_passage(wanted, p) for p in owners)
+                for _, _, wanted in mentioned_acts
+            ):
+                return match[0]
+            return "el artículo citado"
+
+        text = _TYPED_ARTICLE.sub(_replace_article, text)
     if norm_acts:
         def _replace_act(match):
             folded = _ACT.match(_fold(match[0]))

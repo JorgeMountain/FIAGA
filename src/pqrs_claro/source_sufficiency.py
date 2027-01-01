@@ -298,6 +298,7 @@ def _copy_without_legal_application(request):
 
 
 def _legal_application_language(text):
+    """Broad legal-effect cues for copy-only requests (where any rule/right demand matters)."""
     return bool(re.search(
         r"\b(?:vigencia|vigentes?|vigor|aplic\w*|derog\w*|rige[n]?|regia[n]?|rigio|rigieron|"
         r"regir\w*|regul(?:a[n]?|aba[n]?|o|aron|ara[n]?|aria[n]?)|"
@@ -328,6 +329,18 @@ def _legal_application_language(text):
         text))
 
 
+_FISCAL_VIGENCIA_RE = re.compile(
+    r"\b(?:vigencia\s+(?:fiscal|presupuestal|actual\s+del\s+presupuesto|(?:19|20)\d{2})|"
+    r"proxima\s+vigencia|vigencias\s+futuras)\b"
+)
+_NORM_SUBJECT = (
+    r"(?:norma|regla|disposicion|acuerdo|resolucion|decreto|ley|circular|"
+    r"estatuto|reglamento|articulo|paragrafo|numeral|requisito)"
+)
+_NORM_STATUS_CHANGE = (
+    r"(?:anulad[ao]s?|revocad[ao]s?|sustituid[ao]s?|reemplazad[ao]s?|subrogad[ao]s?|"
+    r"abrogad[ao]s?|suspendid[ao]s?|invalidad[ao]s?)"
+)
 _EXCLUDED_VALIDITY_RE = re.compile(
     r"\b(?:no\s+(?:(?:pido|solicito|requiero)\s+)?certificar\s+"
     r"(?:(?:la|su)\s+)?|sin\s+certificacion\s+de\s+(?:la\s+)?)"
@@ -354,7 +367,50 @@ _NAMED_NORM_RE = re.compile(
     rf"|\b{_NORM_PROVISION}\b[^.;!?]{{0,100}}\b{_NORM_ACT}\b"
     rf"|\b{_NORM_ACT}\b[^.;!?]{{0,100}}\b{_NORM_PROVISION}\b"
 )
-_NORM_CONFLICT_RE = re.compile(r"\b(?:prevalec\w*|prelacion|contradic\w*|incompatib\w*)\b")
+_NORM_CONFLICT_RE = re.compile(
+    r"\b(?:prevalec\w*|prelacion|contradic\w*|incompatib\w*|antinomia\w*|"
+    r"prima\s+sobre|se\s+impone\s+sobre|tiene\s+prioridad\s+sobre)\b"
+)
+_NORM_DESCRIPTION_EFFECT_RE = re.compile(
+    r"\b(?:vigencia|vigentes?|vigor|derog\w*|abrog\w*|subrog\w*|inexequib\w*|"
+    r"rige[n]?|regia[n]?|rigio|rigieron|regir\w*|sin\s+vigencia|"
+    r"puedo|podemos|debo|debemos|"
+    r"matricularme|inscribirme|presentarme|acogerme|postularme|graduarme|beneficiarme)\b|"
+    r"\b(?:para|en|a)\s+mi\s+(?:caso|solicitud|reclamacion|situacion)\b|"
+    r"\ba\s+la\s+fecha\b|\bal\s+dia\s+de\s+hoy\b|\bal\s+amparo\b|"
+    r"\b(?:tengo|tenemos|me\s+asiste|nos\s+asiste)\s+derechos?\b|"
+    r"\bproximo\s+(?:semestre|periodo|ano|ciclo)\b|"
+    r"\b(?:sigue|continua|esta|se\s+mantiene|permanece)\s+en\s+pie\b|"
+    r"\b(?:sigue|continua)\s+(?:aplicando\w*|rigiendo|surtiendo\s+efectos|"
+    r"siendo\s+(?:valid[ao]|obligatori[ao]|exigible))\b|"
+    r"\bdej[o]\s+de\s+(?:regir|aplicar\w*|estar\s+vigente|tener\s+efectos?)\b|"
+    r"\bse\s+(?:puede|podra|podria)\s+(?:exigir|aplicar|cobrar|imponer|requerir|"
+    r"invocar|reclamar)\b|"
+    r"\bse\s+(?:me|nos)\s+(?:permite|puede|exige|aplica|otorga|concede|autoriza)\b|"
+    r"\b(?:me|nos)\s+(?:corresponde|aplica[n]?|cubre[n]?|ampara[n]?|beneficia[n]?|"
+    r"permite[n]?|obliga[n]?|exige[n]?|habilita[n]?|impide[n]?|cobija[n]?|alcanza[n]?)\b|"
+    r"\b(?:efectos?|validez|fuerza)\s+"
+    r"(?:juridic\w*|normativ\w*|legal\w*|vinculante|ejecutori\w*)\b|"
+    r"\bperd(?:io|ieron|era|eria|ido)\s+(?:su\s+)?(?:vigencia|validez|fuerza|eficacia)\b|"
+    r"\b(?:surt\w*|produc\w*|tiene|conserva|quedo\s+sin|sin)\s+efectos?\b|"
+    r"\b(?:(?:aun|todavia)\s+)?(?:sigue|continua)\s+(?:siendo\s+)?valid[ao]\b|"
+    r"\b(?:aun|todavia)\s+(?:es|esta|resulta)\s+valid[ao]\b|"
+    r"\bdeclarad[ao]s?\s+nul[ao]s?\b|"
+    rf"\b{_NORM_SUBJECT}\b[^.;!?¿,]{{0,90}}\b(?:valid[ao]|(?:ya\s+)?caduc\w*|"
+    rf"(?:fue|ha\s+sido|esta|quedo|resulto)\s+{_NORM_STATUS_CHANGE}|"
+    r"(?:ha\s+sido\s+(?:modificad[ao]|reformad[ao])|"
+    r"(?:fue|ha\s+sido)\s+(?:modificad[ao]|reformad[ao])\s+"
+    r"(?:posteriormente|despues|luego|por\s+otr[ao])))\b|"
+    rf"\b(?:fue|ha\s+sido|esta|quedo|resulto)\s+{_NORM_STATUS_CHANGE}"
+    rf"[^.;!?¿,]{{0,80}}\b{_NORM_SUBJECT}\b|"
+    rf"\b(?:validez|nulidad|suspension)\b[^.;!?]{{0,80}}\b{_NORM_SUBJECT}\b|"
+    rf"\b(?:{_SCOPE_DECISION})\s+(?:si\b|cual\b|que\s+norma\b|mi\b|nuestr[ao]\b|"
+    r"la\s+(?:vigencia|aplicacion|validez)\b)"
+)
+_UNATTRIBUTED_PRESENT_RULE_RE = re.compile(
+    r"\b(?:(?:es|son|resulta[n]?)\s+(?:obligatori[ao]s?|exigibles?)|"
+    r"aplica[n]?\s+(?:a\s+(?:mi|nuestr[ao]|una?|el|la|los|las)|para\s+(?:mi|el|la|los|las)))\b"
+)
 
 
 def _named_normative_reference(text):
@@ -362,13 +418,15 @@ def _named_normative_reference(text):
     return any(not match.group("det") for match in _NAMED_NORM_RE.finditer(text))
 
 
-def _has_legal_effect_or_conflict(raw_scope):
-    scope = _application_request_text(_EXCLUDED_VALIDITY_RE.sub("", raw_scope))
-    return bool(
-        _legal_application_language(scope)
-        or _NORM_CONFLICT_RE.search(scope)
-        or re.search(rf"\b{_SCOPE_DECISION}\b", scope)
+def _has_norm_validity_or_conflict(raw_scope, *, attributed: bool):
+    cleaned = _FISCAL_VIGENCIA_RE.sub(
+        "periodo presupuestal",
+        _EXCLUDED_VALIDITY_RE.sub("", raw_scope),
     )
+    scope = _application_request_text(cleaned)
+    if _NORM_DESCRIPTION_EFFECT_RE.search(scope) or _NORM_CONFLICT_RE.search(scope):
+        return True
+    return (not attributed) and bool(_UNATTRIBUTED_PRESENT_RULE_RE.search(scope))
 
 
 def _normative_description_only(request):
@@ -387,13 +445,16 @@ def _normative_description_only(request):
         except (KeyError, TypeError, AttributeError):
             shared_parts = None
     raw_scope = ". ".join(part for part in (text, *(shared_parts or ()), parent) if part)
-    if _has_legal_effect_or_conflict(raw_scope):
-        return False
-    if re.search(
+    attributed = bool(re.search(
         r"\b(?:segun|contenido|texto|transcrib\w*|describe|describio|describia|"
         r"dice|decia|establece|establecio|establecia|fija|fijo|fijado|"
         r"preve|preveia|senala|senalo|senalaba|indicaba|indica|indico|"
-        r"consta|constaba|dispone|disponia|dispuesto|definio|definido)\b", text):
+        r"consta|constaba|dispone|disponia|dispuesto|definio|definido)\b",
+        text,
+    ))
+    if _has_norm_validity_or_conflict(raw_scope, attributed=attributed):
+        return False
+    if attributed:
         return True
     # A question that explicitly names a norm/article and asks only about its
     # content (without legal effect, conflict resolution, or case-decision

@@ -94,6 +94,30 @@ def _authority_case(source_text, member_text, draft_text, selected_text):
             "La Secretaría de Laboratorio recibe el trámite.",
             "Secretaría de Laboratorio",
         ),
+        (
+            "Requiere autorización previa del Consejo Superior Universitario.\n",
+            "del Consejo Superior Universitario",
+            "El Consejo Superior Universitario otorga la autorización previa.",
+            "Consejo Superior Universitario",
+        ),
+        (
+            "Con concepto del Vicerrector Administrativo se aprueba la prórroga.\n",
+            "del Vicerrector Administrativo",
+            "El Vicerrector Administrativo emite el concepto previo.",
+            "Vicerrector Administrativo",
+        ),
+        (
+            "El estudio de costos de la Vicerrectoría Administrativa define el cupo.\n",
+            "de la Vicerrectoría Administrativa",
+            "La Vicerrectoría Administrativa realiza el estudio de costos.",
+            "Vicerrectoría Administrativa",
+        ),
+        (
+            "Se paga a favor de la Contraloría General de Antioquia.\n",
+            "de la Contraloría General de Antioquia",
+            "La destinataria es la Contraloría General de Antioquia.",
+            "Contraloría General de Antioquia",
+        ),
     ],
 )
 def test_authority_tolerates_leading_preposition_and_el_contractions(
@@ -627,3 +651,115 @@ def test_non_normative_source_never_receives_norm_header_metadata():
     assert audit.passage_meta == {}
     _, issues = audit.validate([verdict("T1", ids=["L1"], status="supported")])
     assert any(i["code"] == "number_outside_lines" for i in issues)
+
+
+def test_two_cited_documents_never_cross_attribute_or_crash_identified_copy():
+    req, rec, _ = _copy_record("placeholder")
+    src_a = rec["supports"][0]
+    quote_b = (
+        "RESOLUCIÓN RECTORAL 99202\n"
+        "20 de abril de 2024\n"
+        "Por la cual se reglamentan los laboratorios de física.\n"
+    )
+    src_b = {
+        **src_a,
+        "source_id": "doc_99202",
+        "document_id": "doc_99202",
+        "chunk_id": "doc_99202:1:1:3",
+        "sha256": "e" * 64,
+        "title": "Resolución Rectoral 99202 de 2024",
+        "filename": "resolucion_99202.pdf",
+        "quote": quote_b,
+    }
+    rec["supports"] = [src_a, src_b]
+    rec["available_supports"] = [src_a, src_b]
+    rec["sufficiency"]["coverage"].append(
+        {
+            "aspect": "Otro archivo candidato",
+            "claim": "El archivo es solo candidato.",
+            "use": "document_delivery",
+            "citations": [{"chunk_id": src_b["chunk_id"], "quote": quote_b}],
+            "explanation": "Candidato.",
+        }
+    )
+    rec["sufficiency"]["document_states"]["doc_99202"] = {
+        "availability": "candidate_only",
+        "authentication_requested": False,
+        "authenticity": "not_inferred_from_availability",
+        "delivery": "pending",
+    }
+    rec["citation_locations"].append(
+        {
+            "kind": "coverage",
+            "aspect_index": 1,
+            "citation_index": 0,
+            "source_id": "doc_99202",
+            "chunk_id": src_b["chunk_id"],
+            "page": 1,
+            "chunk_line_start": 1,
+            "chunk_line_end": 3,
+            "passage_line_start": 1,
+            "passage_line_end": 3,
+        }
+    )
+    # Probar ambos órdenes de citación: [identified_copy, candidate_only] y viceversa.
+    for cited in ([src_a["chunk_id"], src_b["chunk_id"]], [src_b["chunk_id"], src_a["chunk_id"]]):
+        paras = [
+            {
+                "text": "El archivo permite preparar la copia digital simple solicitada.",
+                "cited_chunk_ids": cited,
+            }
+        ]
+        audit = grounding(rec, paras, request=req)
+        # Solo L1 (de doc_88101) puede aparecer en identified_copies; jamás L2 (doc_99202).
+        assert list(audit.identified_copies.keys()) == ["L1"]
+        assert audit.identified_copies["L1"]["source"] == "S1"
+        # Con 2 documentos citados, "El archivo" es ambiguo: no se despeja localmente.
+        assert not audit.local
+
+
+def test_prose_mentioned_norm_never_replaces_enclosing_act_or_couples_with_article():
+    chunk = (
+        "Artículo 12. De conformidad con la Ley 80 de 1993 y el Decreto 111 de 1996,\n"
+        "las adquisiciones del observatorio siguen el reglamento interno.\n"
+        "Parágrafo 1. La entrega se efectúa en 5 días según la Ley 80 de 1993.\n"
+    )
+    # 1. La mención en prosa de "Ley 80 de 1993" en la línea 1 no reemplaza al Acuerdo 730.
+    audit_ok = _norm_grounding(
+        title="Acuerdo Superior 730 de 2021 (2021-03-15) — Reglamento del Observatorio",
+        chunk_quote=chunk,
+        passage_line_start=3,
+        passage_line_end=3,
+        statement_text="El parágrafo 1 del artículo 12 del Acuerdo Superior 730 fija 5 días.",
+    )
+    assert audit_ok.passage_meta["L1"]["_norm_act"] == ("acuerdo", "superior", "730", "2021")
+    assert audit_ok.validate([verdict("T1", ids=["L1"], status="supported")])[1] == []
+
+    # 2. Acoplar el artículo 12 del Acuerdo 730 a la Ley 80 mencionada en el texto se bloquea.
+    audit_bad = _norm_grounding(
+        title="Acuerdo Superior 730 de 2021 (2021-03-15) — Reglamento del Observatorio",
+        chunk_quote=chunk,
+        passage_line_start=3,
+        passage_line_end=3,
+        statement_text="El parágrafo 1 del artículo 12 de la Ley 80 de 1993 fija 5 días.",
+    )
+    _, issues = audit_bad.validate([verdict("T1", ids=["L1"], status="supported")])
+    assert any(i["code"] == "number_outside_lines" for i in issues)
+
+    # 3. Si el encabezado aislado en línea 1 contradice el título, falla cerrado (sin _norm_act).
+    conflict_chunk = (
+        "ACUERDO SUPERIOR 999\n"
+        "Artículo 12. Regla.\n"
+        "Parágrafo 1. Plazo de 5 días.\n"
+    )
+    audit_conflict = _norm_grounding(
+        title="Acuerdo Superior 730 de 2021 (2021-03-15) — Reglamento del Observatorio",
+        chunk_quote=conflict_chunk,
+        passage_line_start=3,
+        passage_line_end=3,
+        statement_text="El Acuerdo Superior 999 fija 5 días.",
+    )
+    assert "_norm_act" not in audit_conflict.passage_meta.get("L1", {})
+    _, conflict_issues = audit_conflict.validate([verdict("T1", ids=["L1"], status="supported")])
+    assert conflict_issues
+
