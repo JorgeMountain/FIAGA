@@ -44,6 +44,10 @@ from tests.test_validity_provenance_visual_fixes import _build_biblioteca_corpus
             "o anulada una inscripción?"
         ),
         "En la reforma del Acuerdo 815 de 2022, ¿qué denominación fue sustituida?",
+        "¿Qué dice el Acuerdo 730 de 2021 sobre incompatibilidades entre cargos del taller?",
+        "¿Qué incompatibilidades establece el artículo 9 del Estatuto 730 de 2021?",
+        "Transcribe la cláusula de vigencia del Acuerdo 730 de 2021.",
+        "¿Qué dice textualmente la cláusula de vigencia y derogatorias del Decreto 512 de 2018?",
     ],
 )
 def test_synthetic_descriptive_norms_including_singular_circular_waive_only_catalog_validity(
@@ -100,6 +104,13 @@ def test_synthetic_descriptive_norms_including_singular_circular_waive_only_cata
         "¿Qué norma prima sobre el Acuerdo 730 si hay antinomia con el 945?",
         "¿Es obligatorio el trámite del artículo 12 del Estatuto de Laboratorios?",
         "¿Qué norma regula el préstamo de equipos en el observatorio?",
+        "¿El Acuerdo 607 de 2003 ha quedado sin validez?",
+        "¿Se anuló el Decreto 620 de 2011?",
+        "¿Se sustituyó el Acuerdo 607 de 2003 por el 808?",
+        "¿Tengo que cumplir el requisito de la Resolución 190 de 2008 este año?",
+        "¿Es de obligado cumplimiento el Acuerdo 607 de 2003?",
+        "¿Existe incompatibilidad entre el Acuerdo 607 y el Decreto 620?",
+        "Transcribe la cláusula de vigencia del Acuerdo 607 y confirma si sigue vigente hoy.",
     ],
 )
 def test_synthetic_validity_conflict_and_personal_application_always_keep_validity_check(question):

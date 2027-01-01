@@ -22,6 +22,10 @@ _IDENTITY = re.compile(
 _TYPED_ARTICLE = re.compile(
     r"\bart(?:[íi]culo|\.)\s+(?P<num>\d+)(?!\w|[.,:/-]\d|\s*%)", re.I,
 )
+_TYPED_ARTICLE_LIST = re.compile(
+    r"\bart(?:[íi]culos?|\.)\s+(?P<nums>\d+(?:\s*(?:,|y|e)\s*\d+)*)(?!\w|[.,:/-]\d|\s*%)",
+    re.I,
+)
 _TYPED_ACT_REF = re.compile(
     r"\b(acuerdo|resoluci[óo]n|decreto|ley|circular)"
     r"(?:\s+(acad[ée]mic[oa]|superior|rectoral|administrativ[ao]|de facultad))?"
@@ -177,9 +181,18 @@ def _identities(text):
             for m in _IDENTITY.finditer(text.replace("\u00ad", "-"))}
 
 
+def _article_numbers(text):
+    return {
+        num
+        for m in _TYPED_ARTICLE_LIST.finditer(text.replace("\u00ad", "-"))
+        for num in re.findall(r"\d+", m["nums"])
+    }
+
+
 def factual_values(text):
-    """Un identificador documental por sí solo no respalda cantidades ni plazos."""
+    """Un identificador documental o número de artículo no respalda cantidades ni plazos."""
     text = _IDENTITY.sub("el documento", text.replace("\u00ad", "-"))
+    text = _TYPED_ARTICLE_LIST.sub("el artículo", text)
     text = _RESOLUTION.sub(
         lambda m: "el acto" if _rectoral(m) and m["year"] else m[0], text,
     )
@@ -273,6 +286,13 @@ def _strip_verified_norm_refs(text, evidence):
 def document_values(text, evidence, references):
     """Comprobar cada par en un pasaje autorizado y dejar intactos los demás valores."""
     text = _strip_verified_norm_refs(text, evidence)
+    if articles := _article_numbers(text):
+        # Un número de artículo nunca se satisface con una cantidad o plazo
+        # (p. ej. «12 días» no respalda «artículo 12»).
+        available_articles = set().union(*(_article_numbers(p["text"]) for p in evidence))
+        if not articles <= available_articles:
+            return None
+        text = _TYPED_ARTICLE_LIST.sub("el artículo", text.replace("\u00ad", "-"))
     if identities := _identities(text):
         # No basta con ver el mismo número en un artículo o en el nombre del PDF.
         available = set().union(*(_identities(p["text"]) for p in evidence))

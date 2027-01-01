@@ -258,6 +258,8 @@ def _problem(text, evidence, calculation=None, *, references=None, scope=None):
         literal = next(v for v in match.groups() if v is not None)
         if not any(_contains(item["text"], literal) for item in evidence):
             return "quote_outside_lines"
+    if issue := attribution_issue(text, [(p.get("locator"), p["text"]) for p in evidence]):
+        return issue
     # Whole values only. A year or an amount cannot be assembled from other numbers.
     values = {n for item in evidence for n in factual_values(item["text"])}
     if calculation:
@@ -269,8 +271,6 @@ def _problem(text, evidence, calculation=None, *, references=None, scope=None):
         required = required - {("number", p) for p in scope["periods"]}
     if required is None or not required <= values:
         return "number_outside_lines"
-    if issue := attribution_issue(text, [(p.get("locator"), p["text"]) for p in evidence]):
-        return issue
     if execution_shift(text, evidence):
         return "execution_not_established"
     return None
