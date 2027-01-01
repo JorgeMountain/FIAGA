@@ -16,6 +16,7 @@ from .field_routing import route
 from .retrieval_local import DossierQuery
 from .retrieval_query import QueryPlan, _extract_requested_articles, documentary_expression
 from .storage import Conflict
+from .text_trust import localized_clean_pages
 
 # Compartir solo el ejecutor. Las tareas no esperan en el grupo de carriles,
 # que ya atiende búsquedas vectoriales y tabulares de varios expedientes.
@@ -475,6 +476,7 @@ class DocumentalLane:
     ):
         """Releer las líneas del original incluso si la pista solo procede del índice vectorial."""
         ph = ",".join("?" for _ in top_bids)
+        clean_pages = localized_clean_pages(text_conn, auth_docs)
         rows = text_conn.execute(
             f"""
             SELECT b.block_id, b.doc_id, b.page_no, b.line_start, b.line_end,
@@ -544,7 +546,13 @@ class DocumentalLane:
                 )
             ext = str(meta.get("ext") or "").lower()
             method_val = row["method"] if row["method"] in {"native", "ocr"} else "native"
-            needs_rev = bool(row["needs_review"] or meta["needs_review"])
+            page_no = int(row["page_no"])
+            page_clean = (did, page_no) in clean_pages and method_val == "native"
+            needs_rev = (
+                bool(row["needs_review"])
+                if page_clean
+                else bool(row["needs_review"] or meta["needs_review"])
+            )
             block_score = float(score_map[row["block_id"]])
             block_score *= 0.88 if (method_val == "ocr" or needs_rev) else 1.12
             candidates.append(
@@ -554,7 +562,7 @@ class DocumentalLane:
                     "document_id": did,
                     "version": 1,
                     "sha256": meta["sha256"],
-                    "chunk_id": f"{did}:{row['page_no']}:{l_start}:{l_end}",
+                    "chunk_id": f"{did}:{page_no}:{l_start}:{l_end}",
                     "title": meta["title"],
                     "filename": meta["original_filename"],
                     "category": category,
@@ -567,12 +575,17 @@ class DocumentalLane:
                     "extraction_status": meta["extract_status"],
                     "extraction_revision": meta["extractor_version"] or "corpus_text_v1.0",
                     "location_kind": "page" if ext == ".pdf" else "section",
-                    "page": int(row["page_no"]),
+                    "page": page_no,
                     "line_start": l_start,
                     "line_end": l_end,
                     "quote": literal_quote,
                     "method": method_val,
                     "needs_review": needs_rev,
+                    **(
+                        {"document_needs_review": True}
+                        if bool(meta["needs_review"]) and not needs_rev
+                        else {}
+                    ),
                     "retrieval_channel": _channel_code(
                         meta["lane"], meta["doc_family"], bool(meta["case_id"])
                     ),

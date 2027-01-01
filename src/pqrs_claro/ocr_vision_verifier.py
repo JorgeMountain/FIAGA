@@ -36,17 +36,24 @@ from .performance_metrics import metrics_http_client, provider_call
 
 logger = logging.getLogger(__name__)
 
-_PROMPT_VERSION = "ocr_vision_v5"
+_PROMPT_VERSION = "ocr_vision_v6"
 MAX_VISION_CHARS = 4000
 _VISION_CAPACITY = threading.BoundedSemaphore(3)
+_DIACRITICS = str.maketrans("áéíóúü", "aeiouu")
 _CONDITIONS = (
     "si sí no ni sin salvo excepto únicamente solo sólo siempre cuando hasta desde antes "
     "después menos más máximo mínimo incluye excluye hábil hábiles calendario naturales "
     "días meses años enero febrero marzo abril mayo junio julio agosto septiembre octubre "
     "noviembre diciembre"
 )
+_ANCHOR_CONDITIONS = (
+    "si sí no ni sin salvo excepto unicamente solo siempre cuando hasta desde antes "
+    "despues menos mas maximo minimo incluye excluye habil habiles calendario naturales "
+    "dias meses años enero febrero marzo abril mayo junio julio agosto septiembre octubre "
+    "noviembre diciembre"
+)
 _ANCHORS = re.compile(
-    r"\d+(?:[.,/:-]\d+)*|[%≤≥<>]|" + r"\b(?:" + "|".join(_CONDITIONS.split()) + r")\b"
+    r"\d+(?:[.,/:-]\d+)*|[%≤≥<>]|" + r"\b(?:" + "|".join(_ANCHOR_CONDITIONS.split()) + r")\b"
 )
 
 _VISION_INSTRUCTIONS = (
@@ -109,9 +116,21 @@ def _quote_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _anchors(text: str) -> list[str]:
+def _fold_anchor_accents(text: str) -> str:
+    """Normaliza tildes no ambiguas del OCR conservando «sí» vs «si» y «ñ»."""
     normalized = unicodedata.normalize("NFC", text.casefold())
+    sentinel = "\x01si_afirmativo\x01"
+    preserved = re.sub(r"\bsí\b", sentinel, normalized)
+    return preserved.translate(_DIACRITICS).replace(sentinel, "sí")
+
+
+def _anchors(text: str) -> list[str]:
+    normalized = _fold_anchor_accents(text)
     return _ANCHORS.findall(re.sub(r"(?<=\d)\s*([.,/:-])\s*(?=\d)", r"\1", normalized))
+
+
+def _range_tokens(text: str) -> list[str]:
+    return re.findall(r"\w+", _fold_anchor_accents(text))
 
 
 def _critical_check(text: str, reading: str) -> str:
@@ -391,12 +410,14 @@ class OcrVisionVerifier:
                     if (reading and second["status"] == "verified"
                             and not second.get("mismatches")
                             and second["confidence"] >= self.min_confidence):
-                        # La semejanza detecta un tramo equivocado. Una sola ficha
-                        # crítica ausente o distinta veta la admisión en todo caso.
-                        ratio = SequenceMatcher(None, part.casefold().split(),
-                                                reading.casefold().split(), autojunk=False)
+                        # La semejanza detecta un tramo equivocado tolerando tildes o
+                        # puntuación menor de OCR. Una sola ficha crítica ausente o
+                        # distinta veta la admisión en todo caso.
+                        ratio = SequenceMatcher(
+                            None, _range_tokens(part), _range_tokens(reading), autojunk=False
+                        )
                         retry["result"] = (_critical_check(part, reading)
-                                           if ratio.ratio() >= 0.95 else "wrong_range")
+                                           if ratio.ratio() >= 0.90 else "wrong_range")
                         if retry["result"] == "matched":
                             verdict["critical_check"] = "matched"
                             verdict["confidence"] = min(verdict["confidence"], second["confidence"])

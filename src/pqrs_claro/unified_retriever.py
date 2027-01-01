@@ -61,6 +61,7 @@ from .retrieval_query import (
     sanitize_fts_query as sanitize_fts_query,
 )
 from .retrieval_tabular import TabularLane
+from .text_trust import attach_review_metadata
 from .unified_vector_candidates import augment_candidates
 
 _LANE_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="unified-lanes")
@@ -554,6 +555,7 @@ class UnifiedRetriever(DocumentalLane, NormativeLane, TabularLane):
             if in_scope(master_conn, entry, input_sha)
         }
         if authorized:
+            attach_review_metadata(master_conn, authorized)
             # Adjunta dossiers a cada documento autorizado para contexto del reranker/lector.
             auth_ids = sorted(authorized.keys())
             for start in range(0, len(auth_ids), 400):

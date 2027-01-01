@@ -30,6 +30,7 @@ from .source_service import (
 )
 from .source_validity import case_reference_date, effective_case_reference_date
 from .storage import Conflict, now
+from .text_trust import is_vision_verified
 
 DRAFT_VERSION = 30
 PILOT_DRAFT_VERSION = 31
@@ -544,9 +545,16 @@ class DraftService:
                     if support.get("dossier_citation") and chunk.get("lane") == "documental":
                         extra["dossier_citation"] = support["dossier_citation"]
                     if support.get("ocr_vision_verified") and support.get("ocr_verification"):
-                        extra["needs_review"] = False
-                        extra["ocr_vision_verified"] = True
-                        extra["ocr_verification"] = support["ocr_verification"]
+                        candidate = {
+                            **chunk,
+                            "needs_review": False,
+                            "ocr_vision_verified": True,
+                            "ocr_verification": support["ocr_verification"],
+                        }
+                        if is_vision_verified(candidate):
+                            extra["needs_review"] = False
+                            extra["ocr_vision_verified"] = True
+                            extra["ocr_verification"] = support["ocr_verification"]
                     supports.append({**chunk, **extra})
                 documents, document_ids = [], set()
                 selected_ids = {support["source_id"] for support in supports}
