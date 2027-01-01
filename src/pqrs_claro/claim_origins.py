@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from .citation_identity import _ACT, _fold, _same
 from .claim_attribution import _original_refs
 from .claim_values import claim_values
 
@@ -18,7 +19,28 @@ _IDENTITY = re.compile(
     r"\b(ley|oficio)\s+(?:(?:no\.?|n[º°])\s*)?(\d+(?:[-/]\d+)*)"
     r"(?:\s+de\s+((?:19|20)\d{2}))?(?!\w|[.,:/-]\d|\s*%)", re.I,
 )
+_TYPED_ARTICLE = re.compile(
+    r"\bart(?:[íi]culo|\.)\s+(?P<num>\d+)(?!\w|[.,:/-]\d|\s*%)", re.I,
+)
+_TYPED_ACT_REF = re.compile(
+    r"\b(acuerdo|resoluci[óo]n|decreto|ley|circular)"
+    r"(?:\s+(acad[ée]mic[oa]|superior|rectoral|administrativ[ao]|de facultad))?"
+    r"\s+(?:n(?:o\.?|[°º])?\s*)?(\d{1,8})"
+    r"(?:(?:\s+de\s+|\s*·\s*|/)((?:19|20)\d{2}))?(?!\w|[.,:/-]\d|\s*%)",
+    re.I,
+)
+_TYPED_BUDGET_YEAR = re.compile(
+    r"\b(?:presupuesto|vigencia)(?:\s+(?:general|anual|de\s+la\s+\w+))?"
+    r"\s+(?:de|del|para(?:\s+la\s+vigencia)?)\s+(?P<year>(?:19|20)\d{2})"
+    r"(?:\s+consultad[oa])?(?!\w|[.,:/-]\d|\s*%)",
+    re.I,
+)
 _PERIOD = re.compile(r"(?<![\w/-])(?:19|20)\d{2}[-/]0?[12](?!\w|[.,:/-]\d|\s*%)")
+_ANNUAL_SCOPE_DECL = re.compile(
+    r"^el (?:per[ií]odo|a[ñn]o|presupuesto|vigencia) consultad[oa] "
+    r"(?:es|corresponde a)\s+[^.;:!?«»“”\"]{1,120}\b(?P<year>(?:19|20)\d{2})\.?$",
+    re.I,
+)
 # Se admite exclusivamente un límite de conocimiento sobre el objeto consultado.
 # Un período alegado en la petición jamás se incorpora a los valores de la fuente.
 _LIMIT_START = re.compile(
@@ -51,9 +73,24 @@ _ASSERTION = re.compile(
 
 def period_scope(text, request):
     """Identificar una cautela, sin omitir su dictamen semántico ni sus referencias."""
-    if not request or not request.get("case_id") or not _PERIOD.search(text):
+    if not request or not request.get("case_id"):
         return None
     prose = " ".join(text.split())
+    if annual := _ANNUAL_SCOPE_DECL.fullmatch(prose):
+        year = annual["year"]
+        if _ASSERTION.search(prose) or claim_values(prose) != {("number", year)}:
+            return None
+        refs = _original_refs(request, periods=True)
+        if len(refs) != 1:
+            return None
+        ref = refs[0]
+        original = " ".join(ref["quote"].replace("\u00ad", "-").split())
+        if not re.search(rf"(?<!\d){re.escape(year)}(?!\d)", original):
+            return None
+        return dict(page=ref["page"], line_start=ref["line_start"], line_end=ref["line_end"],
+                    periods=[year])
+    if not _PERIOD.search(text):
+        return None
     prefix = _LIMIT_START.match(prose)
     if not prefix or _ASSERTION.search(prose[prefix.end():]):
         return None
@@ -149,8 +186,53 @@ def factual_values(text):
     return claim_values(text)
 
 
+def _strip_verified_norm_refs(text, evidence):
+    """Strip typed article/act/budget-year refs verified on the cited norm passage.
+
+    Never converts act/article/title numbers into bare factual quantities: only
+    explicit typed references (e.g. «artículo 33», «Acuerdo Académico 615 de 2024»,
+    «presupuesto de 2026 consultado») matching verified metadata of the cited
+    normative support are masked.
+    """
+    enclosing_articles = {
+        str(p["_enclosing_article"]) for p in evidence if p.get("_enclosing_article")
+    }
+    norm_acts = [p["_norm_act"] for p in evidence if p.get("_norm_act")]
+    scope_years = {y for p in evidence for y in (p.get("_norm_scope_years") or ())}
+    if not (enclosing_articles or norm_acts or scope_years):
+        return text
+    if enclosing_articles:
+        text = _TYPED_ARTICLE.sub(
+            lambda m: "el artículo citado" if m["num"] in enclosing_articles else m[0],
+            text,
+        )
+    if norm_acts:
+        def _replace_act(match):
+            folded = _ACT.match(_fold(match[0]))
+            if not folded:
+                return match[0]
+            wanted = folded.groups()
+            for found in norm_acts:
+                # If the claim states a year, the verified norm header must carry
+                # that exact year (never invent a year from a yearless header).
+                if wanted[3] and wanted[3] != found[3]:
+                    continue
+                if _same(wanted, found):
+                    return "el acto citado"
+            return match[0]
+
+        text = _TYPED_ACT_REF.sub(_replace_act, text)
+    if scope_years:
+        text = _TYPED_BUDGET_YEAR.sub(
+            lambda m: "el presupuesto consultado" if m["year"] in scope_years else m[0],
+            text,
+        )
+    return text
+
+
 def document_values(text, evidence, references):
     """Comprobar cada par en un pasaje autorizado y dejar intactos los demás valores."""
+    text = _strip_verified_norm_refs(text, evidence)
     if identities := _identities(text):
         # No basta con ver el mismo número en un artículo o en el nombre del PDF.
         available = set().union(*(_identities(p["text"]) for p in evidence))
