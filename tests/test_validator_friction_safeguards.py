@@ -763,3 +763,46 @@ def test_prose_mentioned_norm_never_replaces_enclosing_act_or_couples_with_artic
     _, conflict_issues = audit_conflict.validate([verdict("T1", ids=["L1"], status="supported")])
     assert conflict_issues
 
+
+@pytest.mark.parametrize("article_num", [12, 18])
+def test_quantity_matching_article_number_never_grounds_misattributed_article(article_num):
+    chunk = (
+        f"Artículo {article_num}. Reglas del observatorio.\n"
+        f"Parágrafo 1. La entrega se efectúa en {article_num} días según la Ley 80 de 1993.\n"
+    )
+    # Acoplar el artículo del Acuerdo 730 a la Ley 80 debe fallar incluso si el plazo coincide.
+    audit_bad = _norm_grounding(
+        title="Acuerdo Superior 730 de 2021 (2021-03-15) — Reglamento del Observatorio",
+        chunk_quote=chunk,
+        passage_line_start=2,
+        passage_line_end=2,
+        statement_text=(
+            f"El artículo {article_num} de la Ley 80 de 1993 fija {article_num} días."
+        ),
+    )
+    _, issues = audit_bad.validate([verdict("T1", ids=["L1"], status="supported")])
+    assert any(i["code"] == "number_outside_lines" for i in issues)
+
+    # Sentido inverso: un número de artículo en el texto jamás respalda un plazo o cantidad.
+    audit_reverse = _norm_grounding(
+        title="Acuerdo Superior 730 de 2021 (2021-03-15) — Reglamento del Observatorio",
+        chunk_quote=f"Artículo {article_num}. Regla general sin plazo numérico.\n",
+        passage_line_start=1,
+        passage_line_end=1,
+        statement_text=f"El artículo {article_num} fija un plazo de {article_num} días.",
+    )
+    _, rev_issues = audit_reverse.validate([verdict("T1", ids=["L1"], status="supported")])
+    assert any(i["code"] == "number_outside_lines" for i in rev_issues)
+
+    # Referencia plural legítima ("artículos 7 y 8") sigue pasando cuando ambos artículos constan.
+    plural_chunk = "Artículo 7. Plan general.\nArtículo 8. Planes de unidades.\n"
+    audit_plural = _norm_grounding(
+        title="Acuerdo Superior 730 de 2021 (2021-03-15) — Reglamento del Observatorio",
+        chunk_quote=plural_chunk,
+        passage_line_start=1,
+        passage_line_end=2,
+        statement_text="Los artículos 7 y 8 del Acuerdo Superior 730 regulan ambos planes.",
+    )
+    assert audit_plural.validate([verdict("T1", ids=["L1"], status="supported")])[1] == []
+
+
