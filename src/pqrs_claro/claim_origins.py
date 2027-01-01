@@ -22,8 +22,20 @@ _IDENTITY = re.compile(
 _TYPED_ARTICLE = re.compile(
     r"\bart(?:[íi]culo|\.)\s+(?P<num>\d+)(?!\w|[.,:/-]\d|\s*%)", re.I,
 )
+# Only plural «artículos / arts.» can introduce a coordinated list of numbers
+# (e.g. «artículos 7 y 8»), and never swallow a trailing quantity/unit like «18 días».
+_PLURAL_UNIT_FOLLOW = (
+    r"(?!\w|[.,:/-]\d|\s*%|\s+(?:d[ií]as?|mes(?:es)?|a[ñn]os?|horas?|semanas?|"
+    r"semestres?|pesos?|cop|usd|smmlv|salarios?|cr[eé]ditos?|estudiantes?|"
+    r"personas?|equipos?|cursos?|puntos?|cupos?|millones?|mil|por\s+ciento)\b)"
+)
 _TYPED_ARTICLE_LIST = re.compile(
-    r"\bart(?:[íi]culos?|\.)\s+(?P<nums>\d+(?:\s*(?:,|y|e)\s*\d+)*)(?!\w|[.,:/-]\d|\s*%)",
+    r"\b(?:"
+    r"art(?:[íi]culos|s\.)\s+(?P<plural>\d+(?:\s*(?:,|y|e)\s*\d+)+)"
+    + _PLURAL_UNIT_FOLLOW
+    + r"|"
+    r"art(?:[íi]culo|\.)\s+(?P<single>\d+)(?!\w|[.,:/-]\d|\s*%)"
+    r")",
     re.I,
 )
 _TYPED_ACT_REF = re.compile(
@@ -185,7 +197,7 @@ def _article_numbers(text):
     return {
         num
         for m in _TYPED_ARTICLE_LIST.finditer(text.replace("\u00ad", "-"))
-        for num in re.findall(r"\d+", m["nums"])
+        for num in re.findall(r"\d+", m["plural"] or m["single"])
     }
 
 

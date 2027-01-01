@@ -744,7 +744,7 @@ def test_prose_mentioned_norm_never_replaces_enclosing_act_or_couples_with_artic
         statement_text="El parágrafo 1 del artículo 12 de la Ley 80 de 1993 fija 5 días.",
     )
     _, issues = audit_bad.validate([verdict("T1", ids=["L1"], status="supported")])
-    assert any(i["code"] == "number_outside_lines" for i in issues)
+    assert any(i["code"] in {"wrong_act", "number_outside_lines"} for i in issues)
 
     # 3. Si el encabezado aislado en línea 1 contradice el título, falla cerrado (sin _norm_act).
     conflict_chunk = (
@@ -781,7 +781,20 @@ def test_quantity_matching_article_number_never_grounds_misattributed_article(ar
         ),
     )
     _, issues = audit_bad.validate([verdict("T1", ids=["L1"], status="supported")])
-    assert any(i["code"] == "number_outside_lines" for i in issues)
+    assert any(i["code"] in {"wrong_act", "number_outside_lines"} for i in issues)
+
+    # Sin número de acto en el título, la capa numérica (claim_origins) sigue bloqueándolo.
+    audit_notitle = _norm_grounding(
+        title="Reglamento Interno del Observatorio",
+        chunk_quote=chunk,
+        passage_line_start=2,
+        passage_line_end=2,
+        statement_text=(
+            f"El artículo {article_num} de la Ley 80 de 1993 fija {article_num} días."
+        ),
+    )
+    _, notitle_issues = audit_notitle.validate([verdict("T1", ids=["L1"], status="supported")])
+    assert any(i["code"] == "number_outside_lines" for i in notitle_issues)
 
     # Sentido inverso: un número de artículo en el texto jamás respalda un plazo o cantidad.
     audit_reverse = _norm_grounding(
@@ -804,5 +817,77 @@ def test_quantity_matching_article_number_never_grounds_misattributed_article(ar
         statement_text="Los artículos 7 y 8 del Acuerdo Superior 730 regulan ambos planes.",
     )
     assert audit_plural.validate([verdict("T1", ids=["L1"], status="supported")])[1] == []
+
+
+@pytest.mark.parametrize("art,days", [(12, 18), (18, 12)])
+def test_singular_article_followed_by_and_deadline_is_never_parsed_as_article_list(art, days):
+    quote = (
+        f"La oficina concede 5 días según el artículo {art} y {days} días "
+        "para la segunda solicitud.\n"
+    )
+    # 1. El plazo de `days` días SÍ está en el texto y debe aceptarse.
+    audit_ok = _norm_grounding(
+        title="Acuerdo Superior 730 de 2021 (2021-03-15) — Reglamento del Observatorio",
+        chunk_quote=quote,
+        passage_line_start=1,
+        passage_line_end=1,
+        statement_text=f"La oficina concede {days} días para la segunda solicitud.",
+    )
+    assert audit_ok.validate([verdict("T1", ids=["L1"], status="supported")])[1] == []
+
+    # 2. Convertir ese plazo en «artículo {days}» debe seguir bloqueado.
+    audit_bad = _norm_grounding(
+        title="Acuerdo Superior 730 de 2021 (2021-03-15) — Reglamento del Observatorio",
+        chunk_quote=quote,
+        passage_line_start=1,
+        passage_line_end=1,
+        statement_text=f"El artículo {days} establece el plazo de la segunda solicitud.",
+    )
+    _, issues = audit_bad.validate([verdict("T1", ids=["L1"], status="supported")])
+    assert any(i["code"] == "number_outside_lines" for i in issues)
+
+
+@pytest.mark.parametrize("days", [5, 12])
+def test_expanded_quote_with_heading_still_blocks_attributing_article_to_mentioned_norm(days):
+    chunk = (
+        "Artículo 12. Reglas del observatorio.\n"
+        f"Parágrafo 1. La entrega se efectúa en {days} días según la Ley 80 de 1993.\n"
+    )
+    # Citar encabezado + parágrafo (líneas 1–2) NO legitima «artículo 12 de la Ley 80».
+    audit_bad = _norm_grounding(
+        title="Acuerdo Superior 730 de 2021 (2021-03-15) — Reglamento del Observatorio",
+        chunk_quote=chunk,
+        passage_line_start=1,
+        passage_line_end=2,
+        statement_text=f"El artículo 12 de la Ley 80 de 1993 fija {days} días.",
+    )
+    _, issues = audit_bad.validate([verdict("T1", ids=["L1"], status="supported")])
+    assert any(i["code"] == "wrong_act" for i in issues)
+
+    # Incluso si el encabezado y la mención aparecen en la misma línea.
+    same_line = f"Artículo 12. La entrega se efectúa en {days} días según la Ley 80 de 1993.\n"
+    audit_same = _norm_grounding(
+        title="Acuerdo Superior 730 de 2021 (2021-03-15) — Reglamento del Observatorio",
+        chunk_quote=same_line,
+        passage_line_start=1,
+        passage_line_end=1,
+        statement_text=f"El artículo 12 de la Ley 80 de 1993 fija {days} días.",
+    )
+    _, same_issues = audit_same.validate([verdict("T1", ids=["L1"], status="supported")])
+    assert any(i["code"] == "wrong_act" for i in same_issues)
+
+    # Remisión real explícita en el cuerpo («el artículo 12 de la Ley 80 de 1993») SÍ se permite.
+    real_xref = (
+        "Artículo 12. Para entregas en 5 días se aplicará el artículo 12 de la Ley 80 de 1993.\n"
+    )
+    audit_xref = _norm_grounding(
+        title="Acuerdo Superior 730 de 2021 (2021-03-15) — Reglamento del Observatorio",
+        chunk_quote=real_xref,
+        passage_line_start=1,
+        passage_line_end=1,
+        statement_text="El artículo 12 de la Ley 80 de 1993 aplica para las entregas en 5 días.",
+    )
+    assert audit_xref.validate([verdict("T1", ids=["L1"], status="supported")])[1] == []
+
 
 
