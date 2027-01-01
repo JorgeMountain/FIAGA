@@ -664,6 +664,8 @@ class SourceService:
             max_pages = getattr(self.settings, "ocr_vision_max_pages", 4)
             if max_pages != 4:
                 policy["ocr_vision_max_pages"] = max_pages
+            if getattr(self.settings, "ocr_vision_expand_context", False):
+                policy["ocr_vision_expand_context"] = True
         if self.assessor is None or policy.get("ocr_vision_verify"):
             policy.update(getattr(self.settings, "auxiliary_profile", {}))
         return policy
@@ -1555,6 +1557,7 @@ class SourceService:
                     search, request, selected, ocr_verifier, check_scope,
                     case_id=case_id, followup=bool(followup),
                     budget=owned_assessor is not None and self.uses_unified_retrieval,
+                    expand_context=getattr(self.settings, "ocr_vision_expand_context", False),
                 )
                 if not followup:
                     run.setdefault("first_local_ms", round((time.monotonic() - started) * 1000))

@@ -311,6 +311,40 @@ def _legal_application_language(text):
         text))
 
 
+_EXCLUDED_VALIDITY_RE = re.compile(
+    r"\b(?:no\s+(?:(?:pido|solicito|requiero)\s+)?certificar\s+"
+    r"(?:(?:la|su)\s+)?|sin\s+certificacion\s+de\s+(?:la\s+)?)"
+    r"vigencia\b(?:\s+(?:actual|hoy))?"
+)
+_NORM_ACT = (
+    r"(?:acuerdos?|resolucion(?:es)?|decretos?|ley(?:es)?|"
+    r"circulares?|estatutos?|reglamentos?)"
+)
+_NORM_MOD = (
+    r"(?:superior(?:es)?|academic[ao]s?|rectoral(?:es)?|administrativ[ao]s?|"
+    r"nacional(?:es)?|general(?:es)?|estudiantil(?:es)?|profesoral(?:es)?|"
+    r"docente(?:s)?|financiero(?:s)?)"
+)
+_NORM_PROVISION = (
+    r"(?:articulos?|paragrafos?|numerales?|literales?|incisos?)\s+"
+    r"(?:\d+|unic[oa]|primer[oa]s?|segund[oa]s?|tercer[oa]s?|cuart[oa]s?|"
+    r"quint[oa]s?|sext[oa]s?|septim[oa]s?|octav[oa]s?|noven[oa]s?|decim[oa]s?)"
+)
+_NAMED_NORM_RE = re.compile(
+    rf"(?P<det>\b(?:que|cual(?:es)?|algun[oa]?s?|ningun[oa]?|cualquier)\s+)?"
+    rf"\b{_NORM_ACT}\s+(?:{_NORM_MOD}\s+)*"
+    rf"(?:(?:n[°ºo.]?\s*)?\d+\b|del?\s+(?:19|20)\d{{2}}\b)"
+    rf"|\b{_NORM_PROVISION}\b[^.;!?]{{0,100}}\b{_NORM_ACT}\b"
+    rf"|\b{_NORM_ACT}\b[^.;!?]{{0,100}}\b{_NORM_PROVISION}\b"
+)
+_NORM_CONFLICT_RE = re.compile(r"\b(?:prevalec\w*|prelacion|contradiccion\w*|incompatib\w*)\b")
+
+
+def _named_normative_reference(text):
+    """Identifica una norma o disposición nombrada, no una pregunta abierta sobre cuál norma hay."""
+    return any(not match.group("det") for match in _NAMED_NORM_RE.finditer(text))
+
+
 def _normative_description_only(request):
     """An attributed norm can explain its text, not silently establish applicable law."""
     if _requires_more_than_attribution(request):
@@ -322,11 +356,31 @@ def _normative_description_only(request):
         r"preve|preveia|senala|senalo|senalaba|indicaba|indica|indico|"
         r"consta|constaba|dispone|disponia|dispuesto|definio|definido)\b", text):
         return True
+    context = request.get("context") or {}
+    document = context.get("document_context") or {}
+    parent = ". ".join(_plain(a.get("description", "")) for a in context.get("ancestors", []))
+    # A question that explicitly names a norm/article and asks only about its
+    # content (without legal effect, conflict resolution, or case-decision
+    # language in the question, parent, or shared petition scope) is descriptive.
+    if (_named_normative_reference(text)
+            and not context.get("truncated") and not document.get("truncated")
+            and not document.get("omitted_ranges")):
+        shared_parts = []
+        if document:
+            try:
+                shared_parts = [_plain(". ".join(_scope_quotes(document)))]
+            except (KeyError, TypeError, AttributeError):
+                shared_parts = None
+        if shared_parts is not None:
+            raw_scope = ". ".join(part for part in (text, *shared_parts, parent) if part)
+            scope = _application_request_text(_EXCLUDED_VALIDITY_RE.sub("", raw_scope))
+            if (not _legal_application_language(scope)
+                    and not _NORM_CONFLICT_RE.search(scope)
+                    and not re.search(rf"\b{_SCOPE_DECISION}\b", scope)):
+                return True
     # Some writers specify once that every question asks about a document's
     # contents. Only inherit that purpose from explicit wording in an aligned,
     # complete original.
-    context = request.get("context") or {}
-    document = context.get("document_context") or {}
     if (context.get("origin") != "same_petition" or context.get("truncated")
             or context.get("target_request_id") != request.get("id")
             or document.get("origin") != "original_petition"
@@ -349,14 +403,9 @@ def _normative_description_only(request):
         r"\b(?:descrit[ao]s?|publicad[ao]s?|previst[ao]s?|consignad[ao]s?)\s+en\b)", common)
     if not documentary:
         return False
-    excluded_validity = re.compile(
-        r"\b(?:no\s+(?:(?:pido|solicito|requiero)\s+)?certificar\s+"
-        r"(?:(?:la|su)\s+)?|sin\s+certificacion\s+de\s+(?:la\s+)?)"
-        r"vigencia\b(?:\s+(?:actual|hoy))?")
     # A separate positive mandate in the request, common scope or a parent
     # always prevails. Remove only the actual exclusion, never the whole clause.
-    parent = ". ".join(_plain(a.get("description", "")) for a in context.get("ancestors", []))
-    scope = excluded_validity.sub("", ". ".join([text, shared, parent]))
+    scope = _EXCLUDED_VALIDITY_RE.sub("", ". ".join([text, shared, parent]))
     return (not _legal_application_language(scope)
             and not re.search(r"\b(?:prevalec\w*|prelacion|comparar|compare[n]?|"
                               r"contradiccion\w*|incompatib\w*)\b", scope)

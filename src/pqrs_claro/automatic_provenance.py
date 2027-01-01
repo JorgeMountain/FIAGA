@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 
 import pymupdf
 
+from .corpus_bridge import _check_library_version
 from .corpus_master import doc_id_from_sha256, open_corpus_master
 from .corpus_text import _split_text_to_virtual_pages, open_corpus_text
 from .text_trust import is_verified_ocr, localized_clean_pages
@@ -42,14 +43,38 @@ _FIELDS = (
 )
 
 
-def _read(path, size, expected):
-    if not 0 < size <= _LIMIT or path.stat().st_size != size:
-        raise ValueError("Tamaño del documento inválido.")
+def _read(path, size, expected, *, allow_unknown_size=False):
+    actual = path.stat().st_size
+    if allow_unknown_size and size == 1:
+        if not 0 < actual <= _LIMIT:
+            raise ValueError("Tamaño del documento inválido.")
+        limit = actual
+    else:
+        if not 0 < size <= _LIMIT or actual != size:
+            raise ValueError("Tamaño del documento inválido.")
+        limit = size
     with path.open("rb") as stream:
-        raw = stream.read(size + 1)
-    if len(raw) != size or hashlib.sha256(raw).hexdigest() != expected:
+        raw = stream.read(limit + 1)
+    if len(raw) != limit or hashlib.sha256(raw).hexdigest() != expected:
         raise ValueError("El archivo ya no corresponde al catálogo.")
     return raw
+
+
+def _resolve_root_and_path(bridge, rec):
+    base = Path(rec["base_path"])
+    rel = Path(rec["storage_path"])
+    if rel.anchor or ".." in rel.parts:
+        return None, None
+    if rec["connector_type"] == "biblioteca_sqlite":
+        # Igual que UnifiedCorpusBridge._original_path: solo suplir una ausencia
+        # tras traslado, nunca ocultar un fichero alterado en la raíz original.
+        if bridge.library_data_dir is not None and not (base / rel).exists():
+            base = Path(bridge.library_data_dir)
+    root = base.resolve(strict=True)
+    path = (root / rel).resolve(strict=True)
+    if not path.is_relative_to(root) or path.suffix.lower() != rec["ext"]:
+        return None, None
+    return root, path
 
 
 def _pdf_origin(rec, tags, config, root, path):
@@ -91,6 +116,11 @@ def _pdf_origin(rec, tags, config, root, path):
             and not parsed.password
         ):
             return "institutional_edition"
+    elif connector == "biblioteca_sqlite":
+        body = _check_library_version(root, rec)
+        if body.get("document_status") == "draft":
+            return None
+        return "library_catalog"
     return None
 
 
@@ -181,15 +211,19 @@ def _matches_projection(text, tags, pdf):
     return True
 
 
-def _matches_page(original, projected, tags, number, indexed):
+def _matches_page(original, projected, tags, number, indexed, *, allow_unsorted=False):
     with _PDF_LOCK, pymupdf.open(stream=original, filetype="pdf") as pdf:
         if pdf.needs_pass:
             return False
         if projected is None:
             if not 1 <= number <= len(pdf):
                 return False
-            text = pdf[number - 1].get_text("text", sort=True)
-            return text.splitlines() == indexed
+            page = pdf[number - 1]
+            if page.get_text("text", sort=True).splitlines() == indexed:
+                return True
+            if allow_unsorted:
+                return (page.get_text("text") or "").splitlines() == indexed
+            return False
         text = projected.decode("utf-8-sig")
         pages = _split_text_to_virtual_pages(text)
         return (
@@ -242,9 +276,8 @@ def _verify(library, case_id, source):
         metadata = bridge._to_source_body(rec, current_case_id=case_id)
         if any(source.get(field) != metadata[field] for field in _FIELDS):
             return None
-        root = Path(rec["base_path"]).resolve(strict=True)
-        path = (root / rec["storage_path"]).resolve(strict=True)
-        if not path.is_relative_to(root) or path.suffix.lower() != rec["ext"]:
+        root, path = _resolve_root_and_path(bridge, rec)
+        if root is None or path is None:
             return None
         tags = json.loads(rec["source_tags_json"])
         config = json.loads(rec["config_json"])
@@ -259,7 +292,12 @@ def _verify(library, case_id, source):
             origin = _pdf_origin(rec, tags, config, root, path)
             if not origin:
                 return None
-            original = _read(path, rec["bytes"], rec["sha256"])
+            original = _read(
+                path,
+                rec["bytes"],
+                rec["sha256"],
+                allow_unknown_size=origin == "library_catalog",
+            )
     with closing(open_corpus_text(bridge.text_db, readonly=True)) as tx:
         if ocr_verified:
             page = tx.execute(
@@ -309,7 +347,14 @@ def _verify(library, case_id, source):
             "SELECT 1 FROM source_provenance_cache WHERE receipt=?", (key,)
         ).fetchone()
         if not cached:
-            if not _matches_page(original, projected, tags, number, lines):
+            if not _matches_page(
+                original,
+                projected,
+                tags,
+                number,
+                lines,
+                allow_unsorted=origin == "library_catalog",
+            ):
                 return None
             conn.execute("INSERT OR IGNORE INTO source_provenance_cache VALUES (?)", (key,))
     return {"method": "native-v1", "origin": origin, "digest": key}
