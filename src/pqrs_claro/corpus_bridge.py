@@ -65,7 +65,7 @@ def _relative_original(base: Path, relative: str) -> Path:
     return path
 
 
-def _check_library_version(root: Path, rec: dict) -> None:
+def _check_library_version(root: Path, rec: dict) -> dict[str, Any]:
     """Reconciliar el identificador inmutable doc_* con la edición de la biblioteca."""
     relative = Path(rec["storage_path"])
     parts = relative.parts
@@ -104,6 +104,7 @@ def _check_library_version(root: Path, rec: dict) -> None:
         or body.get("is_latest") is False
     ):
         raise DomainError("Fuente, permisos o edición distintos en la biblioteca de originales.")
+    return body
 
 
 class UnifiedCorpusBridge:

@@ -63,7 +63,7 @@ from .source_validity import effective_case_reference_date
 from .storage import Conflict, now
 from .visual_review import prepare_for_reader, reader_verifier
 
-SOURCE_ANALYSIS_VERSION = 42
+SOURCE_ANALYSIS_VERSION = 43
 # Version the prompt, schema and validation policy used by a reader checkpoint.
 SOURCE_READER_POLICY_VERSION = 38
 # Compatibilidad solo para visualizar resultados terminados. Una política
@@ -661,6 +661,8 @@ class SourceService:
             max_pages = getattr(self.settings, "ocr_vision_max_pages", 4)
             if max_pages != 4:
                 policy["ocr_vision_max_pages"] = max_pages
+            if getattr(self.settings, "ocr_vision_expand_context", False):
+                policy["ocr_vision_expand_context"] = True
         if self.assessor is None or policy.get("ocr_vision_verify"):
             policy.update(getattr(self.settings, "auxiliary_profile", {}))
         return policy
@@ -1552,6 +1554,7 @@ class SourceService:
                     search, request, selected, ocr_verifier, check_scope,
                     case_id=case_id, followup=bool(followup),
                     budget=owned_assessor is not None and self.uses_unified_retrieval,
+                    expand_context=getattr(self.settings, "ocr_vision_expand_context", False),
                 )
                 if not followup:
                     run.setdefault("first_local_ms", round((time.monotonic() - started) * 1000))

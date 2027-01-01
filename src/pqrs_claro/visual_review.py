@@ -33,7 +33,8 @@ def reader_verifier(service):
 
 
 def prepare_for_reader(search, request, rows, verifier, check_scope, *,
-                       case_id, followup=False, budget=False, public=False):
+                       case_id, followup=False, budget=False, public=False,
+                       expand_context=None):
     """Las ampliaciones preceden al cotejo. Un dictamen nunca cambia el ámbito."""
     if verifier is None:
         return choose(request, rows, followup=followup) if budget else rows
@@ -42,14 +43,18 @@ def prepare_for_reader(search, request, rows, verifier, check_scope, *,
         raise DomainError("El cotejo no corresponde al expediente.")
     if any(not source_in_scope(request, r) for r in rows):
         raise DomainError("Hay un pasaje fuera del ámbito del cotejo.")
-    if not followup and getattr(search, "retriever", None) is not None:
-        from .visual_context import prepare_visual_context
-
-        with operation("sources.visual_context", request_id=request["id"]):
-            rows = prepare_visual_context(search, request, rows)
-        check_scope()
-        if any(not source_in_scope(request, r) for r in rows):
-            raise DomainError("La ampliación contiene fuentes fuera del ámbito autorizado.")
+    should_expand = bool(public) if expand_context is None else bool(expand_context)
+    if should_expand and not followup and getattr(search, "retriever", None) is not None:
+        try:
+            from .visual_context import prepare_visual_context
+        except ModuleNotFoundError:
+            prepare_visual_context = None
+        if prepare_visual_context is not None:
+            with operation("sources.visual_context", request_id=request["id"]):
+                rows = prepare_visual_context(search, request, rows)
+            check_scope()
+            if any(not source_in_scope(request, r) for r in rows):
+                raise DomainError("La ampliación contiene fuentes fuera del ámbito autorizado.")
     if budget:
         rows = choose(request, rows, followup=followup)
     # El ensayo de normativa no debe enviar imágenes de expedientes ni de

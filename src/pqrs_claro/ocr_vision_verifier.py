@@ -31,8 +31,8 @@ from pydantic import Field
 
 from .config import DEFAULT_GENERAL_SERVICE_TIER, provider_options
 from .models import StrictModel
-from .text_trust import apply_visual_verdict
 from .performance_metrics import metrics_http_client, provider_call
+from .text_trust import apply_visual_verdict
 
 logger = logging.getLogger(__name__)
 

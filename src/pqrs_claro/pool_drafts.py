@@ -385,6 +385,7 @@ class PoolDrafts:
                     search, request, selected, verifier, check_scope,
                     case_id=case_id, followup=bool(followup),
                     budget=False,
+                    expand_context=getattr(self.settings, "ocr_vision_expand_context", False),
                 )
 
             def enriched(request, selected):
