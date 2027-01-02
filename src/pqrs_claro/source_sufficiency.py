@@ -17,7 +17,7 @@ from .source_context import _scope_quotes
 from .source_documents import available_copy_matches
 from .source_uncertainties import validated_uncertainties
 
-POLICY_VERSION = 12
+POLICY_VERSION = 13
 
 DOCUMENT_STATE_GUIDANCE = """
 document_states separa tres dimensiones locales: availability=identified_copy
@@ -445,9 +445,17 @@ _NAMED_NORM_RE = re.compile(
     rf"|\b{_NORM_PROVISION}\b[^.;!?]{{0,100}}\b{_NORM_ACT}\b"
     rf"|\b{_NORM_ACT}\b[^.;!?]{{0,100}}\b{_NORM_PROVISION}\b"
 )
+# Excluir solo los usos nominales. «Cuál de las dos prima» sigue siendo
+# una pregunta de prevalencia aunque no haya un sujeto normativo contiguo.
+_NOMINAL_PRIMA_RE = re.compile(
+    r"\b(?:(?:la|su|materia)\s+prima|"
+    r"prima\s+(?:tecnica|de\s+(?:servicios|navidad|vacaciones)))\b"
+)
 _NORM_CONFLICT_RE = re.compile(
     r"\b(?:prevalec\w*|prelacion|contradic\w*|antinomia\w*|"
-    r"prima(?:\s+sobre)?|se\s+impone(?:\s+sobre)?|tiene\s+prioridad\s+sobre)\b|"
+    r"prima|se\s+impone(?:\s+sobre)?|tiene\s+prioridad\s+sobre)\b|"
+    rf"\b(?:cual(?:\s+de\s+(?:las|los)\s+dos)?|{_NORM_SUBJECT})\s+(?:tiene\s+prioridad|"
+    r"(?:se\s+)?debe\s+preferir(?:se)?)\b|"
     r"\bsi\s+(?:son|resultan|fueran)\s+incompatib\w*\b|"
     r"\bincompatib\w*\s+(?:entre\s+(?:(?:dos|amb[ao]s|est[ao]s|dich[ao]s|los|las|el|la)\s+)?"
     rf"(?:normas?|reglas?|disposiciones|{_NORM_ACT})|"
@@ -463,9 +471,10 @@ _NORM_DESCRIPTION_EFFECT_RE = re.compile(
     r"puedo|podemos|podria|podriamos|debo|debemos|deberia|deberiamos|(?:tengo|tenemos)\s+que|"
     r"matricularme|inscribirme|presentarme|acogerme|postularme|graduarme|beneficiarme)\b|"
     r"\b(?:para|en|a)\s+mi\s+(?:caso|solicitud|reclamacion|situacion)\b|"
-    r"\b(?:mi|nuestr[ao])\s+[a-z]{2,20}\s+"
-    r"(?:tiene|tendria|puede|podria|debe|cumple|es\s+elegible|le\s+(?:aplica|corresponde|asiste))\b|"
-    r"\btiene\s+derecho\s+a\b|"
+    r"\b(?:mis?|nuestr[ao]s?)\s+(?:[a-z]{2,20}\s+){1,3}"
+    r"(?:(?:tiene|tendria|puede|podria|debe|cumple)n?|(?:es|son)\s+elegibles?|"
+    r"les?\s+(?:aplica|corresponde|asiste)n?)\b|"
+    r"\btienen?\s+derecho\s+al?\b|"
     r"\ba\s+la\s+fecha\b|\bal\s+dia\s+de\s+hoy\b|\bal\s+amparo\b|"
     r"\b(?:tengo|tenemos|me\s+asiste|nos\s+asiste)\s+derechos?\b|"
     r"\b(?:este|proximo)\s+(?:semestre|periodo|ano|ciclo)\b|"
@@ -483,12 +492,14 @@ _NORM_DESCRIPTION_EFFECT_RE = re.compile(
     r"toca|exime[n]?|exonera[n]?)\b|"
     rf"{_PERSONAL_APPLICATION_RE}|"
     r"\b(?:efectos?|validez|fuerza|eficacia)\s+"
-    r"(?:juridic\w*|normativ\w*|legal\w*|vinculante|ejecutori\w*)\b|"
+    r"(?:juridic\w*|normativ\w*|legal\w*|vinculante|ejecutori\w*|obligatoria)\b|"
     r"\bperd(?:io|ieron|era|eria|ido)\s+(?:su\s+)?(?:vigencia|validez|fuerza|eficacia)\b|"
     r"\b(?:surt\w*|produc\w*|tiene|conserva|mantiene|preserva|goza\s+de|"
     r"quedo\s+sin|ha\s+quedado\s+sin)\s+(?:su\s+|plena\s+)?(?:efectos?|eficacia|validez)\b|"
     r"\b(?:(?:aun|todavia)\s+)?(?:sigue|continua)\s+(?:siendo\s+)?(?:valid[ao]|eficaz|eficaces)\b|"
-    r"\b(?:aun|todavia)\s+(?:es|esta|resulta)\s+(?:valid[ao]|eficaz|eficaces)\b|"
+    r"\b(?:(?:aun|todavia)\s+(?:es|son|estan?|resultan?)|"
+    r"(?:es|son|estan?|resultan?)\s+(?:aun|todavia))\s+"
+    r"(?:valid[ao]s?|eficaz|eficaces|obligatori[ao]s?|exigibles?|vinculantes?)\b|"
     r"\bdeclarad[ao]s?\s+nul[ao]s?\b|"
     r"\b(?:de\s+obligad[oa]\s+cumplimiento|de\s+obligatori[oa]\s+cumplimiento|"
     r"cumplimiento\s+obligatori[oa])\b|"
@@ -524,7 +535,8 @@ def _has_norm_validity_or_conflict(raw_scope, *, attributed: bool):
     if _QUOTE_CLAUSE_REQUEST_RE.search(cleaned):
         cleaned = _VALIDITY_CLAUSE_TEXT_RE.sub("clausula consultada", cleaned)
     scope = _application_request_text(cleaned)
-    if _NORM_DESCRIPTION_EFFECT_RE.search(scope) or _NORM_CONFLICT_RE.search(scope):
+    conflict_scope = _NOMINAL_PRIMA_RE.sub("concepto", scope)
+    if _NORM_DESCRIPTION_EFFECT_RE.search(scope) or _NORM_CONFLICT_RE.search(conflict_scope):
         return True
     return (not attributed) and bool(_UNATTRIBUTED_PRESENT_RULE_RE.search(scope))
 
@@ -554,9 +566,20 @@ _DISTRIBUTIVE_BACKREF_RE = re.compile(r"\ben\s+cada\s+un[ao]\b")
 _DISTRIBUTIVE_FORWARD_RE = re.compile(
     r"\b(?:de\s+cada\s+un[ao]|para\s+cada\s+un[ao]|en\s+cada\s+caso|de\s+amb[ao]s)\b"
 )
+# «De cada una» puede referirse solo a las normas de la segunda oración.
+# La primera también debe aportar los dos términos de la comparación.
+_PAIRED_QUESTION_RE = re.compile(
+    r"\b(?:y|e|o)\s+(?:cual(?:es)?|cuant[oa]s?|quien(?:es)?|(?:el|la|los|las)\s+del?)\b|"
+    r"\b(?:amb[ao]s|respectivamente|cada\s+un[ao])\b"
+)
+_CONTINUATION_LINK_RE = re.compile(
+    r"\b(?:tambien|ademas|asimismo|igualmente|para\s+ello|al\s+respecto|"
+    r"para\s+(?:esa|dicha|esta)\s+comparacion)\b"
+)
 _TOPIC_SWITCH_RE = re.compile(
     r"\b(?:por\s+separado|por\s+otra\s+parte|por\s+otro\s+lado|"
-    r"en\s+otra\s+solicitud|en\s+otro\s+asunto|aparte)\b|"
+    r"(?:en|sobre)\s+otr[ao]\s+(?:solicitud|asunto|tema)|aparte|cambiando\s+de\s+tema|"
+    r"(?:asunto|tema|consulta|solicitud)\s+(?:distint[ao]|independiente))\b|"
     r"\b(?:tambien|ademas|asimismo|igualmente)\s+"
     r"(?:solicito|pido|requiero|pregunto|consulto)\b"
 )
@@ -742,7 +765,7 @@ def _topic_tokens(text):
 
 
 def _sentence_inherits_named_norm(clause, own_text, request_text):
-    """Inherit a named norm only from the target's own sentence or an explicit back-reference."""
+    """Require a direct reference, a back-reference or a linked two-part comparison."""
     sentences = [s.strip() for s in _SENTENCE_SPLIT_RE.split(clause) if s.strip()]
     if not sentences:
         return False
@@ -782,16 +805,22 @@ def _sentence_inherits_named_norm(clause, own_text, request_text):
                 continue
             if _DISTRIBUTIVE_BACKREF_RE.search(sent) and _PLURAL_NORM_RE.search(sentences[idx - 1]):
                 continue
+        if idx + 1 == len(sentences) or not _PAIRED_QUESTION_RE.search(sent):
+            return False
+        following = sentences[idx + 1]
         if (
-            idx + 1 < len(sentences)
-            and not sentences[idx + 1].rstrip().endswith("?")
-            and not _TOPIC_SWITCH_RE.search(sentences[idx + 1])
-            and _named_normative_reference(sentences[idx + 1])
-            and _PLURAL_NORM_RE.search(sentences[idx + 1])
-            and _DISTRIBUTIVE_FORWARD_RE.search(sentences[idx + 1])
+            following.endswith("?")
+            or _TOPIC_SWITCH_RE.search(following)
+            or not _named_normative_reference(following)
+            or not _PLURAL_NORM_RE.search(following)
+            or not _DISTRIBUTIVE_FORWARD_RE.search(following)
         ):
-            continue
-        return False
+            return False
+        if not (
+            _CONTINUATION_LINK_RE.search(following)
+            or _topic_tokens(sent) & _topic_tokens(following)
+        ):
+            return False
     return True
 
 

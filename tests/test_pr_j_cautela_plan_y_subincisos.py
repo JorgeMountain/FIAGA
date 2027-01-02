@@ -67,6 +67,14 @@ def test_documenta_limitation_passes_with_limitation_verdict(text):
         "El pasaje no documenta el pago y certifica la entrega.",
         "El pasaje no documenta un pago de 2028.",
         "El pasaje no documenta el pago de diez pesos.",
+        "El pasaje no documenta el pago de veinticinco pesos.",
+        "El pasaje no documenta el pago de dieciséis salarios mínimos.",
+        "El pasaje no documenta el pago de treinta y un millones de pesos.",
+        "El pasaje no documenta el pago —la Tesorería confirmó el giro—.",
+        "El pasaje no documenta el pago -la entidad entregó la copia-.",
+        "El pasaje no documenta el pago mediante el cual la Universidad canceló la deuda.",
+        "El pasaje no documenta el pago pese a la confirmación del giro por la Tesorería.",
+        "El pasaje no documenta el giro efectuado durante la sesión inaugural.",
         "El pasaje no documenta «el pago».",
         "El pasaje no documenta 'la entrega'.",
         "El pasaje no documenta ‘el pago’.",
@@ -110,14 +118,17 @@ def test_malformed_authority_error_reports_unit_lines_and_numbered_words():
     assert "2=decanos 3=y 4=directores" in msg
 
 
-def test_planner_recovers_full_authority_name_in_citation_and_preserves_lexical_obligation():
+@pytest.mark.parametrize(
+    "verb", ["presentarán", "presentan", "deben presentar", "radican", "someterán", "propondrán"]
+)
+def test_planner_recovers_full_authority_name_in_citation_and_preserves_lexical_obligation(verb):
     request = draft_inquiry(
         description="Indique qué autoridades presentan y aprueban el plan del observatorio."
     )
     request["request_requirements"] = build_requirements(request)
     quote = (
         "Artículo 1. Plan del observatorio.\n"
-        "Los decanos y directores de las sedes técnicas presentarán el plan al Director General.\n"
+        f"Los decanos y directores de las sedes técnicas {verb} el plan al Director General.\n"
     )
     src = draft_support(
         category="institutional_norm",
@@ -194,7 +205,10 @@ def test_planner_recovers_full_authority_name_in_citation_and_preserves_lexical_
     assert any(i["code"] == "detail_review_incomplete" for i in issues)
 
 
-def test_planner_unrecoverable_fragment_leaves_explicit_warning_even_with_other_valid_details():
+@pytest.mark.parametrize("length", [65, 1950, 2000])
+def test_planner_unrecoverable_fragment_leaves_explicit_warning_even_with_other_valid_details(
+    length,
+):
     request = draft_inquiry(description="Indique qué autoridades intervienen en el plan.")
     request["request_requirements"] = build_requirements(request)
     quote = (
@@ -215,7 +229,7 @@ def test_planner_unrecoverable_fragment_leaves_explicit_warning_even_with_other_
             "requirement_id": "R1",
             "role": "required_answer",
             "claim": "Los decanos y directores presentan el plan al Director General.",
-            "reason": "Responde autoridades.",
+            "reason": "R" * length,
             "citations": [{"chunk_id": "S1", "line_start": 1, "line_end": 1}],
             "details": [
                 {
@@ -240,6 +254,11 @@ def test_planner_unrecoverable_fragment_leaves_explicit_warning_even_with_other_
     unit = plan["coverage_units"][0]
     assert [d["members"][0]["quote"] for d in unit["details"]] == ["Director General."]
     assert "Aviso de planificación" in unit["reason"] and "«y»" in unit["reason"]
+    assert len(unit["reason"]) <= 2000
+    assert unit["reason"].startswith("R")
+    assert unit["reason"].endswith(
+        "Verifique y conserve todas las autoridades de las citas literales."
+    )
 
 
 def test_planner_fallback_never_masks_structural_cardinality_range_or_contradiction_errors():
@@ -459,6 +478,72 @@ def test_forward_continuation_never_leaks_across_topic_switches_or_sensitive_que
 ):
     reqs = _split_case(lines, specs)
     assert _normative_description_only(reqs["P1"]) is False
+
+
+@pytest.mark.parametrize(
+    "topic", ["prima de servicios", "prima de Navidad", "prima técnica", "materia prima"]
+)
+def test_prima_as_a_noun_is_not_a_conflict_between_norms(topic):
+    question = f"¿Qué indica el Acuerdo 842 de 2019 sobre la {topic}?"
+    reqs = _split_case([question], [("P1", 1, 1, question)])
+    assert _normative_description_only(reqs["P1"]) is True
+
+
+@pytest.mark.parametrize(
+    "conflict",
+    ["cuál prima", "cuál de las dos prima", "si prima la primera", "qué resolución prima"],
+)
+def test_prima_as_a_verb_still_requires_a_conflict_check(conflict):
+    text = f"Comparen las resoluciones 91100 y 91200 e indiquen {conflict}."
+    reqs = _split_case([text], [("P1", 1, 1, text)])
+    assert _normative_description_only(reqs["P1"]) is False
+
+
+@pytest.mark.parametrize("transition", ["Cambiando de tema, ", ""])
+@pytest.mark.parametrize(
+    "question",
+    [
+        "¿Cuál es el horario de la cafetería del campus?",
+        "¿Cuál es el horario de la cafetería y cuál el de la biblioteca?",
+    ],
+)
+def test_distributive_reference_in_next_sentence_needs_a_linked_comparison(question, transition):
+    lines = [
+        f"{question} {transition}comparen las resoluciones rectorales",
+        "91100 y 91200 sobre matrícula e indiquen la tarifa de cada una.",
+    ]
+    reqs = _split_case(
+        lines,
+        [("P1", 1, 1, question), ("P2", 1, 2, "Indicar la tarifa de cada resolución.")],
+    )
+    assert _normative_description_only(reqs["P1"]) is False
+
+
+@pytest.mark.parametrize(
+    "ending",
+    [
+        "si son todavía obligatorias",
+        "si aún tienen fuerza obligatoria",
+        "si mis hijos pueden solicitar la exención",
+        "si mi hijo menor tiene derecho al descuento",
+        "cuál tiene prioridad si difieren",
+        "cuál se debe preferir en caso de discrepancia",
+    ],
+)
+def test_sensitive_continuation_protects_both_requests_even_if_summary_omits_it(ending):
+    lines = [
+        "¿Cuál es el mínimo de cupos de Física y cuál el de Química? Contrasten las resoluciones",
+        f"91100 y 91200 e indiquen la tarifa de cada una y {ending}.",
+    ]
+    reqs = _split_case(
+        lines,
+        [
+            ("P1", 1, 1, "Informar el mínimo de cupos de Física."),
+            ("P2", 1, 2, "Indicar la tarifa de las resoluciones 91100 y 91200."),
+        ],
+    )
+    assert _normative_description_only(reqs["P1"]) is False
+    assert _normative_description_only(reqs["P2"]) is False
 
 
 def test_misaligned_source_ref_fails_closed_in_forward_inheritance():

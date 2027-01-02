@@ -576,6 +576,14 @@ _AUTHORITY_CLAUSE_STOP = frozenset(
         "que", "quien", "quienes", "dentro", "mediante", "segun", "conforme",
     }
 )
+# Al extender una coordinación, no incorporar al nombre un predicado plural
+# seguido de su objeto («presentan el plan») o infinitivo («deben presentar»).
+_COORDINATED_PREDICATE = re.compile(
+    r"[a-záéíóúüñ]{3,}(?:an|en|rán|ron)\s+"
+    r"(?:(?:el|la|los|las|un|una|unos|unas|su|sus|al|ante|a)\b|"
+    r"[a-záéíóúüñ]{3,}(?:ar|er|ir)\b)",
+    re.I,
+)
 
 
 def _recover_authority_span_in_citation(text, left, right, word_start, word_end):
@@ -619,6 +627,7 @@ def _recover_authority_span_in_citation(text, left, right, word_start, word_end)
             if (
                 tok in _AUTHORITY_CLAUSE_STOP
                 or _AUTHORITY_TRAILING_VERB.fullmatch(tok)
+                or _COORDINATED_PREDICATE.match(text, by_num[end + 1].start(), right)
             ):
                 break
             end += 1
@@ -723,15 +732,23 @@ def strip_malformed_authority_details(proposals, request, index, aliases):
                 changed += 1
         updated = {**row, "details": kept_details}
         if omitted_quotes:
+            # Reservar espacio para la acción, incluso si el motivo ya ocupa
+            # todo el campo. Los recortes son solo pistas para la revisión.
+            preview = ", ".join(f"«{q}»" for q in omitted_quotes)
+            if len(preview) > 480:
+                preview = preview[:479] + "…"
             note = (
-                "Aviso de planificación: se descartó un recorte de autoridad mal delimitado ("
-                + ", ".join(f"«{q}»" for q in omitted_quotes)
-                + "); verificar y conservar todas las autoridades de las citas literales."
+                f"Aviso de planificación por un recorte de autoridad descartado ({preview}). "
+                "Verifique y conserve todas las autoridades de las citas literales."
             )
             if not kept_details:
-                updated["no_details_reason"] = note[:700]
+                updated["no_details_reason"] = note
             elif note not in updated["reason"]:
-                updated["reason"] = (updated["reason"].rstrip() + " " + note)[:2000]
+                room = 2000 - len(note) - 1
+                reason = updated["reason"].rstrip()
+                if len(reason) > room:
+                    reason = reason[: room - 1].rstrip() + "…"
+                updated["reason"] = f"{reason} {note}"
         cleaned.append(updated)
     return cleaned, changed
 
@@ -1142,6 +1159,7 @@ DETAIL_POLICY_HASH = hashlib.sha256(
             "check_guidance": DETAIL_CHECK_GUIDANCE,
             "unit_check_guidance": UNIT_CHECK_GUIDANCE,
             "normalization": "nfkc_casefold_edge_typography_letter_line_hyphens_preserve_ids_v2",
+            "authority_recovery": 2,
         },
         ensure_ascii=False,
         sort_keys=True,
