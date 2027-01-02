@@ -10,6 +10,7 @@ from uuid import uuid4
 from langgraph.checkpoint.sqlite import SqliteSaver
 
 from .config import MAX_SOURCE_CONCURRENCY, Settings
+from .dossier_map import prepare_document_map
 from .evidence_contract import apply_evidence_contract, catalog_audit, group_checks
 from .performance_metrics import operation, submit_context, track_case
 from .ra_parallel import MAX_PARALLEL_SEARCHES, ParallelSearch
@@ -61,13 +62,13 @@ from .source_semantic import (
 from .source_validity import effective_case_reference_date
 from .storage import Conflict, now
 
-SOURCE_ANALYSIS_VERSION = 40
+SOURCE_ANALYSIS_VERSION = 41
 # Version the prompt, schema and validation policy used by a reader checkpoint.
-SOURCE_READER_POLICY_VERSION = 35
+SOURCE_READER_POLICY_VERSION = 36
 # Compatibilidad solo para visualizar resultados terminados. Una política
 # futura debe confirmar expresamente que conserva el contrato de lectura.
 _SAVED_READER_POLICIES = (
-    17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35,
+    17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36,
 )
 # Only searches whose catalog includes a bounded edition depend on this policy.
 VALIDITY_PERIOD_POLICY_VERSION = 2
@@ -795,9 +796,9 @@ class SourceService:
         with self.library.lock:
             case = self.cases.get(case_id)
             run = self.library.latest_run(case_id, compact=compact)
-            return self._checked_map(case, run, _catalog)
+            return self._checked_map(case, run, _catalog, include_document_map=not compact)
 
-    def _checked_map(self, case, run, _catalog=None):
+    def _checked_map(self, case, run, _catalog=None, *, include_document_map=True):
         case_id = case["id"]
         # A caller already holding library.lock may share this exact read within
         # one validation. Nothing is cached across requests or changes of scope.
@@ -869,8 +870,14 @@ class SourceService:
         if not stale and run.get("index_generation"):
             stale = run["index_generation"] != self._generation(case_id)
         stale = stale or not _matches_reader(run, self.reader_policy(), viewing_saved=True)
+        # La revisión de adjuntos también funciona para lecturas vigentes guardadas antes
+        # de incorporar el mapa. No se inyecta en la ejecución ni se envía al lector.
+        document_map = None
+        if include_document_map and not stale and run["status"] == "ready":
+            document_map = prepare_document_map(case, self.library, catalog)
         return {
             **run,
+            **({"document_map": document_map} if document_map else {}),
             "secop_eligible": secop_eligible,
             "status": "stale" if stale and run["status"] != "running" else run["status"],
             "stale": stale,
@@ -1507,6 +1514,11 @@ class SourceService:
                                 else chunks)
                 audit_view = (CatalogInventory(requests[0], catalog, audit_chunks)
                               if requests else None)
+                # Un solo cotejo por expediente. Las pistas se usan únicamente para
+                # localizar pasajes del inventario autorizado de esta generación.
+                document_map = (prepare_document_map(case, self.library, catalog)
+                                if audit_view and audit_view.case_passages else None)
+                check_scope()
             run["retrieval_warning"] = semantic.warning
             run["retrieval_progress"] = {"phase": "searching", **semantic.diagnostics}
             if (semantic.diagnostics.get("budget_exhausted") and self.semantic_preparation
@@ -1595,6 +1607,8 @@ class SourceService:
                     graph = build_source_graph(
                         lambda req, chunks: enriched(req, batch.get(req, chunks)),
                         assessor, saver, prior_config=prior_config, recheck_only=recheck_only,
+                        case_passages=audit_view.case_passages,
+                        document_map=document_map,
                         followup=lambda req, query: enriched(req, batch.followup(req, query)),
                         local_followup=lambda req, q: batch.followup(req, q, local_only=True),
                         review_external=secop.review, field_preview=fields.preview,

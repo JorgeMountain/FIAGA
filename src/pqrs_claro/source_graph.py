@@ -9,10 +9,13 @@ from typing import Any, Protocol, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
+from .administrative_search import AdministrativeProbe
 from .directed_search import _covered, contract_review, followup_query, local_probe, supplement
 from .independent_support import assess_with_independent_support
+from .initial_coverage import initial_candidates, initial_coverage
 from .performance_metrics import operation
 from .reading_continuity import keep_open_controls, preserve_passages
+from .review_pairs import preserve_review_pairs
 from .source_library import digest
 from .source_scope import source_in_scope
 
@@ -30,6 +33,7 @@ class SourceState(TypedDict, total=False):
     candidates: list[dict[str, Any]]
     finding: dict[str, Any]
     field_digest: str
+    added_case_passages: int
 
 
 def review_saved_sources(review_external, request, finding):
@@ -48,6 +52,8 @@ def build_source_graph(
     review_external=None,
     field_preview=None,
     field_filter=None,
+    case_passages=None,
+    document_map=None,
 ):
     """El servicio fija un thread_id por solicitud y versión de sus entradas.
 
@@ -59,7 +65,18 @@ def build_source_graph(
     """
 
     def retrieve_sources(state: SourceState) -> dict:
-        return {"candidates": retriever(state["request"], state["chunks"])}
+        request = state["request"]
+        candidates = retriever(request, state["chunks"])
+        if case_passages is None:
+            return {"candidates": candidates}
+        if check_scope:
+            check_scope()
+        prior = (previous or {}).get("finding") or {}
+        protected = {row["chunk_id"] for row in prior.get("supports", [])}
+        selected, added = initial_candidates(
+            request, candidates, case_passages, document_map, protected=protected,
+        )
+        return {"candidates": selected, "added_case_passages": added}
 
     def assess(request, candidates):
         # La preparación de campos y la lectura OCR independiente pueden tardar.
@@ -119,6 +136,15 @@ def build_source_graph(
         # El estado de recuperación inicial se conserva para comparar checkpoints.
         # Cada ronda usa todos los soportes aceptados por la lectura anterior.
         candidates = state["candidates"]
+        batches = [candidates]
+
+        def read_round(req, rows):
+            result = read(req, rows)
+            # El lector puede omitir una cara al seleccionar soportes. El conjunto
+            # se limita a las rondas de este punto, no al catálogo ni a otros lotes.
+            batches.append(rows)
+            return result
+
         seen = {c["chunk_id"] for c in candidates}
         rounds = []
         queries = set()
@@ -136,7 +162,9 @@ def build_source_graph(
                      if followup is not None and not local_only and not probe else None)
             if not query and not external and local_followup is not None:
                 if not probe:
-                    probe, reason = local_probe(request, finding, feedback)
+                    probe, reason = local_probe(
+                        request, finding, feedback, document_map=document_map,
+                    )
                 if not probe:
                     stop = reason
                     break
@@ -154,8 +182,18 @@ def build_source_graph(
             stats = {"strategy": "local_literal" if probe else "directed" if query else "external"}
 
             def directed(req, text, context=feedback):
-                rows = (local_followup if probe else followup)(req, text)
+                administrative = isinstance(probe, AdministrativeProbe)
+                if administrative and not probe.references and case_passages is not None:
+                    # Una relación temática solo puede cotejarse en el inventario del caso.
+                    rows = []
+                    stats["inventory_only"] = True
+                else:
+                    rows = (local_followup if probe else followup)(req, text)
                 stats["returned_candidates"] = len(rows)
+                if administrative and case_passages:
+                    # Los filtros de campo también se aplican al inventario autorizado.
+                    rows = [*rows, *case_passages]
+                    stats["inventory_candidates"] = len(case_passages)
                 if field_filter:
                     rows = field_filter(req, context, rows)
                 if probe:
@@ -169,7 +207,7 @@ def build_source_graph(
             started = time.monotonic()
             with operation(stage, request_id=request["id"]):
                 finding = supplement(
-                    request, finding, candidates, query, directed, read, check_scope,
+                    request, finding, candidates, query, directed, read_round, check_scope,
                     external=external, accepted=accepted, seen=seen, local=local_only,
                 )
             trace = finding["second_search"]
@@ -200,7 +238,12 @@ def build_source_graph(
                 "added_supports": sum(r["added_supports"] for r in rounds),
                 "rounds": rounds,
             }
-        return {"finding": finding}
+        if case_passages is not None:
+            detail = initial_coverage(
+                state["candidates"], state.get("added_case_passages", 0), finding
+            )
+            finding = {**finding, "initial_coverage": detail}
+        return {"finding": preserve_review_pairs(request, finding, batches)}
 
     graph = StateGraph(SourceState)
     graph.add_node("retrieve_sources", retrieve_sources)

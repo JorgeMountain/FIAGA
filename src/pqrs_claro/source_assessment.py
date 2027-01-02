@@ -23,6 +23,7 @@ from .performance_metrics import metrics_http_client, operation, provider_call
 from .request_intent import PENDING_TASK_GUIDANCE
 from .request_requirements import RequirementLinks, SourceRequirementCheck
 from .response_scope import RESPONSE_SCOPE_GUIDANCE
+from .review_pairs import reader_pairs
 from .source_context import request_for_assessment
 from .source_documents import (
     delivery_document_target,
@@ -901,6 +902,15 @@ class OpenAISourceAssessor:
             "coverage_uses_by_role": COVERAGE_USES_BY_ROLE,
         }
         instructions = INSTRUCTIONS
+        if pairs := reader_pairs(request, candidates_by_alias):
+            payload["review_pairs"] = pairs
+            instructions += (
+                "\nreview_pairs propone pares de rangos internos de candidatos ya incluidos. "
+                "Coteja en las líneas la identidad del instrumento y de sus anexos. Si procede, "
+                "conserva ambas versiones con citas propias y atribuidas. Distingue ofrecer "
+                "una copia, tenerla en archivo y probar su entrega. Mantén pendiente toda "
+                "diferencia sin aclarar. La pista no acredita una contradicción ni es citable."
+            )
         if any((c.get("retrieval_metadata") or {}).get("related_role") for c in candidates):
             instructions += (
                 "\nrelated_role y related_key solo orientan la lectura. Coteja en las líneas "
