@@ -25,7 +25,7 @@ from .claim_values import claim_values
 from .models import StrictModel
 from .source_sufficiency import coverage_uses
 
-LINE_POLICY = 10
+LINE_POLICY = 11
 
 WRITE_LINES = """
 Cuando haya authorized_passages, usa exclusivamente esos pasajes para afirmar hechos
@@ -150,7 +150,7 @@ _SOURCE_LIMIT = re.compile(
 
 # La negación recae en lo que informa el pasaje. No equivale a negar una
 # actuación. Las continuaciones sin sujeto exigen una cautela del mismo párrafo.
-_REPORT = r"(?:informan?|identifican?|describen?|se pronuncian? sobre)"
+_REPORT = r"(?:informan?|identifican?|describen?|documentan?|se pronuncian? sobre)"
 _IMPERSONAL = r"se (?:formula|describe|identifica|indica|especifica|consigna)"
 _REPORT_LIMIT = re.compile(
     rf"^(?:sin embargo, |respecto de (?:la|el) \w+ solicitad[ao], |y )?"
@@ -159,14 +159,36 @@ _REPORT_LIMIT = re.compile(
 _CONTINUATION = re.compile(
     rf"^tampoco (?:{_IMPERSONAL} allí|{_REPORT})\s+", re.I,
 )
+# Los cardinales compuestos terminan en una unidad, decena, centena o escala.
+# No tratar el artículo de «un pago concreto» como importe.
+_WRITTEN_QUANTITY = re.compile(
+    r"\b(?:cero|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|trece|"
+    r"catorce|quince|dieci(?:s[eé]is|siete|ocho|nueve)|veinte|"
+    r"veinti(?:[uú]n[oa]?|d[oó]s|tr[eé]s|cuatro|cinco|s[eé]is|siete|ocho|nueve)|"
+    r"(?:treinta|cuarenta|cincuenta|sesenta|setenta|ochenta|noventa)(?:\s+y\s+un[oa]?)?|"
+    r"cien(?:to)?|(?:dos|tres|cuatro|seis|sete|ocho|nove)cient[oa]s|quinient[oa]s|"
+    r"mil|mill[oó]n(?:es)?)\s+(?:de\s+)?"
+    r"(?:pesos|cop|d[oó]lares|euros|d[ií]as|meses|a[ñn]os|horas|semanas|semestres|"
+    r"cr[ée]ditos|salarios|smmlv|por\s+ciento|estudiantes|personas|pagos)\b",
+    re.I,
+)
+
 # Aceptar listas de objetos y calificativos. Una explicación causal, un
-# resultado posterior o un cambio de sujeto exigen otra comprobación.
+# resultado posterior, una subordinada factual, un paréntesis o una cantidad
+# en letras exigen otra comprobación.
 _NEW_CLAUSE = re.compile(
-    r"[;:!?]|,(?! ni\b| del? | \w+mente y sin\b)|"
-    r"\b(?:pero|aunque|sin embargo|sino|además|ya|efectivamente|sí|consta|"
-    r"certifica|certificamos|confirmamos|por lo tanto|por lo que|en cambio|"
-    r"porque|pues|después|entonces|luego|por eso|puesto que|dado que|debido a|"
-    r"a causa de|en vista de|en consecuencia|en razón de|toda vez que)\b|"
+    r"[;:!?()\[\]'‘’—–]|(?<!\w)-|-(?!\w)|,(?! ni\b| del? | \w+mente y sin\b)|"
+    r"\b(?:(?:el|la|los|las)\s+cual(?:es)?|pese\s+a|a\s+pesar\s+de)\b|"
+    r"\b(?:que|cuy[oa]s?|pero|aunque|sin embargo|sino|además|ya|efectivamente|sí|consta|"
+    r"certifica|certificamos|confirmamos|por lo tanto|por lo que|por consiguiente|"
+    r"por ende|en cambio|porque|pues|por cuanto|después|entonces|luego|por eso|"
+    r"puesto que|dado que|debido a|a causa de|en vista de|en consecuencia|"
+    r"en razón de|toda vez que|en virtud|a ra[ií]z|visto|en tanto|gracias a|"
+    r"en la medida|de modo|as[ií] que|como consecuencia|"
+    r"tras (?:comprobar|confirmar|verificar|acreditar)|"
+    r"ayer|hoy|anoche|pasad[oa]s?|lunes|martes|mi[ée]rcoles|jueves|viernes|s[áa]bado|domingo)\b|"
+    r"\b(?:efectuad[oa]s?|realizad[oa]s?|pagad[oa]s?|entregad[oa]s?|autorizad[oa]s?|"
+    r"confirmad[oa]s?|remitid[oa]s?|girad[oa]s?)\s+(?:por|el|en|ayer|durante|tras|mediante)\b|"
     r"\b(?:y|e) (?!del? |sin |\w+ble\b|(?!(?:los|las|nos|les|\w*mos)\b)\w+s\b)|"
     rf"\bni (?!{_REPORT}\b|{_IMPERSONAL}\b|indican?\b|precisan?\b|"
     r"(?:el|la|las|los|su|sus) [a-záéíóúüñ]+(?: (?:límite|exact[ao]s?|previst[ao]s?))?\.?$)",
@@ -181,7 +203,7 @@ def _report_limit(prose, continuation):
     if not head:
         return False
     rest = prose[head.end():]
-    if _NEW_CLAUSE.search(rest):
+    if _NEW_CLAUSE.search(rest) or _WRITTEN_QUANTITY.search(rest):
         return False
     # En una pregunta indirecta «no indica si se entregó» el verbo no prueba
     # entrega. Fuera de la pregunta, una ejecución requiere su propia cita.

@@ -547,6 +547,212 @@ def _contains_identity(name, text):
     return False
 
 
+def _is_malformed_authority_tokens(key):
+    return bool(
+        not key
+        or all(tok in _AUTHORITY_STOPWORDS for tok in key)
+        or key[-1] in _AUTHORITY_STOPWORDS
+        or key[0] in _AUTHORITY_BAD_START
+        or _AUTHORITY_TRAILING_VERB.fullmatch(key[-1])
+    )
+
+
+def _authority_word_context(text, left, right, word_start, word_end):
+    words = list(re.finditer(r"\S+", text))
+    in_span = [
+        (i + 1, w.group()) for i, w in enumerate(words) if w.start() >= left and w.end() <= right
+    ]
+    if not in_span:
+        return ""
+    lo = max(in_span[0][0], word_start - 4)
+    hi = min(in_span[-1][0], word_end + 8)
+    snippet = " ".join(f"{num}={tok}" for num, tok in in_span if lo <= num <= hi)
+    return f" (palabras recibidas {word_start}–{word_end}; contexto: {snippet})"
+
+
+_AUTHORITY_CLAUSE_STOP = frozenset(
+    {
+        "para", "al", "ante", "por", "en", "con", "sin", "cuando", "donde",
+        "que", "quien", "quienes", "dentro", "mediante", "segun", "conforme",
+    }
+)
+# Al extender una coordinación, no incorporar al nombre un predicado plural
+# seguido de su objeto («presentan el plan») o infinitivo («deben presentar»).
+_COORDINATED_PREDICATE = re.compile(
+    r"[a-záéíóúüñ]{3,}(?:an|en|rán|ron)\s+"
+    r"(?:(?:el|la|los|las|un|una|unos|unas|su|sus|al|ante|a)\b|"
+    r"[a-záéíóúüñ]{3,}(?:ar|er|ir)\b)",
+    re.I,
+)
+
+
+def _recover_authority_span_in_citation(text, left, right, word_start, word_end):
+    """Try unambiguous in-citation recovery for a dangling connector or trailing verb.
+
+    Only operates within the detail's own literal citation [left, right] and never
+    crosses sentence/clause punctuation or operative verbs.
+    """
+    words = list(re.finditer(r"\S+", text))
+    in_span = [
+        (i + 1, w) for i, w in enumerate(words) if w.start() >= left and w.end() <= right
+    ]
+    if not in_span:
+        return None
+    min_w, max_w = in_span[0][0], in_span[-1][0]
+    if not (min_w <= word_start <= word_end <= max_w):
+        return None
+    quote, _, _ = _word_quote(text, word_start, word_end)
+    key = _identity_tokens(quote)
+    if not key or all(tok in _AUTHORITY_STOPWORDS for tok in key) or key[0] in _AUTHORITY_BAD_START:
+        return None
+    # Case 1: trailing operative verb (e.g. «directores de las sedes presentarán») -> trim back.
+    if _AUTHORITY_TRAILING_VERB.fullmatch(key[-1]):
+        end = word_end
+        while end > word_start:
+            end -= 1
+            cand, _, _ = _word_quote(text, word_start, end)
+            if not _is_malformed_authority_tokens(_identity_tokens(cand)):
+                return word_start, end
+        return None
+    # Case 2: trailing coordinating connector «y»/«e» after a nominal head (e.g. «decanos y»).
+    if key[-1] in {"y", "e"} and len(key) >= 2:
+        by_num = {num: match for num, match in in_span}
+        end = word_end
+        while end < max_w:
+            nxt = by_num[end + 1].group()
+            nxt_tokens = _identity_tokens(nxt)
+            if not nxt_tokens:
+                break
+            tok = nxt_tokens[0]
+            if (
+                tok in _AUTHORITY_CLAUSE_STOP
+                or _AUTHORITY_TRAILING_VERB.fullmatch(tok)
+                or _COORDINATED_PREDICATE.match(text, by_num[end + 1].start(), right)
+            ):
+                break
+            end += 1
+            if re.search(r"[.,;:!?]$", nxt):
+                break
+        if end > word_end:
+            cand, _, _ = _word_quote(text, word_start, end)
+            if not _is_malformed_authority_tokens(_identity_tokens(cand)):
+                return word_start, end
+    return None
+
+
+def strip_malformed_authority_details(proposals, request, index, aliases):
+    """Recover or safely drop malformed authority slices on final planner fallback.
+
+    Validates structural invariants first (never hides invalid cardinality,
+    out-of-range words, or contradictory no_details_reason). When an authority
+    slice is unambiguously recoverable inside its own citation (e.g. «decanos y»
+    -> «decanos y directores de las sedes técnicas»), keeps the full lexical
+    obligation; otherwise drops only that slice and always records an explicit
+    unit-level warning so omitted authorities are never hidden silently.
+    """
+    rows = _list(proposals, PlannerUnitProposal)
+    reverse = _aliases(aliases)
+    cleaned = []
+    changed = 0
+    for row in rows:
+        # Never mask a contradictory unit that sets both details and no_details_reason.
+        if row["details"] and row["no_details_reason"].strip():
+            cleaned.append(row)
+            continue
+        kept_details = []
+        omitted_quotes = []
+        valid_auth_keys = set()
+        for d in row["details"]:
+            if d["kind"] != "authority" or len(d["members"]) != 1:
+                continue
+            cid = reverse.get(d["citation"]["chunk_id"])
+            if cid not in index:
+                continue
+            try:
+                q, _, _ = _word_quote(
+                    index[cid]["quote"], d["members"][0]["word_start"], d["members"][0]["word_end"]
+                )
+            except DomainError:
+                continue
+            k = _identity_tokens(q)
+            if not _is_malformed_authority_tokens(k):
+                valid_auth_keys.add((cid, k))
+        for detail in row["details"]:
+            if detail["kind"] != "authority":
+                kept_details.append(detail)
+                continue
+            # Never mask invalid authority cardinality (must be exactly 1 member).
+            if len(detail["members"]) != 1:
+                kept_details.append(detail)
+                continue
+            selected = detail["citation"]
+            chunk_id = reverse.get(selected["chunk_id"])
+            source = _source(chunk_id, request, index)
+            text = source["quote"]
+            lines = text.splitlines(True)
+            start, end = selected["line_start"], selected["line_end"]
+            if not 1 <= start <= end <= len(lines):
+                kept_details.append(detail)
+                continue
+            left = sum(len(line) for line in lines[: start - 1])
+            right = left + sum(len(line) for line in lines[start - 1 : end])
+            member = detail["members"][0]
+            try:
+                quote, word_left, word_right = _word_quote(
+                    text, member["word_start"], member["word_end"]
+                )
+            except DomainError:
+                kept_details.append(detail)
+                continue
+            # Never mask an out-of-citation word span.
+            if word_left < left or word_right > right:
+                kept_details.append(detail)
+                continue
+            if not _is_malformed_authority_tokens(_identity_tokens(quote)):
+                kept_details.append(detail)
+                continue
+            recovered = _recover_authority_span_in_citation(
+                text, left, right, member["word_start"], member["word_end"]
+            )
+            if recovered is not None:
+                new_start, new_end = recovered
+                cand_q, _, _ = _word_quote(text, new_start, new_end)
+                cand_key = (chunk_id, _identity_tokens(cand_q))
+                if cand_key not in valid_auth_keys:
+                    valid_auth_keys.add(cand_key)
+                    kept_details.append(
+                        {
+                            **detail,
+                            "members": [{"word_start": new_start, "word_end": new_end}],
+                        }
+                    )
+                changed += 1
+            else:
+                omitted_quotes.append(quote)
+                changed += 1
+        updated = {**row, "details": kept_details}
+        if omitted_quotes:
+            # Reservar espacio para la acción, incluso si el motivo ya ocupa
+            # todo el campo. Los recortes son solo pistas para la revisión.
+            preview = ", ".join(f"«{q}»" for q in omitted_quotes)
+            if len(preview) > 480:
+                preview = preview[:479] + "…"
+            note = (
+                f"Aviso de planificación por un recorte de autoridad descartado ({preview}). "
+                "Verifique y conserve todas las autoridades de las citas literales."
+            )
+            if not kept_details:
+                updated["no_details_reason"] = note
+            elif note not in updated["reason"]:
+                room = 2000 - len(note) - 1
+                reason = updated["reason"].rstrip()
+                if len(reason) > room:
+                    reason = reason[: room - 1].rstrip() + "…"
+                updated["reason"] = f"{reason} {note}"
+        cleaned.append(updated)
+    return cleaned, changed
+
+
 def _validate_details(unit):
     details = unit["details"]
     if bool(details) == bool(unit["no_details_reason"].strip()):
@@ -581,12 +787,7 @@ def _validate_details(unit):
                 raise DomainError(
                     "Un miembro no es literal, es repetido o queda fuera del detalle."
                 )
-            if detail["kind"] == "authority" and (
-                all(tok in _AUTHORITY_STOPWORDS for tok in key)
-                or key[-1] in _AUTHORITY_STOPWORDS
-                or key[0] in _AUTHORITY_BAD_START
-                or bool(_AUTHORITY_TRAILING_VERB.fullmatch(key[-1]))
-            ):
+            if detail["kind"] == "authority" and _is_malformed_authority_tokens(key):
                 raise DomainError(
                     f"Un miembro de autoridad es un fragmento incompleto o conector: "
                     f"«{member['quote']}». Selecciona la denominación completa de la autoridad."
@@ -803,6 +1004,17 @@ def materialize_detailed_units(proposals, request, index, aliases):
                         "Un miembro queda fuera del pasaje seleccionado para el detalle."
                         + bounds
                     )
+                if detail["kind"] == "authority" and _is_malformed_authority_tokens(
+                    _identity_tokens(quote)
+                ):
+                    ctx = _authority_word_context(
+                        text, left, right, member["word_start"], member["word_end"]
+                    )
+                    raise DomainError(
+                        f"Un miembro de autoridad es un fragmento incompleto o conector: "
+                        f"«{quote}» en {unit['id']} ({selected['chunk_id']}, líneas "
+                        f"{start}–{end}){ctx}. Selecciona la denominación completa de la autoridad."
+                    )
                 members.append({"chunk_id": chunk_id, "quote": quote})
             details.append(
                 {
@@ -947,6 +1159,7 @@ DETAIL_POLICY_HASH = hashlib.sha256(
             "check_guidance": DETAIL_CHECK_GUIDANCE,
             "unit_check_guidance": UNIT_CHECK_GUIDANCE,
             "normalization": "nfkc_casefold_edge_typography_letter_line_hyphens_preserve_ids_v2",
+            "authority_recovery": 2,
         },
         ensure_ascii=False,
         sort_keys=True,

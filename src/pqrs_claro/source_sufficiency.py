@@ -17,7 +17,7 @@ from .source_context import _scope_quotes
 from .source_documents import available_copy_matches
 from .source_uncertainties import validated_uncertainties
 
-POLICY_VERSION = 12
+POLICY_VERSION = 13
 
 DOCUMENT_STATE_GUIDANCE = """
 document_states separa tres dimensiones locales: availability=identified_copy
@@ -445,9 +445,18 @@ _NAMED_NORM_RE = re.compile(
     rf"|\b{_NORM_PROVISION}\b[^.;!?]{{0,100}}\b{_NORM_ACT}\b"
     rf"|\b{_NORM_ACT}\b[^.;!?]{{0,100}}\b{_NORM_PROVISION}\b"
 )
+# Excluir solo los usos nominales. «Cuál de las dos prima» sigue siendo
+# una pregunta de prevalencia aunque no haya un sujeto normativo contiguo.
+_NOMINAL_PRIMA_RE = re.compile(
+    r"\b(?:(?:la|su|materia)\s+prima|"
+    r"prima\s+(?:tecnica|de\s+(?:servicios|navidad|vacaciones)))\b"
+)
 _NORM_CONFLICT_RE = re.compile(
     r"\b(?:prevalec\w*|prelacion|contradic\w*|antinomia\w*|"
-    r"prima\s+sobre|se\s+impone\s+sobre|tiene\s+prioridad\s+sobre)\b|"
+    r"prima|se\s+impone(?:\s+sobre)?|tiene\s+prioridad\s+sobre)\b|"
+    rf"\b(?:cual(?:\s+de\s+(?:las|los)\s+dos)?|{_NORM_SUBJECT})\s+(?:tiene\s+prioridad|"
+    r"(?:se\s+)?debe\s+preferir(?:se)?)\b|"
+    r"\bsi\s+(?:son|resultan|fueran)\s+incompatib\w*\b|"
     r"\bincompatib\w*\s+(?:entre\s+(?:(?:dos|amb[ao]s|est[ao]s|dich[ao]s|los|las|el|la)\s+)?"
     rf"(?:normas?|reglas?|disposiciones|{_NORM_ACT})|"
     rf"con\s+(?:(?:el|la|otr[ao])\s+)?(?:norma|regla|disposicion|{_NORM_ACT}))\b|"
@@ -459,15 +468,21 @@ _NORM_DESCRIPTION_EFFECT_RE = re.compile(
     r"\b(?:vigencia|vigentes?|vigor|derog\w*|abrog\w*|subrog\w*|inexequib\w*|"
     r"rige[n]?|regia[n]?|rigio|rigieron|regir\w*|"
     r"sin\s+(?:vigencia|validez|efecto|efectos|fuerza)|"
-    r"puedo|podemos|debo|debemos|deberia|deberiamos|(?:tengo|tenemos)\s+que|"
+    r"puedo|podemos|podria|podriamos|debo|debemos|deberia|deberiamos|(?:tengo|tenemos)\s+que|"
     r"matricularme|inscribirme|presentarme|acogerme|postularme|graduarme|beneficiarme)\b|"
     r"\b(?:para|en|a)\s+mi\s+(?:caso|solicitud|reclamacion|situacion)\b|"
+    r"\b(?:mis?|nuestr[ao]s?)\s+(?:[a-z]{2,20}\s+){1,3}"
+    r"(?:(?:tiene|tendria|puede|podria|debe|cumple)n?|(?:es|son)\s+elegibles?|"
+    r"les?\s+(?:aplica|corresponde|asiste)n?)\b|"
+    r"\btienen?\s+derecho\s+al?\b|"
     r"\ba\s+la\s+fecha\b|\bal\s+dia\s+de\s+hoy\b|\bal\s+amparo\b|"
     r"\b(?:tengo|tenemos|me\s+asiste|nos\s+asiste)\s+derechos?\b|"
     r"\b(?:este|proximo)\s+(?:semestre|periodo|ano|ciclo)\b|"
-    r"\b(?:sigue|continua|esta|se\s+mantiene|permanece)\s+en\s+pie\b|"
-    r"\b(?:sigue|continua)\s+(?:aplicando\w*|rigiendo|surtiendo\s+efectos|"
-    r"siendo\s+(?:valid[ao]|obligatori[ao]|exigible|vinculante))\b|"
+    r"\b(?:sigue[n]?|continua[n]?|esta[n]?|se\s+mantiene[n]?|permanece[n]?)\s+en\s+pie\b|"
+    r"\b(?:sigue[n]?|continua[n]?)\s+(?:aplicando\w*|rigiendo|surtiendo\s+efectos|"
+    r"siendo\s+(?:valid[ao]s?|obligatori[ao]s?|exigibles?|vinculantes?))\b|"
+    r"\bsi\s+(?:(?:ya\s+)?(?:fue|fueron|ha\s+sido|han\s+sido)\s+)"
+    rf"{_NORM_STATUS_CHANGE}\b|"
     r"\bdej[o]\s+de\s+(?:regir|aplicar\w*|estar\s+vigente|tener\s+efectos?)\b|"
     r"\bse\s+(?:puede|podra|podria)\s+(?:exigir|aplicar|cobrar|imponer|requerir|"
     r"invocar|reclamar)\b|"
@@ -477,12 +492,14 @@ _NORM_DESCRIPTION_EFFECT_RE = re.compile(
     r"toca|exime[n]?|exonera[n]?)\b|"
     rf"{_PERSONAL_APPLICATION_RE}|"
     r"\b(?:efectos?|validez|fuerza|eficacia)\s+"
-    r"(?:juridic\w*|normativ\w*|legal\w*|vinculante|ejecutori\w*)\b|"
+    r"(?:juridic\w*|normativ\w*|legal\w*|vinculante|ejecutori\w*|obligatoria)\b|"
     r"\bperd(?:io|ieron|era|eria|ido)\s+(?:su\s+)?(?:vigencia|validez|fuerza|eficacia)\b|"
     r"\b(?:surt\w*|produc\w*|tiene|conserva|mantiene|preserva|goza\s+de|"
     r"quedo\s+sin|ha\s+quedado\s+sin)\s+(?:su\s+|plena\s+)?(?:efectos?|eficacia|validez)\b|"
     r"\b(?:(?:aun|todavia)\s+)?(?:sigue|continua)\s+(?:siendo\s+)?(?:valid[ao]|eficaz|eficaces)\b|"
-    r"\b(?:aun|todavia)\s+(?:es|esta|resulta)\s+(?:valid[ao]|eficaz|eficaces)\b|"
+    r"\b(?:(?:aun|todavia)\s+(?:es|son|estan?|resultan?)|"
+    r"(?:es|son|estan?|resultan?)\s+(?:aun|todavia))\s+"
+    r"(?:valid[ao]s?|eficaz|eficaces|obligatori[ao]s?|exigibles?|vinculantes?)\b|"
     r"\bdeclarad[ao]s?\s+nul[ao]s?\b|"
     r"\b(?:de\s+obligad[oa]\s+cumplimiento|de\s+obligatori[oa]\s+cumplimiento|"
     r"cumplimiento\s+obligatori[oa])\b|"
@@ -518,7 +535,8 @@ def _has_norm_validity_or_conflict(raw_scope, *, attributed: bool):
     if _QUOTE_CLAUSE_REQUEST_RE.search(cleaned):
         cleaned = _VALIDITY_CLAUSE_TEXT_RE.sub("clausula consultada", cleaned)
     scope = _application_request_text(cleaned)
-    if _NORM_DESCRIPTION_EFFECT_RE.search(scope) or _NORM_CONFLICT_RE.search(scope):
+    conflict_scope = _NOMINAL_PRIMA_RE.sub("concepto", scope)
+    if _NORM_DESCRIPTION_EFFECT_RE.search(scope) or _NORM_CONFLICT_RE.search(conflict_scope):
         return True
     return (not attributed) and bool(_UNATTRIBUTED_PRESENT_RULE_RE.search(scope))
 
@@ -545,6 +563,26 @@ _EXPLICIT_NORM_BACKREF_RE = re.compile(
     r"\ben\s+su\s+(?:articulo|paragrafo|numeral|literal|inciso|texto)\b"
 )
 _DISTRIBUTIVE_BACKREF_RE = re.compile(r"\ben\s+cada\s+un[ao]\b")
+_DISTRIBUTIVE_FORWARD_RE = re.compile(
+    r"\b(?:de\s+cada\s+un[ao]|para\s+cada\s+un[ao]|en\s+cada\s+caso|de\s+amb[ao]s)\b"
+)
+# «De cada una» puede referirse solo a las normas de la segunda oración.
+# La primera también debe aportar los dos términos de la comparación.
+_PAIRED_QUESTION_RE = re.compile(
+    r"\b(?:y|e|o)\s+(?:cual(?:es)?|cuant[oa]s?|quien(?:es)?|(?:el|la|los|las)\s+del?)\b|"
+    r"\b(?:amb[ao]s|respectivamente|cada\s+un[ao])\b"
+)
+_CONTINUATION_LINK_RE = re.compile(
+    r"\b(?:tambien|ademas|asimismo|igualmente|para\s+ello|al\s+respecto|"
+    r"para\s+(?:esa|dicha|esta)\s+comparacion)\b"
+)
+_TOPIC_SWITCH_RE = re.compile(
+    r"\b(?:por\s+separado|por\s+otra\s+parte|por\s+otro\s+lado|"
+    r"(?:en|sobre)\s+otr[ao]\s+(?:solicitud|asunto|tema)|aparte|cambiando\s+de\s+tema|"
+    r"(?:asunto|tema|consulta|solicitud)\s+(?:distint[ao]|independiente))\b|"
+    r"\b(?:tambien|ademas|asimismo|igualmente)\s+"
+    r"(?:solicito|pido|requiero|pregunto|consulto)\b"
+)
 _PLURAL_NORM_RE = re.compile(
     r"\b(?:acuerdos|resoluciones|decretos|leyes|circulares|estatutos|reglamentos)\b"
 )
@@ -644,19 +682,36 @@ def _linked_original_clause_parts(request):
     own_end = max(ref["line_end"] for ref in own_ranges)
     if any(num not in page_lines for num in range(own_start, own_end + 1)):
         return "", ""
+    # Verificar que source_refs coincida literalmente con las líneas conservadas
+    # del original; si el rango fue alterado o desalineado, fallar en cerrado.
+    own_source_refs = request.get("source_refs") or []
+    if not own_source_refs:
+        return "", ""
+    for ref in own_source_refs:
+        if not isinstance(ref, dict) or ref.get("page") != page:
+            return "", ""
+        ls, le, q = ref.get("line_start"), ref.get("line_end"), ref.get("quote")
+        if type(ls) is not int or type(le) is not int or not isinstance(q, str):
+            return "", ""
+        if any(num not in page_lines for num in range(ls, le + 1)):
+            return "", ""
+        if q.splitlines() != [page_lines[num] for num in range(ls, le + 1)]:
+            return "", ""
     own_raw_lines = [page_lines[num] for num in range(own_start, own_end + 1)]
     own_text = _plain(" ".join(own_raw_lines))
     has_explicit_backref = bool(_EXPLICIT_NORM_BACKREF_RE.search(own_text))
     has_distributive_backref = bool(_DISTRIBUTIVE_BACKREF_RE.search(own_text))
     own_is_item = bool(_LIST_ITEM_START_RE.match(page_lines[own_start]))
     block_start = own_start
+    block_end = own_end
     changed = True
-    while changed and (own_end - block_start + 1) <= 8:
+    while changed and (block_end - block_start + 1) <= 8:
         changed = False
         for ref in ranges:
             if ref.get("request_id") == req_id or ref["page"] != page:
                 continue
             overlaps_start = ref["line_start"] <= block_start <= ref["line_end"]
+            overlaps_end = ref["line_start"] <= block_end <= ref["line_end"]
             anaphoric_prev = False
             if (
                 block_start == own_start
@@ -677,10 +732,13 @@ def _linked_original_clause_parts(request):
             if (overlaps_start or anaphoric_prev) and ref["line_start"] < block_start:
                 block_start = ref["line_start"]
                 changed = True
-    if (own_end - block_start + 1) > 8:
+            if overlaps_end and not own_is_item and ref["line_end"] > block_end:
+                block_end = ref["line_end"]
+                changed = True
+    if (block_end - block_start + 1) > 8:
         return "", own_text
     lines = []
-    for num in range(block_start, own_end + 1):
+    for num in range(block_start, block_end + 1):
         line = page_lines.get(num)
         if line is None or not line.strip():
             return "", own_text
@@ -707,7 +765,7 @@ def _topic_tokens(text):
 
 
 def _sentence_inherits_named_norm(clause, own_text, request_text):
-    """Inherit a named norm only from the target's own sentence or an explicit back-reference."""
+    """Require a direct reference, a back-reference or a linked two-part comparison."""
     sentences = [s.strip() for s in _SENTENCE_SPLIT_RE.split(clause) if s.strip()]
     if not sentences:
         return False
@@ -747,7 +805,22 @@ def _sentence_inherits_named_norm(clause, own_text, request_text):
                 continue
             if _DISTRIBUTIVE_BACKREF_RE.search(sent) and _PLURAL_NORM_RE.search(sentences[idx - 1]):
                 continue
-        return False
+        if idx + 1 == len(sentences) or not _PAIRED_QUESTION_RE.search(sent):
+            return False
+        following = sentences[idx + 1]
+        if (
+            following.endswith("?")
+            or _TOPIC_SWITCH_RE.search(following)
+            or not _named_normative_reference(following)
+            or not _PLURAL_NORM_RE.search(following)
+            or not _DISTRIBUTIVE_FORWARD_RE.search(following)
+        ):
+            return False
+        if not (
+            _CONTINUATION_LINK_RE.search(following)
+            or _topic_tokens(sent) & _topic_tokens(following)
+        ):
+            return False
     return True
 
 
