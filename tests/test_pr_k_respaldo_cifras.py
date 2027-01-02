@@ -30,7 +30,9 @@ def test_bare_zero_is_optional_only_for_the_same_count_phrase(n):
     padded = f"Se asignan 0{n} cupos."
     assert check(plain, padded) is None
     assert check(padded, plain) is None
-    assert check(plain, f"Se asignan 00{n} cupos.")
+    assert check(plain, f"Se asignan 00{n} cupos.") is None
+    assert check(plain, f"Se asignan 00{n} cupos en otra sede.")
+    assert check(plain, f"Se asignan 00{n} cupos con código 00{n}.")
     assert check(plain, f"Se asignan (0{n}) cupos.")
     assert check(plain, f"Se asignan 0{n} horas.")
     assert check(plain, "Código 0" + str(n) + ".")
