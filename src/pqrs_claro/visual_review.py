@@ -45,16 +45,13 @@ def prepare_for_reader(search, request, rows, verifier, check_scope, *,
         raise DomainError("Hay un pasaje fuera del ámbito del cotejo.")
     should_expand = bool(public) if expand_context is None else bool(expand_context)
     if should_expand and not followup and getattr(search, "retriever", None) is not None:
-        try:
-            from .visual_context import prepare_visual_context
-        except ModuleNotFoundError:
-            prepare_visual_context = None
-        if prepare_visual_context is not None:
-            with operation("sources.visual_context", request_id=request["id"]):
-                rows = prepare_visual_context(search, request, rows)
-            check_scope()
-            if any(not source_in_scope(request, r) for r in rows):
-                raise DomainError("La ampliación contiene fuentes fuera del ámbito autorizado.")
+        from .visual_context import prepare_visual_context
+
+        with operation("sources.visual_context", request_id=request["id"]):
+            rows = prepare_visual_context(search, request, rows)
+        check_scope()
+        if any(not source_in_scope(request, r) for r in rows):
+            raise DomainError("La ampliación contiene fuentes fuera del ámbito autorizado.")
     if budget:
         rows = choose(request, rows, followup=followup)
     # El ensayo de normativa no debe enviar imágenes de expedientes ni de

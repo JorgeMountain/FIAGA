@@ -45,6 +45,7 @@ class Settings:
     unified_vectors: bool = True
     unified_parallel_fts: bool = field(default=True, kw_only=True)
     unified_parallel_vectors: bool = field(default=True, kw_only=True)
+    unified_evidence_refinement: bool = field(default=False, kw_only=True)
     unified_ai_planner: bool = True
     unified_ai_reranker: bool = True
     ocr_vision_verify: bool = False
@@ -217,9 +218,9 @@ class Settings:
                 "PQRS_CLARO_RETRIEVAL_MODE debe ser auto, unified_v2 o legacy_ra."
             )
 
-        def unified_flag(name):
+        def unified_flag(name, default="1"):
             key = f"PQRS_CLARO_UNIFIED_{name}"
-            raw = (os.environ.get(key) or local.get(key) or "1").strip().lower()
+            raw = (os.environ.get(key) or local.get(key) or default).strip().lower()
             if raw not in {"0", "1", "false", "true"}:
                 raise ValueError(f"{key} debe indicar 1 o 0.")
             return raw in {"true", "1"}
@@ -272,6 +273,7 @@ class Settings:
                    unified_vectors=unified_flag("VECTORS"),
                    unified_parallel_fts=unified_flag("PARALLEL_FTS"),
                    unified_parallel_vectors=unified_flag("PARALLEL_VECTORS"),
+                   unified_evidence_refinement=unified_flag("EVIDENCE_REFINEMENT", "0"),
                    unified_ai_planner=unified_flag("AI_PLANNER"),
                    unified_ai_reranker=unified_flag("AI_RERANKER"),
                    ocr_vision_verify=raw_ocr_vision in {"true", "1"},

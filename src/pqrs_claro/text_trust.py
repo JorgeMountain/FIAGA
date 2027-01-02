@@ -99,26 +99,6 @@ def has_trusted_text(source: Mapping[str, Any]) -> bool:
     return is_verified_ocr(source)
 
 
-def apply_visual_verdict(row: Mapping[str, Any], audit: Mapping[str, Any]) -> dict[str, Any]:
-    """Resuelve solo la alerta de transcripción en esta copia verificada del pasaje."""
-    meta = row.get("retrieval_metadata") or {}
-    result = dict(row, ocr_verification=audit)
-    quote = row.get("quote")
-    if (
-        not audit.get("verified")
-        or not isinstance(quote, str)
-        or not quote.strip()
-        or audit.get("quote_sha256") != hashlib.sha256(quote.encode("utf-8")).hexdigest()
-        or row.get("review_status") == "rejected"
-        or row.get("validity") in {"repealed", "superseded"}
-        or row.get("is_latest") is False
-        or "passage_confidence" in meta
-        or any(row.get(k) or meta.get(k) for k in _VISION_BLOCKING_FLAGS)
-    ):
-        return result
-    return dict(result, needs_review=False, ocr_vision_verified=True)
-
-
 def text_trust_level(
     source: Mapping[str, Any],
 ) -> Literal["native_clean", "ocr_vision_verified", "needs_review"]:
