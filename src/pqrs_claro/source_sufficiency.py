@@ -447,7 +447,8 @@ _NAMED_NORM_RE = re.compile(
 )
 _NORM_CONFLICT_RE = re.compile(
     r"\b(?:prevalec\w*|prelacion|contradic\w*|antinomia\w*|"
-    r"prima\s+sobre|se\s+impone\s+sobre|tiene\s+prioridad\s+sobre)\b|"
+    r"prima(?:\s+sobre)?|se\s+impone(?:\s+sobre)?|tiene\s+prioridad\s+sobre)\b|"
+    r"\bsi\s+(?:son|resultan|fueran)\s+incompatib\w*\b|"
     r"\bincompatib\w*\s+(?:entre\s+(?:(?:dos|amb[ao]s|est[ao]s|dich[ao]s|los|las|el|la)\s+)?"
     rf"(?:normas?|reglas?|disposiciones|{_NORM_ACT})|"
     rf"con\s+(?:(?:el|la|otr[ao])\s+)?(?:norma|regla|disposicion|{_NORM_ACT}))\b|"
@@ -459,15 +460,20 @@ _NORM_DESCRIPTION_EFFECT_RE = re.compile(
     r"\b(?:vigencia|vigentes?|vigor|derog\w*|abrog\w*|subrog\w*|inexequib\w*|"
     r"rige[n]?|regia[n]?|rigio|rigieron|regir\w*|"
     r"sin\s+(?:vigencia|validez|efecto|efectos|fuerza)|"
-    r"puedo|podemos|debo|debemos|deberia|deberiamos|(?:tengo|tenemos)\s+que|"
+    r"puedo|podemos|podria|podriamos|debo|debemos|deberia|deberiamos|(?:tengo|tenemos)\s+que|"
     r"matricularme|inscribirme|presentarme|acogerme|postularme|graduarme|beneficiarme)\b|"
     r"\b(?:para|en|a)\s+mi\s+(?:caso|solicitud|reclamacion|situacion)\b|"
+    r"\b(?:mi|nuestr[ao])\s+[a-z]{2,20}\s+"
+    r"(?:tiene|tendria|puede|podria|debe|cumple|es\s+elegible|le\s+(?:aplica|corresponde|asiste))\b|"
+    r"\btiene\s+derecho\s+a\b|"
     r"\ba\s+la\s+fecha\b|\bal\s+dia\s+de\s+hoy\b|\bal\s+amparo\b|"
     r"\b(?:tengo|tenemos|me\s+asiste|nos\s+asiste)\s+derechos?\b|"
     r"\b(?:este|proximo)\s+(?:semestre|periodo|ano|ciclo)\b|"
-    r"\b(?:sigue|continua|esta|se\s+mantiene|permanece)\s+en\s+pie\b|"
-    r"\b(?:sigue|continua)\s+(?:aplicando\w*|rigiendo|surtiendo\s+efectos|"
-    r"siendo\s+(?:valid[ao]|obligatori[ao]|exigible|vinculante))\b|"
+    r"\b(?:sigue[n]?|continua[n]?|esta[n]?|se\s+mantiene[n]?|permanece[n]?)\s+en\s+pie\b|"
+    r"\b(?:sigue[n]?|continua[n]?)\s+(?:aplicando\w*|rigiendo|surtiendo\s+efectos|"
+    r"siendo\s+(?:valid[ao]s?|obligatori[ao]s?|exigibles?|vinculantes?))\b|"
+    r"\bsi\s+(?:(?:ya\s+)?(?:fue|fueron|ha\s+sido|han\s+sido)\s+)"
+    rf"{_NORM_STATUS_CHANGE}\b|"
     r"\bdej[o]\s+de\s+(?:regir|aplicar\w*|estar\s+vigente|tener\s+efectos?)\b|"
     r"\bse\s+(?:puede|podra|podria)\s+(?:exigir|aplicar|cobrar|imponer|requerir|"
     r"invocar|reclamar)\b|"
@@ -545,9 +551,14 @@ _EXPLICIT_NORM_BACKREF_RE = re.compile(
     r"\ben\s+su\s+(?:articulo|paragrafo|numeral|literal|inciso|texto)\b"
 )
 _DISTRIBUTIVE_BACKREF_RE = re.compile(r"\ben\s+cada\s+un[ao]\b")
-_FORWARD_NORM_CONTINUATION_RE = re.compile(
-    r"\b(?:tambien|ademas|asimismo|igualmente)\b"
-    r"|\b(?:de\s+cada\s+un[ao]|para\s+cada\s+un[ao]|en\s+cada\s+caso|de\s+amb[ao]s)\b"
+_DISTRIBUTIVE_FORWARD_RE = re.compile(
+    r"\b(?:de\s+cada\s+un[ao]|para\s+cada\s+un[ao]|en\s+cada\s+caso|de\s+amb[ao]s)\b"
+)
+_TOPIC_SWITCH_RE = re.compile(
+    r"\b(?:por\s+separado|por\s+otra\s+parte|por\s+otro\s+lado|"
+    r"en\s+otra\s+solicitud|en\s+otro\s+asunto|aparte)\b|"
+    r"\b(?:tambien|ademas|asimismo|igualmente)\s+"
+    r"(?:solicito|pido|requiero|pregunto|consulto)\b"
 )
 _PLURAL_NORM_RE = re.compile(
     r"\b(?:acuerdos|resoluciones|decretos|leyes|circulares|estatutos|reglamentos)\b"
@@ -648,6 +659,21 @@ def _linked_original_clause_parts(request):
     own_end = max(ref["line_end"] for ref in own_ranges)
     if any(num not in page_lines for num in range(own_start, own_end + 1)):
         return "", ""
+    # Verificar que source_refs coincida literalmente con las líneas conservadas
+    # del original; si el rango fue alterado o desalineado, fallar en cerrado.
+    own_source_refs = request.get("source_refs") or []
+    if not own_source_refs:
+        return "", ""
+    for ref in own_source_refs:
+        if not isinstance(ref, dict) or ref.get("page") != page:
+            return "", ""
+        ls, le, q = ref.get("line_start"), ref.get("line_end"), ref.get("quote")
+        if type(ls) is not int or type(le) is not int or not isinstance(q, str):
+            return "", ""
+        if any(num not in page_lines for num in range(ls, le + 1)):
+            return "", ""
+        if q.splitlines() != [page_lines[num] for num in range(ls, le + 1)]:
+            return "", ""
     own_raw_lines = [page_lines[num] for num in range(own_start, own_end + 1)]
     own_text = _plain(" ".join(own_raw_lines))
     has_explicit_backref = bool(_EXPLICIT_NORM_BACKREF_RE.search(own_text))
@@ -758,8 +784,11 @@ def _sentence_inherits_named_norm(clause, own_text, request_text):
                 continue
         if (
             idx + 1 < len(sentences)
+            and not sentences[idx + 1].rstrip().endswith("?")
+            and not _TOPIC_SWITCH_RE.search(sentences[idx + 1])
             and _named_normative_reference(sentences[idx + 1])
-            and _FORWARD_NORM_CONTINUATION_RE.search(sentences[idx + 1])
+            and _PLURAL_NORM_RE.search(sentences[idx + 1])
+            and _DISTRIBUTIVE_FORWARD_RE.search(sentences[idx + 1])
         ):
             continue
         return False

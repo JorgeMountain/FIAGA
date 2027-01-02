@@ -570,48 +570,170 @@ def _authority_word_context(text, left, right, word_start, word_end):
     return f" (palabras recibidas {word_start}–{word_end}; contexto: {snippet})"
 
 
-def strip_malformed_authority_details(proposals, request, index, aliases):
-    """Remove only malformed authority detail slices on final planner fallback.
+_AUTHORITY_CLAUSE_STOP = frozenset(
+    {
+        "para", "al", "ante", "por", "en", "con", "sin", "cuando", "donde",
+        "que", "quien", "quienes", "dentro", "mediante", "segun", "conforme",
+    }
+)
 
-    Preserves every unit, citation, alternative detail, and valid authority detail.
+
+def _recover_authority_span_in_citation(text, left, right, word_start, word_end):
+    """Try unambiguous in-citation recovery for a dangling connector or trailing verb.
+
+    Only operates within the detail's own literal citation [left, right] and never
+    crosses sentence/clause punctuation or operative verbs.
+    """
+    words = list(re.finditer(r"\S+", text))
+    in_span = [
+        (i + 1, w) for i, w in enumerate(words) if w.start() >= left and w.end() <= right
+    ]
+    if not in_span:
+        return None
+    min_w, max_w = in_span[0][0], in_span[-1][0]
+    if not (min_w <= word_start <= word_end <= max_w):
+        return None
+    quote, _, _ = _word_quote(text, word_start, word_end)
+    key = _identity_tokens(quote)
+    if not key or all(tok in _AUTHORITY_STOPWORDS for tok in key) or key[0] in _AUTHORITY_BAD_START:
+        return None
+    # Case 1: trailing operative verb (e.g. «directores de las sedes presentarán») -> trim back.
+    if _AUTHORITY_TRAILING_VERB.fullmatch(key[-1]):
+        end = word_end
+        while end > word_start:
+            end -= 1
+            cand, _, _ = _word_quote(text, word_start, end)
+            if not _is_malformed_authority_tokens(_identity_tokens(cand)):
+                return word_start, end
+        return None
+    # Case 2: trailing coordinating connector «y»/«e» after a nominal head (e.g. «decanos y»).
+    if key[-1] in {"y", "e"} and len(key) >= 2:
+        by_num = {num: match for num, match in in_span}
+        end = word_end
+        while end < max_w:
+            nxt = by_num[end + 1].group()
+            nxt_tokens = _identity_tokens(nxt)
+            if not nxt_tokens:
+                break
+            tok = nxt_tokens[0]
+            if (
+                tok in _AUTHORITY_CLAUSE_STOP
+                or _AUTHORITY_TRAILING_VERB.fullmatch(tok)
+            ):
+                break
+            end += 1
+            if re.search(r"[.,;:!?]$", nxt):
+                break
+        if end > word_end:
+            cand, _, _ = _word_quote(text, word_start, end)
+            if not _is_malformed_authority_tokens(_identity_tokens(cand)):
+                return word_start, end
+    return None
+
+
+def strip_malformed_authority_details(proposals, request, index, aliases):
+    """Recover or safely drop malformed authority slices on final planner fallback.
+
+    Validates structural invariants first (never hides invalid cardinality,
+    out-of-range words, or contradictory no_details_reason). When an authority
+    slice is unambiguously recoverable inside its own citation (e.g. «decanos y»
+    -> «decanos y directores de las sedes técnicas»), keeps the full lexical
+    obligation; otherwise drops only that slice and always records an explicit
+    unit-level warning so omitted authorities are never hidden silently.
     """
     rows = _list(proposals, PlannerUnitProposal)
     reverse = _aliases(aliases)
     cleaned = []
-    removed = 0
+    changed = 0
     for row in rows:
+        # Never mask a contradictory unit that sets both details and no_details_reason.
+        if row["details"] and row["no_details_reason"].strip():
+            cleaned.append(row)
+            continue
         kept_details = []
-        unit_removed = 0
+        omitted_quotes = []
+        valid_auth_keys = set()
+        for d in row["details"]:
+            if d["kind"] != "authority" or len(d["members"]) != 1:
+                continue
+            cid = reverse.get(d["citation"]["chunk_id"])
+            if cid not in index:
+                continue
+            try:
+                q, _, _ = _word_quote(
+                    index[cid]["quote"], d["members"][0]["word_start"], d["members"][0]["word_end"]
+                )
+            except DomainError:
+                continue
+            k = _identity_tokens(q)
+            if not _is_malformed_authority_tokens(k):
+                valid_auth_keys.add((cid, k))
         for detail in row["details"]:
             if detail["kind"] != "authority":
                 kept_details.append(detail)
                 continue
-            chunk_id = reverse.get(detail["citation"]["chunk_id"])
+            # Never mask invalid authority cardinality (must be exactly 1 member).
+            if len(detail["members"]) != 1:
+                kept_details.append(detail)
+                continue
+            selected = detail["citation"]
+            chunk_id = reverse.get(selected["chunk_id"])
             source = _source(chunk_id, request, index)
             text = source["quote"]
-            bad = False
-            for member in detail["members"]:
-                try:
-                    quote, _, _ = _word_quote(text, member["word_start"], member["word_end"])
-                except DomainError:
-                    bad = False
-                    break
-                if _is_malformed_authority_tokens(_identity_tokens(quote)):
-                    bad = True
-                    break
-            if bad:
-                removed += 1
-                unit_removed += 1
-            else:
+            lines = text.splitlines(True)
+            start, end = selected["line_start"], selected["line_end"]
+            if not 1 <= start <= end <= len(lines):
                 kept_details.append(detail)
-        updated = {**row, "details": kept_details}
-        if unit_removed and not kept_details and not updated["no_details_reason"].strip():
-            updated["no_details_reason"] = (
-                "Se omitió un recorte de autoridad mal delimitado en el plan; "
-                "conservar todas las autoridades de las citas literales."
+                continue
+            left = sum(len(line) for line in lines[: start - 1])
+            right = left + sum(len(line) for line in lines[start - 1 : end])
+            member = detail["members"][0]
+            try:
+                quote, word_left, word_right = _word_quote(
+                    text, member["word_start"], member["word_end"]
+                )
+            except DomainError:
+                kept_details.append(detail)
+                continue
+            # Never mask an out-of-citation word span.
+            if word_left < left or word_right > right:
+                kept_details.append(detail)
+                continue
+            if not _is_malformed_authority_tokens(_identity_tokens(quote)):
+                kept_details.append(detail)
+                continue
+            recovered = _recover_authority_span_in_citation(
+                text, left, right, member["word_start"], member["word_end"]
             )
+            if recovered is not None:
+                new_start, new_end = recovered
+                cand_q, _, _ = _word_quote(text, new_start, new_end)
+                cand_key = (chunk_id, _identity_tokens(cand_q))
+                if cand_key not in valid_auth_keys:
+                    valid_auth_keys.add(cand_key)
+                    kept_details.append(
+                        {
+                            **detail,
+                            "members": [{"word_start": new_start, "word_end": new_end}],
+                        }
+                    )
+                changed += 1
+            else:
+                omitted_quotes.append(quote)
+                changed += 1
+        updated = {**row, "details": kept_details}
+        if omitted_quotes:
+            note = (
+                "Aviso de planificación: se descartó un recorte de autoridad mal delimitado ("
+                + ", ".join(f"«{q}»" for q in omitted_quotes)
+                + "); verificar y conservar todas las autoridades de las citas literales."
+            )
+            if not kept_details:
+                updated["no_details_reason"] = note[:700]
+            elif note not in updated["reason"]:
+                updated["reason"] = (updated["reason"].rstrip() + " " + note)[:2000]
         cleaned.append(updated)
-    return cleaned, removed
+    return cleaned, changed
 
 
 def _validate_details(unit):

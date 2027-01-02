@@ -160,13 +160,24 @@ _CONTINUATION = re.compile(
     rf"^tampoco (?:{_IMPERSONAL} allí|{_REPORT})\s+", re.I,
 )
 # Aceptar listas de objetos y calificativos. Una explicación causal, un
-# resultado posterior o un cambio de sujeto exigen otra comprobación.
+# resultado posterior, una subordinada factual, un paréntesis o una cantidad
+# en letras exigen otra comprobación.
 _NEW_CLAUSE = re.compile(
-    r"[;:!?]|,(?! ni\b| del? | \w+mente y sin\b)|"
-    r"\b(?:pero|aunque|sin embargo|sino|además|ya|efectivamente|sí|consta|"
-    r"certifica|certificamos|confirmamos|por lo tanto|por lo que|en cambio|"
-    r"porque|pues|por cuanto|después|entonces|luego|por eso|puesto que|dado que|debido a|"
-    r"a causa de|en vista de|en consecuencia|en razón de|toda vez que)\b|"
+    r"[;:!?()\[\]'‘’]|,(?! ni\b| del? | \w+mente y sin\b)|"
+    r"\b(?:que|cuy[oa]s?|pero|aunque|sin embargo|sino|además|ya|efectivamente|sí|consta|"
+    r"certifica|certificamos|confirmamos|por lo tanto|por lo que|por consiguiente|"
+    r"por ende|en cambio|porque|pues|por cuanto|después|entonces|luego|por eso|"
+    r"puesto que|dado que|debido a|a causa de|en vista de|en consecuencia|"
+    r"en razón de|toda vez que|en virtud|a ra[ií]z|visto|en tanto|gracias a|"
+    r"en la medida|de modo|as[ií] que|como consecuencia|"
+    r"tras (?:comprobar|confirmar|verificar|acreditar)|"
+    r"ayer|hoy|anoche|pasad[oa]s?|lunes|martes|mi[ée]rcoles|jueves|viernes|s[áa]bado|domingo)\b|"
+    r"\b(?:efectuad[oa]s?|realizad[oa]s?|pagad[oa]s?|entregad[oa]s?|autorizad[oa]s?|"
+    r"confirmad[oa]s?|remitid[oa]s?|girad[oa]s?)\s+(?:por|el|en|ayer)\b|"
+    r"\b(?:cero|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|trece|"
+    r"catorce|quince|veinte|treinta|cuarenta|cincuenta|cien(?:to)?|mil|mill[óo]n(?:es)?)"
+    r"\s+(?:pesos|cop|d[óo]lares|euros|d[ií]as|meses|a[ñn]os|horas|semanas|semestres|"
+    r"cr[ée]ditos|salarios|smmlv|por\s+ciento|estudiantes|personas|pagos)\b|"
     r"\b(?:y|e) (?!del? |sin |\w+ble\b|(?!(?:los|las|nos|les|\w*mos)\b)\w+s\b)|"
     rf"\bni (?!{_REPORT}\b|{_IMPERSONAL}\b|indican?\b|precisan?\b|"
     r"(?:el|la|las|los|su|sus) [a-záéíóúüñ]+(?: (?:límite|exact[ao]s?|previst[ao]s?))?\.?$)",
