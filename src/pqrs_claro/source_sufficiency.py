@@ -299,6 +299,31 @@ def _copy_without_legal_application(request):
     return not (_legal_application_language(text) or re.search(r"\bregul\w*\b", text))
 
 
+_PERSONAL_APPLICATION_RE = (
+    r"\b(?:cumplo|cumplimos|reuno|reunimos|califico|calificamos|satisfa(?:go|cemos))\b|"
+    r"\b(?:soy|somos|estoy|estamos|quede|quedamos|sigo|seguimos|continuo|continuamos)\s+"
+    r"(?:elegible\w*|habilitad[ao]s?|facultad[ao]s?|autorizad[ao]s?|"
+    r"exent[ao]s?|exonerad[ao]s?|obligad[ao]s?|sujet[ao]s?|cobijad[ao]s?|"
+    r"amparad[ao]s?|cubiert[ao]s?|beneficiari[ao]s?|admitid[ao]s?|apt[ao]s?)\b|"
+    r"\b(?:me|nos)\s+(?:da[n]?|otorga[n]?|concede[n]?|reconoce[n]?|confiere[n]?|"
+    r"genera[n]?)\s+(?:el\s+)?derechos?\b|"
+    r"\b(?:se\s+(?:admite|acepta|aprueba|autoriza|reconoce|otorga|concede|niega|"
+    r"rechaza|tramita)|procede|prospera)\s+(?:mi|nuestr[ao]s?)\s+"
+    r"(?:solicitud|peticion|tramite|reclamacion|recurso|inscripcion|matricula|"
+    r"postulacion|caso|beneficio|exencion|reconocimiento|derecho)\b|"
+    r"\b(?:mi|nuestr[ao]s?)\s+(?:solicitud|peticion|tramite|reclamacion|"
+    r"inscripcion|matricula|postulacion|caso)\s+"
+    r"(?:es\s+(?:admisible|procedente|viable|valid[ao])|procede|prospera|"
+    r"cumple|se\s+(?:admite|acepta|aprueba))\b"
+)
+_ATTRIBUTED_VERB_RE = re.compile(
+    r"\b(?:segun|contenido|texto|transcrib\w*|describe|describio|describia|"
+    r"dice|decia|establece|establecio|establecia|fija|fijo|fijado|"
+    r"preve|preveia|senala|senalo|senalaba|indicaba|indica|indico|"
+    r"consta|constaba|dispone|disponia|dispuesto|definio|definido)\b"
+)
+
+
 def _legal_application_language(text):
     """Broad legal-effect cues for copy-only requests (where any rule/right demand matters)."""
     return bool(re.search(
@@ -316,14 +341,16 @@ def _legal_application_language(text):
         r"invocar|reclamar)\b|"
         r"\bse\s+(?:me|nos)\s+(?:permite|puede|exige|aplica|otorga|concede|autoriza)\b|"
         r"\b(?:me|nos)\s+(?:cubre[n]?|ampara[n]?|beneficia[n]?|permite[n]?|obliga[n]?|"
-        r"exige[n]?|habilita[n]?|impide[n]?|cobija[n]?|alcanza[n]?)\b|"
-        r"\b(?:efectos?|validez|fuerza)\s+"
+        r"exige[n]?|habilita[n]?|impide[n]?|cobija[n]?|alcanza[n]?|exime[n]?|exonera[n]?)\b|"
+        r"\b(?:efectos?|validez|fuerza|eficacia)\s+"
         r"(?:juridic\w*|normativ\w*|legal\w*|vinculante|ejecutori\w*)\b|"
         r"\bperd(?:io|ieron|era|eria|ido)\s+(?:su\s+)?(?:vigencia|validez|fuerza|eficacia)\b|"
-        r"\b(?:surt\w*|produc\w*|tiene|conserva|sin)\s+efectos?\b|"
+        r"\b(?:surt\w*|produc\w*|tiene|conserva|mantiene|preserva|goza\s+de|sin)\s+"
+        r"(?:su\s+|plena\s+)?(?:efectos?|eficacia|validez)\b|"
         r"\b(?:(?:aun|todavia)\s+)?(?:sigue|continua)\s+(?:siendo\s+)?valid[ao]\b|"
         r"\b(?:aun|todavia)\s+(?:es|esta|resulta)\s+valid[ao]\b|"
         r"\bdeclarad[ao]s?\s+nul[ao]s?\b|"
+        rf"{_PERSONAL_APPLICATION_RE}|"
         r"\b(?:norma|regla|disposicion|acuerdo|resolucion|decreto|ley|circular|"
         r"estatuto|reglamento)\b[^.;!?¿,]{0,100}\b(?:valid[ao]|(?:ya\s+)?caduc\w*)\b|"
         r"\b(?:validez|nulidad)\b[^.;!?]{0,100}\b(?:norma|regla|disposicion|"
@@ -418,13 +445,16 @@ _NORM_DESCRIPTION_EFFECT_RE = re.compile(
     r"invocar|reclamar)\b|"
     r"\bse\s+(?:me|nos)\s+(?:permite|puede|exige|aplica|otorga|concede|autoriza)\b|"
     r"\b(?:me|nos)\s+(?:corresponde|aplica[n]?|cubre[n]?|ampara[n]?|beneficia[n]?|"
-    r"permite[n]?|obliga[n]?|exige[n]?|habilita[n]?|impide[n]?|cobija[n]?|alcanza[n]?|toca)\b|"
-    r"\b(?:efectos?|validez|fuerza)\s+"
+    r"permite[n]?|obliga[n]?|exige[n]?|habilita[n]?|impide[n]?|cobija[n]?|alcanza[n]?|"
+    r"toca|exime[n]?|exonera[n]?)\b|"
+    rf"{_PERSONAL_APPLICATION_RE}|"
+    r"\b(?:efectos?|validez|fuerza|eficacia)\s+"
     r"(?:juridic\w*|normativ\w*|legal\w*|vinculante|ejecutori\w*)\b|"
     r"\bperd(?:io|ieron|era|eria|ido)\s+(?:su\s+)?(?:vigencia|validez|fuerza|eficacia)\b|"
-    r"\b(?:surt\w*|produc\w*|tiene|conserva|quedo\s+sin|ha\s+quedado\s+sin)\s+efectos?\b|"
-    r"\b(?:(?:aun|todavia)\s+)?(?:sigue|continua)\s+(?:siendo\s+)?valid[ao]\b|"
-    r"\b(?:aun|todavia)\s+(?:es|esta|resulta)\s+valid[ao]\b|"
+    r"\b(?:surt\w*|produc\w*|tiene|conserva|mantiene|preserva|goza\s+de|"
+    r"quedo\s+sin|ha\s+quedado\s+sin)\s+(?:su\s+|plena\s+)?(?:efectos?|eficacia|validez)\b|"
+    r"\b(?:(?:aun|todavia)\s+)?(?:sigue|continua)\s+(?:siendo\s+)?(?:valid[ao]|eficaz|eficaces)\b|"
+    r"\b(?:aun|todavia)\s+(?:es|esta|resulta)\s+(?:valid[ao]|eficaz|eficaces)\b|"
     r"\bdeclarad[ao]s?\s+nul[ao]s?\b|"
     r"\b(?:de\s+obligad[oa]\s+cumplimiento|de\s+obligatori[oa]\s+cumplimiento|"
     r"cumplimiento\s+obligatori[oa])\b|"
@@ -474,12 +504,34 @@ _INLINE_LIST_BREAK_RE = re.compile(
     r"[.?!;]\s+(?:\d{1,2}[.)]|[a-z][.)])\s+",
     re.I,
 )
-_BACK_REF_NORM_RE = re.compile(
-    r"\b(?:en\s+cada\s+un[ao]|en\s+(?:ella|ellas|el|ellos)|"
-    r"en\s+(?:dich[ao]s?|es[ao]s?|est[ao]s?|l[ao]s?\s+mism[ao]s?)\s+"
-    rf"(?:normas?|reglas?|disposiciones?|{_NORM_ACT})|"
-    r"(?:de\s+la\s+misma|del\s+mismo|de\s+las\s+mismas|de\s+los\s+mismos)|"
-    r"en\s+su\s+(?:articulo|paragrafo|numeral|literal|texto))\b"
+_STARTED_INLINE_ITEM_RE = re.compile(
+    r"^\s*(?:(?:\d{1,2}(?P<dn>[.)])\s+\S.*?\s+\d{1,2}(?P=dn)\s+\S)|"
+    r"(?:[a-z](?P<dl>[.)])\s+\S.*?\s+[a-z](?P=dl)\s+\S))",
+    re.I,
+)
+# Only explicit normative back-references (never bare «en el» / «en él» / «en ella»).
+_EXPLICIT_NORM_BACKREF_RE = re.compile(
+    r"\b(?:en|de|segun|conforme\s+a|bajo)\s+"
+    r"(?:dich[ao]s?|es[ao]s?|est[ao]s?|l[ao]s?\s+mism[ao]s?)\s+"
+    rf"(?:normas?|reglas?|disposiciones?|{_NORM_ACT})\b|"
+    r"\ben\s+su\s+(?:articulo|paragrafo|numeral|literal|inciso|texto)\b"
+)
+_DISTRIBUTIVE_BACKREF_RE = re.compile(r"\ben\s+cada\s+un[ao]\b")
+_PLURAL_NORM_RE = re.compile(
+    r"\b(?:acuerdos|resoluciones|decretos|leyes|circulares|estatutos|reglamentos)\b"
+)
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.?!])\s+")
+_TOPIC_STOPWORDS = frozenset(
+    {
+        "para", "como", "cual", "cuales", "sobre", "desde", "hasta", "entre",
+        "indicar", "informar", "precisar", "senalar", "explicar", "describir",
+        "determinar", "indiquen", "informen", "precisen", "senalen", "expliquen",
+        "establecer", "identificar", "consultar", "solicitar", "conocer",
+        "tiene", "tienen", "este", "esta", "estos", "estas", "esos", "esas",
+        "dicho", "dicha", "dichos", "dichas", "cada", "todo", "toda", "todos",
+        "todas", "segun", "mediante", "respecto", "acerca", "cuando", "donde",
+        "quien", "quienes", "cuanto", "cuanta", "cuantos", "cuantas",
+    }
 )
 
 
@@ -508,16 +560,33 @@ def _has_aligned_original_petition(request):
     )
 
 
-def _linked_original_clause(request):
-    """Return verified lines of THIS split sub-request within the same compact paragraph.
+def _own_original_quotes(request):
+    """Literal original quotes attached to this request and its parent ancestors."""
+    parts = []
+    for ref in request.get("source_refs") or []:
+        if isinstance(ref, dict) and isinstance(ref.get("quote"), str) and ref["quote"].strip():
+            parts.append(_plain(ref["quote"]))
+    context = request.get("context") or {}
+    for ancestor in context.get("ancestors") or []:
+        if not isinstance(ancestor, dict):
+            continue
+        for ref in ancestor.get("source_refs") or []:
+            if isinstance(ref, dict) and isinstance(ref.get("quote"), str) and ref["quote"].strip():
+                parts.append(_plain(ref["quote"]))
+    return ". ".join(parts)
+
+
+def _linked_original_clause_parts(request):
+    """Return (full_clause, own_text) for THIS split sub-request in the same compact paragraph.
 
     Only uses aligned, non-truncated original lines: the request's own verified
     range plus preceding lines that overlap its first line (wrapped-sentence split)
-    or immediately precede an anaphoric continuation in the same paragraph. Never
-    pulls in later siblings, separate list items, or multi-paragraph spans.
+    or immediately precede an explicit normative back-reference in the same
+    paragraph. Never pulls in later siblings, separate list items, bare pronouns
+    like «en el»/«en él», or multi-paragraph spans.
     """
     if not _has_aligned_original_petition(request):
-        return ""
+        return "", ""
     req_id = request["id"]
     document = request["context"]["document_context"]
     ranges = [
@@ -531,7 +600,7 @@ def _linked_original_clause(request):
     own_ranges = [ref for ref in ranges if ref.get("request_id") == req_id]
     pages = {ref["page"] for ref in own_ranges}
     if len(pages) != 1:
-        return ""
+        return "", ""
     page = next(iter(pages))
     page_lines: dict[int, str] = {}
     for excerpt in document.get("excerpts") or []:
@@ -546,9 +615,11 @@ def _linked_original_clause(request):
     own_start = min(ref["line_start"] for ref in own_ranges)
     own_end = max(ref["line_end"] for ref in own_ranges)
     if any(num not in page_lines for num in range(own_start, own_end + 1)):
-        return ""
-    own_text = _plain(" ".join(page_lines[num] for num in range(own_start, own_end + 1)))
-    has_back_ref = bool(_BACK_REF_NORM_RE.search(own_text))
+        return "", ""
+    own_raw_lines = [page_lines[num] for num in range(own_start, own_end + 1)]
+    own_text = _plain(" ".join(own_raw_lines))
+    has_explicit_backref = bool(_EXPLICIT_NORM_BACKREF_RE.search(own_text))
+    has_distributive_backref = bool(_DISTRIBUTIVE_BACKREF_RE.search(own_text))
     own_is_item = bool(_LIST_ITEM_START_RE.match(page_lines[own_start]))
     block_start = own_start
     changed = True
@@ -558,29 +629,98 @@ def _linked_original_clause(request):
             if ref.get("request_id") == req_id or ref["page"] != page:
                 continue
             overlaps_start = ref["line_start"] <= block_start <= ref["line_end"]
-            anaphoric_prev = (
+            anaphoric_prev = False
+            if (
                 block_start == own_start
-                and has_back_ref
                 and not own_is_item
                 and ref["line_end"] + 1 == block_start
-            )
+                and (has_explicit_backref or has_distributive_backref)
+            ):
+                if has_explicit_backref:
+                    anaphoric_prev = True
+                elif all(n in page_lines for n in range(ref["line_start"], ref["line_end"] + 1)):
+                    prev_plain = _plain(
+                        " ".join(
+                            page_lines[n]
+                            for n in range(ref["line_start"], ref["line_end"] + 1)
+                        )
+                    )
+                    anaphoric_prev = bool(_PLURAL_NORM_RE.search(prev_plain))
             if (overlaps_start or anaphoric_prev) and ref["line_start"] < block_start:
                 block_start = ref["line_start"]
                 changed = True
     if (own_end - block_start + 1) > 8:
-        return ""
+        return "", own_text
     lines = []
     for num in range(block_start, own_end + 1):
         line = page_lines.get(num)
         if line is None or not line.strip():
-            return ""
+            return "", own_text
         if num > block_start and _LIST_ITEM_START_RE.match(line):
-            return ""
+            return "", own_text
         lines.append(line)
     joined = " ".join(lines)
-    if _INLINE_LIST_BREAK_RE.search(joined):
-        return ""
-    return _plain(joined)
+    if _INLINE_LIST_BREAK_RE.search(joined) or (
+        _LIST_ITEM_START_RE.match(joined) and _STARTED_INLINE_ITEM_RE.search(joined)
+    ):
+        return "", own_text
+    return _plain(joined), own_text
+
+
+def _linked_original_clause(request):
+    return _linked_original_clause_parts(request)[0]
+
+
+def _topic_tokens(text):
+    return {
+        tok for tok in re.findall(r"[a-z0-9]{4,}", text)
+        if tok not in _TOPIC_STOPWORDS
+    }
+
+
+def _sentence_inherits_named_norm(clause, own_text, request_text):
+    """Inherit a named norm only from the target's own sentence or an explicit back-reference."""
+    sentences = [s.strip() for s in _SENTENCE_SPLIT_RE.split(clause) if s.strip()]
+    if not sentences:
+        return False
+    if len(sentences) == 1:
+        return _named_normative_reference(sentences[0])
+
+    # Restrict target candidates to sentences present in this request's own lines.
+    candidate_indexes = [
+        idx for idx, sent in enumerate(sentences)
+        if sent in own_text or own_text in sent or (len(sent) >= 12 and sent[-12:] in own_text)
+    ]
+    if not candidate_indexes:
+        candidate_indexes = [len(sentences) - 1]
+    if len(candidate_indexes) == 1:
+        target_indexes = candidate_indexes
+    else:
+        req_tokens = _topic_tokens(request_text)
+        if not req_tokens:
+            return False
+        scored = []
+        for idx in candidate_indexes:
+            sent_tokens = _topic_tokens(sentences[idx])
+            overlap = len(req_tokens & sent_tokens)
+            score = (2.0 * overlap) / (len(req_tokens) + len(sent_tokens)) if sent_tokens else 0.0
+            scored.append((score, overlap, idx))
+        best_score = max(item[0] for item in scored)
+        if best_score <= 0:
+            return False
+        target_indexes = [idx for score, _, idx in scored if score == best_score]
+
+    for idx in target_indexes:
+        sent = sentences[idx]
+        if _named_normative_reference(sent):
+            continue
+        if idx > 0 and _named_normative_reference(sentences[idx - 1]):
+            if _EXPLICIT_NORM_BACKREF_RE.search(sent):
+                continue
+            if _DISTRIBUTIVE_BACKREF_RE.search(sent) and _PLURAL_NORM_RE.search(sentences[idx - 1]):
+                continue
+        return False
+    return True
 
 
 def _normative_description_only(request):
@@ -599,15 +739,20 @@ def _normative_description_only(request):
         except (KeyError, TypeError, AttributeError):
             shared_parts = None
     raw_scope = ". ".join(part for part in (text, *(shared_parts or ()), parent) if part)
-    attributed = bool(re.search(
-        r"\b(?:segun|contenido|texto|transcrib\w*|describe|describio|describia|"
-        r"dice|decia|establece|establecio|establecia|fija|fijo|fijado|"
-        r"preve|preveia|senala|senalo|senalaba|indicaba|indica|indico|"
-        r"consta|constaba|dispone|disponia|dispuesto|definio|definido)\b",
-        text,
-    ))
+    attributed = bool(_ATTRIBUTED_VERB_RE.search(text))
     if _has_norm_validity_or_conflict(raw_scope, attributed=attributed):
         return False
+    # Always inspect the request's own original quotes and linked original
+    # paragraph BEFORE any early return so a summarized description cannot hide
+    # a validity, repeal, personal-application, or conflict demand.
+    own_quotes = _own_original_quotes(request)
+    clause, own_text = _linked_original_clause_parts(request)
+    for original_part in (own_quotes, own_text, clause):
+        if not original_part:
+            continue
+        orig_attributed = bool(_ATTRIBUTED_VERB_RE.search(original_part))
+        if _has_norm_validity_or_conflict(original_part, attributed=orig_attributed):
+            return False
     if attributed:
         return True
     # A question that explicitly names a norm/article and asks only about its
@@ -623,13 +768,8 @@ def _normative_description_only(request):
     # norm. Only inherit that scope from an aligned, complete original.
     if not _has_aligned_original_petition(request):
         return False
-    clause = _linked_original_clause(request)
-    if clause:
-        clause_scope = ". ".join(part for part in (raw_scope, clause) if part)
-        if _has_norm_validity_or_conflict(clause_scope, attributed=False):
-            return False
-        if _named_normative_reference(clause):
-            return True
+    if clause and _sentence_inherits_named_norm(clause, own_text, text):
+        return True
     if parent and _named_normative_reference(parent):
         return True
     try:

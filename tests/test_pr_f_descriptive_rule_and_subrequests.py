@@ -148,11 +148,34 @@ def test_descriptive_norm_with_rule_use_and_active_application_stays_blocked(app
         "¿Cuál norma prevalece entre el Acuerdo 842 y el Acuerdo 915?",
         "¿Se anuló el Acuerdo 842 de 2019?",
         "¿Tengo que cumplir el requisito del Acuerdo 842 de 2019 este año?",
+        "¿Cumplo los requisitos del artículo 7 del Acuerdo 527 para acceder al beneficio?",
+        "Según el artículo 7 del Acuerdo 527, ¿reúno los requisitos para obtener la beca?",
+        "¿Soy elegible para el apoyo del Acuerdo 842 si mi promedio es 4,1?",
+        "¿Quedé exento del requisito con el Acuerdo 842 de 2019?",
+        "¿El Acuerdo 842 mantiene su eficacia?",
+        "¿Sigo obligado a pagar la matrícula conforme al Acuerdo 842?",
+        "¿El Acuerdo 842 me da derecho al reconocimiento del beneficio?",
+        "¿Qué dice el artículo 7 del Acuerdo 527 y cumplo yo sus requisitos?",
+        "El Acuerdo 527 exige 80 %. Acredité 85 %. ¿Cumplo el requisito?",
+        "¿Se admite mi solicitud bajo el Acuerdo 842?",
     ],
 )
 def test_non_descriptive_norm_with_rule_use_and_not_requested_stays_blocked(question):
     inquiry = request(question)
-    item = normative()
+    item = _reviewed_norm()
+    result = materialize(inquiry, [item], _rule_selection(item, application="not_requested"))
+    assert result["status"] == "needs_evidence"
+    assert any(m["reason_code"] == "validity" for m in result["missing"])
+
+
+def test_personal_eligibility_with_expired_validity_period_stays_blocked():
+    inquiry = request(
+        "¿Cumplo los requisitos del artículo 7 del Acuerdo 527 para acceder al beneficio?"
+    )
+    inquiry["reference_date"] = "2026-12-15"
+    item = _reviewed_norm(
+        validity="current", validity_from="2017-01-01", validity_until="2018-12-31"
+    )
     result = materialize(inquiry, [item], _rule_selection(item, application="not_requested"))
     assert result["status"] == "needs_evidence"
     assert any(m["reason_code"] == "validity" for m in result["missing"])
@@ -388,7 +411,7 @@ def test_split_subrequest_inherits_across_anaphoric_next_line_same_paragraph():
                 {"id": "P2", "description": "Indicar cómo se calcula el cupo.", "lines": (3, 3)},
             ],
         ),
-        # 5) Dos ítems numerados en una misma línea NO heredan entre sí.
+        # 5) Dos ítems numerados o literales en una misma línea (con o sin punto) NO heredan.
         (
             [
                 "Consulta en línea.",
@@ -399,10 +422,148 @@ def test_split_subrequest_inherits_across_anaphoric_next_line_same_paragraph():
                 {"id": "P2", "description": "Indicar cuál es el cupo mínimo.", "lines": (2, 2)},
             ],
         ),
+        (
+            [
+                "Consulta en línea sin punto.",
+                "1. Horas del taller del Acuerdo 842 de 2019 2. Horario del museo",
+            ],
+            [
+                {"id": "P1", "description": "Informar las horas del taller.", "lines": (2, 2)},
+                {"id": "P2", "description": "Informar el horario del museo.", "lines": (2, 2)},
+            ],
+        ),
+        (
+            [
+                "Consulta con literales en línea.",
+                "a) Horas del taller del Acuerdo 842 de 2019 b) Horario del museo",
+            ],
+            [
+                {"id": "P1", "description": "Informar las horas del taller.", "lines": (2, 2)},
+                {"id": "P2", "description": "Informar el horario del museo.", "lines": (2, 2)},
+            ],
+        ),
+        # 6) Artículo «en el» o pronombre «en él» referido a otro sujeto NO heredan la norma.
+        (
+            [
+                "Consulta general.",
+                "¿Cuánto duraba el taller del Acuerdo 842 de 2019?",
+                "¿En el campus cuándo abre la cafetería?",
+            ],
+            [
+                {"id": "P1", "description": "Indicar cuánto duraba el taller.", "lines": (2, 2)},
+                {
+                    "id": "P2",
+                    "description": "Precisar el horario de la cafetería en el campus.",
+                    "lines": (3, 3),
+                },
+            ],
+        ),
+        (
+            [
+                "Consulta general.",
+                "¿Cuánto duraba el taller del Acuerdo 842 de 2019?",
+                "La biblioteca tiene un café. ¿Qué horario hay en él?",
+            ],
+            [
+                {"id": "P1", "description": "Indicar cuánto duraba el taller.", "lines": (2, 2)},
+                {
+                    "id": "P2",
+                    "description": "Precisar el horario del café en la biblioteca.",
+                    "lines": (3, 3),
+                },
+            ],
+        ),
+        # 7) Dos preguntas independientes en la misma línea sin anáfora normativa NO heredan.
+        (
+            [
+                "Consulta en línea.",
+                "¿Cuánto duraba el taller del Acuerdo 842 de 2019? ¿A qué hora abre la cafetería?",
+            ],
+            [
+                {"id": "P1", "description": "Indicar cuánto duraba el taller.", "lines": (2, 2)},
+                {
+                    "id": "P2",
+                    "description": "Indicar a qué hora abre la cafetería.",
+                    "lines": (2, 2),
+                },
+            ],
+        ),
     ],
 )
 def test_split_subrequest_inheritance_fails_closed_on_validity_or_separate_questions(lines, specs):
     _, p2 = _build_split_case(lines, specs)
+    assert not _normative_description_only(p2)
+
+
+@pytest.mark.parametrize(
+    "desc",
+    [
+        "Indicar el horario del taller del Acuerdo 842 de 2019.",
+        "Indicar qué horario señala el Acuerdo 842 de 2019 para el taller.",
+    ],
+)
+@pytest.mark.parametrize(
+    "original_line",
+    [
+        "¿Sigue vigente el Acuerdo 842 de 2019 y cuál es el horario del taller?",
+        "¿Se derogó el Acuerdo 842 de 2019 y cuál es el horario del taller?",
+        "¿Me aplica el Acuerdo 842 de 2019 y cuál es el horario del taller?",
+        "¿Prevalece el Acuerdo 842 de 2019 sobre el 843 y cuál es el horario del taller?",
+        "Según el Acuerdo 842 de 2019, ¿puedo validar el curso y cuál es el horario del taller?",
+    ],
+)
+def test_summarized_named_or_attributed_description_cannot_hide_original_validity_demand(
+    desc, original_line
+):
+    lines = ["Consulta sobre el taller.", original_line]
+    _, p2 = _build_split_case(
+        lines,
+        [
+            {"id": "P1", "description": "Primer punto.", "lines": (2, 2)},
+            {"id": "P2", "description": desc, "lines": (2, 2)},
+        ],
+    )
+    assert not _normative_description_only(p2)
+
+
+def test_parent_separated_by_blank_line_cannot_hide_validity_cue_in_child():
+    lines = [
+        "Acuerdo 842 de 2019",
+        "",
+        "¿Sigue vigente y qué horario tiene?",
+    ]
+    _, child = _build_split_case(
+        lines,
+        [
+            {"id": "P1", "description": "Acuerdo 842 de 2019", "lines": (1, 1)},
+            {
+                "id": "P1.1",
+                "parent_id": "P1",
+                "description": "Indicar el horario del taller.",
+                "lines": (3, 3),
+            },
+        ],
+    )
+    assert not _normative_description_only(child)
+
+
+def test_later_sibling_validity_question_never_contaminates_earlier_descriptive_request():
+    lines = [
+        "¿Qué horario señala el Acuerdo 842 de 2019?",
+        "¿Sigue vigente?",
+    ]
+    p1, p2 = _build_split_case(
+        lines,
+        [
+            {
+                "id": "P1",
+                "description": "Indicar qué horario señala el Acuerdo 842 de 2019 para el taller.",
+                "lines": (1, 1),
+            },
+            {"id": "P2", "description": "¿Sigue vigente?", "lines": (2, 2)},
+        ],
+    )
+    assert _normative_description_only(p1)
     assert not _normative_description_only(p2)
 
 
