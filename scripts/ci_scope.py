@@ -57,7 +57,8 @@ RAG_TESTS = """
 *retrieval* rag_* source_* semantic_* unified_* *citation* *coverage* *scope*
 *provenance* *validity* *requirement* independent_support compact_assessment evidence_*
 automatic_secop secop_lookup tabular_* document_* application_scope_regressions
-request_trace* request_intent wave8_budget live_trace assessment_* adaptive_assessment
+request_trace* request_intent* specific_pending wave8_budget live_trace
+assessment_* adaptive_assessment
 compare_ia_latency latency_evidence claim_grounding claim_attribution
 draft_engine review_engine review_service_api
 """

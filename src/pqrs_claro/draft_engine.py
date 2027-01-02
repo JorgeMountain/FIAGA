@@ -42,7 +42,12 @@ from .draft_repair import (
     repair_targets,
     repair_unit_ids,
 )
-from .evidence_contract import normalize_pending, pending_identity, pending_registry
+from .evidence_contract import (
+    normalize_pending,
+    pending_identity,
+    pending_registry,
+    support_fallback,
+)
 from .independent_support import secondary_source_ids
 from .models import DomainError, StrictModel
 from .performance_metrics import metrics_http_client, provider_call
@@ -760,7 +765,7 @@ def _validate_plan(plan: dict, index: dict[str, dict], request: dict | None = No
     return value
 
 
-def _pending(request: dict, finding: dict, proposed: list[dict]) -> list[dict]:
+def _pending(request: dict, finding: dict, proposed: list[dict], *, decisions=None) -> list[dict]:
     try:
         # Validar las acciones sin recortar enlaces, alcance ni identificadores.
         for item in [*finding.get("missing", []), *finding.get("actions", []), *proposed]:
@@ -796,17 +801,8 @@ def _pending(request: dict, finding: dict, proposed: list[dict]) -> list[dict]:
         additions.append(item)
     proposed = additions
     if not finding["supports"] and classify_request_intent(request)["primary"] != "future_action":
-        proposed.append(
-            {
-                "kind": "clarification",
-                "description": (
-                    "Localizar soporte pertinente para responder: "
-                    f"{request.get('description') or request.get('title')}. "
-                    "La búsqueda local sin resultados no demuestra inexistencia."
-                ),
-            }
-        )
-    return normalize_pending(request, finding, proposed)
+        proposed.append(support_fallback(request))
+    return normalize_pending(request, finding, proposed, decisions=decisions)
 
 
 def citation_context(
@@ -1192,10 +1188,13 @@ class OpenAIDraftEngine:
         index = _supports(request, finding)
         plan = _validate_plan(plan, index, request)
         if not index:
+            decisions = []
+            pending = _pending(request, finding, [], decisions=decisions)
             return {
                 "status": "needs_evidence",
                 "paragraphs": [],
-                "pending": _pending(request, finding, []),
+                "pending": pending,
+                **({"pending_decisions": decisions} if decisions else {}),
             }
         context, aliases = _api_context(request, finding, index)
         context["plan"] = _aliased(plan, "points", aliases)
