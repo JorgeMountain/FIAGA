@@ -43,6 +43,21 @@ def _limit(sid="T1"):
             ["2028"],
         ),
         (
+            "El período consultado es el presupuesto del laboratorio de 2028.",
+            "En el presupuesto del laboratorio para 2028, ¿qué fondo paga la calibración?",
+            ["2028"],
+        ),
+        (
+            "El período consultado es el presupuesto de la Universidad de 2026.",
+            "En el presupuesto de la Universidad para 2026, ¿con cargo a qué fondos se paga?",
+            ["2026"],
+        ),
+        (
+            "El período consultado es el presupuesto de la Universidad para 2026.",
+            "En el presupuesto de la Universidad de 2026, ¿con cargo a qué fondos se paga?",
+            ["2026"],
+        ),
+        (
             "La consulta se refiere al presupuesto del laboratorio.",
             "En el presupuesto del laboratorio para 2028, ¿qué fondo paga la calibración?",
             [],
@@ -164,6 +179,19 @@ def test_scope_declaration_accepts_only_verified_petition_terms_with_limitation_
         (
             "La consulta se refiere a la exención para 2028.",
             "¿Cómo se calcula la matrícula sin exención para 2028?",
+        ),
+        # No relajar preposiciones fuera de «de/para YYYY» ni admitir años distintos.
+        (
+            "El período consultado es el presupuesto de la Universidad de 2027.",
+            "En el presupuesto de la Universidad para 2026, ¿con cargo a qué fondos se paga?",
+        ),
+        (
+            "El período consultado es el presupuesto sin exenciones de 2026.",
+            "En el presupuesto con exenciones para 2026, ¿con cargo a qué fondos se paga?",
+        ),
+        (
+            "La consulta se refiere al cierre para 2028.",
+            "¿Cuál es la fecha del cierre de 2028?",
         ),
     ],
 )

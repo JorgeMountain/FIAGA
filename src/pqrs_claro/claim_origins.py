@@ -75,6 +75,7 @@ _SCOPE_FORBIDDEN = re.compile(
 )
 _SCOPE_LEADING_ARTICLE = re.compile(r"^(?:el|la|los|las|un|una)\s+")
 _SCOPE_NEG_PREFIX = frozenset({"no", "sin", "ni", "nunca", "tampoco", "jamas", "salvo", "excepto"})
+_SCOPE_FISCAL_HEADS = frozenset({"presupuesto", "vigencia", "ejercicio"})
 _SPANISH_SMALL = {
     "un": "1", "uno": "1", "una": "1", "dos": "2", "tres": "3", "cuatro": "4",
     "cinco": "5", "seis": "6", "siete": "7", "ocho": "8", "nueve": "9",
@@ -150,13 +151,25 @@ def _scope_phrase_in_original(tail, original):
     core_words = core_str.split()
     if not core_words:
         return False
-    span = len(core_words)
-    for i in range(len(orig_words) - span + 1):
-        if orig_words[i : i + span] != core_words:
-            continue
-        if i > 0 and orig_words[i - 1] in _SCOPE_NEG_PREFIX:
-            continue
-        return True
+    variants = [core_words]
+    # Equivalencia estrictamente acotada «de YYYY» <-> «para YYYY» al cierre de un
+    # ejercicio presupuestario/vigencia cuando la entidad y el año coinciden exactamente.
+    if (
+        len(core_words) >= 3
+        and core_words[0] in _SCOPE_FISCAL_HEADS
+        and re.fullmatch(r"(?:19|20)\d{2}", core_words[-1])
+        and core_words[-2] in {"de", "para"}
+    ):
+        alt_prep = "para" if core_words[-2] == "de" else "de"
+        variants.append([*core_words[:-2], alt_prep, core_words[-1]])
+    for target in variants:
+        span = len(target)
+        for i in range(len(orig_words) - span + 1):
+            if orig_words[i : i + span] != target:
+                continue
+            if i > 0 and orig_words[i - 1] in _SCOPE_NEG_PREFIX:
+                continue
+            return True
     return False
 
 
