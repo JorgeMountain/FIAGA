@@ -406,7 +406,17 @@ _ANY_ARTICLE_BOUNDARY = re.compile(
 _STRICT_OWN_HEADING = re.compile(
     r"^[ \t]*articulo\s+(\d+)(?!\w|[.,]\d|[°º-])(?:\s*[.:-]\s*|$)"
 )
-_TRANSCRIPTION_HEADER = re.compile(r"\b(?:transcrip\w*|cita\s+literal)\b")
+_TRANSCRIPTION_HEADER = re.compile(
+    r"\b(?:transcrip\w*|reproducci[óo]n|reproducid\w*|cita\s+literal|copia\s+literal|"
+    r"extracto|tomado\s+de|texto\s+(?:tomado|transcrito|reproducido|literal))\b"
+)
+_OWN_PROSE_WITH_FOREIGN_REF = re.compile(
+    r"^(?:modificar|adicionar|derogar|sustituir|reformar|reglamentar|"
+    r"aclarar|corregir|subrogar|complementar|prorrogar|suspender|revocar|"
+    r"de\s+conformidad\s+con|conforme\s+a|en\s+los\s+terminos\s+de|"
+    r"sin\s+perjuicio\s+de|en\s+virtud\s+de|en\s+desarrollo\s+de|"
+    r"segun\s+lo\s+dispuesto\s+en|para\s+(?:los\s+)?efectos\s+de)\b"
+)
 
 
 def _norm_passage_meta(source, passage_text, start):
@@ -447,7 +457,8 @@ def _norm_passage_meta(source, passage_text, start):
         meta["_norm_act"] = title_act
     # Enclosing article heading: stop at ANY article boundary (including ordinal,
     # abbreviated, decimal or foreign-act headings) and accept only an unambiguous
-    # heading belonging to this document's own act.
+    # heading belonging to this document's own act. If the heading line names a
+    # foreign act, fail closed unless it starts an operative amendment verb.
     doc_act = meta.get("_norm_act")
     if not _ANY_ARTICLE_BOUNDARY.search(_fold(passage_text)) and start > 1:
         for line in reversed(quote_lines[: start - 1]):
@@ -455,10 +466,13 @@ def _norm_passage_meta(source, passage_text, start):
             if not _ANY_ARTICLE_BOUNDARY.match(folded_line):
                 continue
             if heading := _STRICT_OWN_HEADING.match(folded_line):
-                after_sep = folded_line[heading.end():].lstrip(" (")
-                foreign_label = _ACT.match(after_sep)
-                if not _TRANSCRIPTION_HEADER.search(folded_line) and not (
-                    foreign_label and not (doc_act and _same(foreign_label.groups(), doc_act))
+                after_sep = folded_line[heading.end():].lstrip()
+                foreign_acts = [
+                    m for m in _ACT.finditer(after_sep)
+                    if not (doc_act and _same(m.groups(), doc_act))
+                ]
+                if not _TRANSCRIPTION_HEADER.search(folded_line) and (
+                    not foreign_acts or _OWN_PROSE_WITH_FOREIGN_REF.match(after_sep)
                 ):
                     meta["_enclosing_article"] = heading.group(1)
             break

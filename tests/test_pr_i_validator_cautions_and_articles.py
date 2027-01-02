@@ -144,6 +144,27 @@ def test_scope_declaration_accepts_only_verified_petition_terms_with_limitation_
             "La consulta se refiere a que la oficina entregó la copia.",
             "La oficina entregó la copia en 2028. ¿Cuál es el presupuesto?",
         ),
+        # No invertir negaciones ni recombinar fechas o atributos entre cláusulas.
+        (
+            "La consulta se refiere a la matrícula con exención para 2028.",
+            "¿Cómo se calcula la matrícula sin exención para 2028?",
+        ),
+        (
+            "La consulta se refiere al cierre aprobado del laboratorio en 2028.",
+            "¿Qué procede ante un cierre no aprobado del laboratorio en 2028?",
+        ),
+        (
+            "La consulta se refiere al cierre de mayo de 2028.",
+            "¿Cuál es la diferencia entre el cierre de marzo y la reapertura de mayo de 2028?",
+        ),
+        (
+            "La consulta se refiere al personal con vinculación laboral.",
+            "¿Qué beneficios hay para el personal sin vinculación laboral?",
+        ),
+        (
+            "La consulta se refiere a la exención para 2028.",
+            "¿Cómo se calcula la matrícula sin exención para 2028?",
+        ),
     ],
 )
 def test_scope_declaration_rejects_external_facts_clauses_and_unverified_terms(text, question):
@@ -296,6 +317,18 @@ def test_enclosing_article_prevents_false_wrong_article_while_keeping_strict_che
             "El artículo 8 del Acuerdo Superior 710 de 2021 exige un plan.",
         ),
         (
+            "Artículo 8. [Ley 99 de 2015]",
+            "El artículo 8 del Acuerdo Superior 710 de 2021 exige un plan.",
+        ),
+        (
+            "Artículo 8. Reproducción literal del artículo 8 de la Ley 99 de 2015.",
+            "El artículo 8 del Acuerdo Superior 710 de 2021 exige un plan.",
+        ),
+        (
+            "Artículo 8. Texto tomado de la Ley 99 de 2015.",
+            "El artículo 8 del Acuerdo Superior 710 de 2021 exige un plan.",
+        ),
+        (
             "Artículo 8.1. Planes sectoriales.",
             "El artículo 8 del Acuerdo Superior 710 de 2021 exige un plan.",
         ),
@@ -326,6 +359,17 @@ def test_transcribed_decimal_ordinal_and_abbreviated_headings_stop_enclosing_inh
     # Citando solo L2 (bajo el encabezado ambiguo/ajeno) no se acredita Artículo 8 ni 7.
     _, issues = g.validate([verdict("T1", ["L2"])])
     assert issues
+
+
+def test_enacting_amendment_heading_still_credits_own_enclosing_article():
+    rec = _two_article_record(
+        "El artículo 8 del Acuerdo Superior 710 de 2021 fija el plazo.",
+        second_heading="Artículo 8. Modificar el Artículo 3 del Acuerdo Superior 109 de 1997.",
+        second_body="Fijar el plazo sectorial del programa en dos semestres.",
+    )
+    g = grounding(rec, rec["paragraphs"])
+    assert g.passage_meta["L2"]["_enclosing_article"] == "8"
+    assert not g.validate([verdict("T1", ["L2"])])[1]
 
 
 def test_enclosing_article_and_inline_mentions_never_cross_attribute_foreign_acts():
@@ -419,6 +463,18 @@ def test_concordant_spanish_counts_align_bidirectionally(word, padded, plain):
         ("Se exige un mínimo de 8 participantes.", "El código 08 aplica al laboratorio."),
         ("El código es 8.", "El código es ocho (08)."),
         ("Se exigen 8 alumnos.", "El código es ocho (08)."),
+        ("El mínimo es 8 estudiantes.", "El código de la oficina es el número ocho (08)."),
+        (
+            "El mínimo es 8 estudiantes.",
+            "El radicado número ocho (08) corresponde a otra solicitud.",
+        ),
+        ("El mínimo es 8 estudiantes.", "La Resolución número ocho (08) autoriza la apertura."),
+        ("El mínimo es 8 estudiantes.", "El identificador es el número ocho (08)."),
+        ("La solicitud lleva el radicado número ocho (08).", "El mínimo es 8 estudiantes."),
+        (
+            "El radicado número 8 corresponde a otra solicitud.",
+            "El mínimo es ocho (08) estudiantes.",
+        ),
         ("Se exigen 8 alumnos.", "El código es ocho (08)A."),
         ("La resolución 8 fija la cuota.", "La resolución ocho (08) fija la cuota."),
         ("Se exigen 8 alumnos.", "La resolución ocho (08) fija la cuota."),
@@ -523,6 +579,12 @@ def test_post_confidence_places_page_near_anchor_even_with_slack_and_checks_year
     )
     assert not _compatible(
         "Resolución Rectoral 00342 de 2025", {"title": "Resolución Rectoral 342 · 2026/04/20"}
+    )
+    assert not _compatible(
+        "Resolución Rectoral 00342/2025", {"title": "Resolución Rectoral 342 de 2026"}
+    )
+    assert _compatible(
+        "Resolución Rectoral 00342/2026", {"title": "Resolución Rectoral 342 de 2026"}
     )
     assert not _compatible(
         "Resolución Rectoral 00342", {"title": "Resolución Rectoral 343 de 2026"}

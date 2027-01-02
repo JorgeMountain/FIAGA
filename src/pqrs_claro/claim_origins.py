@@ -73,10 +73,8 @@ _SCOPE_FORBIDDEN = re.compile(
     r"resolv\w*|cambi[óo]|sigue\w*)\b",
     re.I,
 )
-_SCOPE_STOPWORDS = frozenset(
-    "el la los las un una unos unas de del al a en para por con sin desde hasta "
-    "sobre su sus este esta estos estas ese esa esos esas y e o u".split()
-)
+_SCOPE_LEADING_ARTICLE = re.compile(r"^(?:el|la|los|las|un|una)\s+")
+_SCOPE_NEG_PREFIX = frozenset({"no", "sin", "ni", "nunca", "tampoco", "jamas", "salvo", "excepto"})
 _SPANISH_SMALL = {
     "un": "1", "uno": "1", "una": "1", "dos": "2", "tres": "3", "cuatro": "4",
     "cinco": "5", "seis": "6", "siete": "7", "ocho": "8", "nueve": "9",
@@ -87,12 +85,16 @@ _SPANISH_DIGIT_PAREN = re.compile(
     re.I,
 )
 _PLAIN_SMALL_DIGIT = re.compile(r"(?<![\w.,:/-])(?P<digit>[1-9])(?![\w/-]|[.,:]\d)")
-_COUNT_ID_PREFIX = re.compile(
+_COUNT_ID_NOUN = re.compile(
     r"\b(?:codigo|radicado|referencia|resolucion|acuerdo|decreto|ley|circular|"
     r"oficio|acta|articulo|art\.?|numeral|literal|inciso|paragrafo|ficha|folio|"
     r"registro|formato|version|lote|serie|clave|expediente|contrato|convenio|"
-    r"cuenta|tarjeta|cedula|nit|id|consecutivo|identificador)"
-    r"\s*(?:(?:rectoral|superior|academico|administrativa|no\.?|n[°º]|es|de|del)\s*){0,3}$"
+    r"cuenta|tarjeta|cedula|nit|id|consecutivo|identificador)\b"
+)
+_COUNT_RULE_BRIDGE = re.compile(
+    r"\b(?:establece\w*|fija\w*|exige\w*|dispone\w*|ordena\w*|senala\w*|"
+    r"indica\w*|preve\w*|requiere\w*|autoriza\w*|otorga\w*|contempla\w*|"
+    r"minimo|maximo|cantidad|total)\b"
 )
 _COUNT_NOUN_AFTER = re.compile(
     r"^\s+(?:de\s+)?(?:estudiantes?|alumnos?|participantes?|personas?|cupos?|"
@@ -104,8 +106,8 @@ _COUNT_NOUN_AFTER = re.compile(
     r"niveles?|cargos?|por\s+ciento)\b"
 )
 _COUNT_PREDICATE_BEFORE = re.compile(
-    r"\b(?:minimo|maximo|numero(?:\s+minimo|\s+maximo)?|cantidad|total|"
-    r"al\s+menos|como\s+minimo|como\s+maximo|hasta|entre)\b"
+    r"\b(?:minimo|maximo|numero\s+(?:minimo|maximo)|cantidad|total|"
+    r"al\s+menos|como\s+minimo|como\s+maximo)\b"
 )
 # Se admite exclusivamente un límite de conocimiento sobre el objeto consultado.
 # Un período alegado en la petición jamás se incorpora a los valores de la fuente.
@@ -137,12 +139,25 @@ _ASSERTION = re.compile(
 )
 
 
-def _scope_content_tokens(text):
-    return {
-        tok
-        for tok in re.findall(r"[a-z0-9]+", _fold(text))
-        if tok not in _SCOPE_STOPWORDS and (len(tok) > 1 or tok.isdigit())
-    }
+def _scope_phrase_in_original(tail, original):
+    """Require an exact contiguous span from the original petition without dropping negation."""
+    tail_words = re.findall(r"[a-z0-9]+", _fold(tail))
+    orig_words = re.findall(r"[a-z0-9]+", _fold(original))
+    if not tail_words or not orig_words:
+        return False
+    tail_str = " ".join(tail_words)
+    core_str = _SCOPE_LEADING_ARTICLE.sub("", tail_str)
+    core_words = core_str.split()
+    if not core_words:
+        return False
+    span = len(core_words)
+    for i in range(len(orig_words) - span + 1):
+        if orig_words[i : i + span] != core_words:
+            continue
+        if i > 0 and orig_words[i - 1] in _SCOPE_NEG_PREFIX:
+            continue
+        return True
+    return False
 
 
 def period_scope(text, request):
@@ -165,16 +180,12 @@ def period_scope(text, request):
             return None
         else:
             periods_out = []
-        tail_tokens = _scope_content_tokens(tail)
-        if not tail_tokens:
-            return None
         refs = _original_refs(request, periods=True)
         if len(refs) != 1:
             return None
         ref = refs[0]
         original = " ".join(ref["quote"].replace("\u00ad", "-").split())
-        orig_tokens = _scope_content_tokens(original)
-        if not tail_tokens <= orig_tokens:
+        if not _scope_phrase_in_original(tail, original):
             return None
         if periods_out and not re.search(rf"(?<!\d){re.escape(periods_out[0])}(?!\d)", original):
             return None
@@ -290,8 +301,14 @@ def _is_count_context(folded, start, end):
     """Require a genuine non-identifier count context around a small digit."""
     clause_start = max((folded.rfind(ch, 0, start) for ch in ".;:!?\n"), default=-1) + 1
     left = folded[clause_start:start]
-    if _COUNT_ID_PREFIX.search(left):
-        return False
+    # Si un sustantivo identificador («código», «radicado», «resolución», «expediente», ...)
+    # precede al número sin un verbo normativo o predicado cuantitativo intermedio,
+    # el número actúa como identificador — incluso con la palabra «número» de por medio.
+    id_matches = list(_COUNT_ID_NOUN.finditer(left))
+    if id_matches:
+        after_id = left[id_matches[-1].end():]
+        if not _COUNT_RULE_BRIDGE.search(after_id):
+            return False
     return bool(
         _COUNT_NOUN_AFTER.match(folded[end:])
         or _COUNT_PREDICATE_BEFORE.search(left)

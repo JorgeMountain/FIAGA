@@ -15,7 +15,7 @@ _NAME = re.compile(
 )
 _INSTRUMENT = re.compile(
     r"\b(acuerdo academico|acuerdo superior|resolucion rectoral|ley|decreto)"
-    r"\s+(?:n(?:o|umero)?\.?\s*)?(\d+)(?:\s+de\s+((?:19|20)\d{2}))?\b"
+    r"\s+(?:n(?:o|umero)?\.?\s*)?(\d+)(?:(?:\s+de\s+|\s*[-/]\s*)((?:19|20)\d{2}))?\b"
 )
 _TITLE_DATE_YEAR = re.compile(r"(?:[·(]\s*|\b)((?:19|20)\d{2})(?:[-/]\d{2}[-/]\d{2})")
 
