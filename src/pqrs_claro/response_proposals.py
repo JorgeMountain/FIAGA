@@ -138,7 +138,9 @@ class ResponseProposalService:
             engine = self.engine
             if engine is None:
                 owned_engine = engine = OpenAIResponseProposalEngine(
-                    self.settings.api_key, self.settings.model
+                    self.settings.api_key,
+                    self.settings.model,
+                    service_tier=self.settings.general_service_tier,
                 )
 
             def write(state):

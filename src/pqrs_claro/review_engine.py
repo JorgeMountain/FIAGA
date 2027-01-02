@@ -24,6 +24,7 @@ from .answer_coverage import (
     validate_units,
 )
 from .claim_grounding import CHECK_LINES, ClaimCheck, grounding
+from .config import DEFAULT_GENERAL_SERVICE_TIER, provider_options
 from .draft_engine import OpenAIDraftEngine, aliased_sufficiency, citation_context
 from .models import DomainError, StrictModel
 from .performance_metrics import metrics_http_client, provider_call
@@ -443,6 +444,8 @@ def validate_review_input(request: dict, review: dict) -> dict:
         "available_supports": deepcopy(sources),
         **({"citation_locations": deepcopy(review["citation_locations"])}
            if "citation_locations" in review else {}),
+        **({"verified_receipts": deepcopy(review["verified_receipts"])}
+           if "verified_receipts" in review else {}),
         "facts": deepcopy(facts),
         "pending": deepcopy(pending),
         "coverage_units": validate_units(
@@ -488,7 +491,8 @@ def structural_checks(review: dict, *, request=None) -> tuple[list[dict], list[d
         )
         check(
             "current_references",
-            all(value in sources for value in paragraph["cited_chunk_ids"])
+            all(value in sources and not sources[value].get("check_only_for")
+                for value in paragraph["cited_chunk_ids"])
             and all(value in facts for value in paragraph["cited_fact_ids"]),
             f"El párrafo {index + 1} cita una fuente o aporte retirado; corrige sus referencias.",
             index,
@@ -507,7 +511,8 @@ def structural_checks(review: dict, *, request=None) -> tuple[list[dict], list[d
             fact_ids = resolution.get("cited_fact_ids", [])
             check(
                 "current_resolution_references",
-                all(value in sources for value in chunk_ids)
+                all(value in sources and (not sources[value].get("check_only_for")
+                    or pending["id"] in sources[value]["check_only_for"]) for value in chunk_ids)
                 and all(value in facts for value in fact_ids),
                 f"La resolución de «{pending['description']}» cita una fuente o aporte retirado.",
             )
@@ -554,6 +559,7 @@ def _context(request: dict, review: dict) -> tuple[dict, dict[str, str]]:
     )
     body = context["review"]
     body.pop("citation_locations", None)
+    body.pop("verified_receipts", None)
     body["sufficiency"] = aliased_sufficiency(review.get("sufficiency"), aliases)
     body["coverage_units"] = aliased_units(review.get("coverage_units", []), aliases)
     for source in body["available_supports"]:
@@ -588,8 +594,16 @@ def _context(request: dict, review: dict) -> tuple[dict, dict[str, str]]:
 class OpenAIReviewEngine:
     """Contrasta las lecturas del texto con evidencia, sin modificar lo guardado."""
 
-    def __init__(self, api_key: str, model: str, *, procedure_scope_pilot: bool = False) -> None:
+    def __init__(
+        self,
+        api_key: str,
+        model: str,
+        *,
+        procedure_scope_pilot: bool = False,
+        service_tier: str = DEFAULT_GENERAL_SERVICE_TIER,
+    ) -> None:
         self.model = model
+        self.service_tier = service_tier
         self.procedure_scope_pilot = procedure_scope_pilot
         self.client = OpenAI(api_key=api_key, timeout=80.0, max_retries=2,
                              http_client=metrics_http_client())
@@ -601,7 +615,12 @@ class OpenAIReviewEngine:
 
     def _procedure_scope(self, request: dict, paragraphs: list[dict]) -> dict:
         return assess_procedure_scope(
-            self.client, self.model, request, paragraphs, operation="review.procedure_scope",
+            self.client,
+            self.model,
+            request,
+            paragraphs,
+            operation="review.procedure_scope",
+            service_tier=getattr(self, "service_tier", DEFAULT_GENERAL_SERVICE_TIER),
         )
 
     def prepare_units(self, request: dict, review: dict) -> list[dict]:
@@ -632,6 +651,7 @@ class OpenAIReviewEngine:
         # Reuse the configured client without constructing a second key-bearing client.
         planner = object.__new__(OpenAIDraftEngine)
         planner.model, planner.client = self.model, self.client
+        planner.service_tier = getattr(self, "service_tier", DEFAULT_GENERAL_SERVICE_TIER)
         planner.procedure_scope_pilot = self.procedure_scope_pilot
         plan = planner.plan(request, finding, review_coverage_refresh=True)
         return validate_units(
@@ -674,9 +694,12 @@ class OpenAIReviewEngine:
                     "La revisión supera el contexto permitido; reduce citas o texto "
                     "sin omitir la información necesaria para responder."
                 )
+            tier = getattr(self, "service_tier", "default")
+            tier_options = provider_options(tier)
             try:
                 response = provider_call("review.assess", self.client.responses.parse,
                     model=self.model,
+                    **tier_options,
                     instructions=(_PILOT_INSTRUCTIONS
                                   if self.procedure_scope_pilot else _INSTRUCTIONS) + CHECK_LINES,
                     input=serialized,

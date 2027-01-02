@@ -18,7 +18,7 @@ from .external_connectors import (
     SecopIIConnector,
     _strip_contacts,
 )
-from .secop_classifier import VERSION, additional_forms, classify, decision
+from .secop_classifier import VERSION, additional_forms, classifier_model, classify, decision
 from .secop_context import local_evidence
 from .secop_listing import _record
 from .source_scope import _plain_lexical_text as plain
@@ -169,7 +169,7 @@ def _run(pool, handle, assessor, connector, library, case_id, scope, profiles):
             initial_count=len(initial),
             added=added,
             removed=removed,
-            model=str(getattr(assessor, "model", "IA")),
+            model=str(classifier_model(assessor)),
             processes=processes,
             local_matches=len(support),
             forms=list(profile),

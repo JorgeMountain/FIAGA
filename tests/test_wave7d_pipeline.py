@@ -66,7 +66,8 @@ def test_visual_checks_do_not_mix_verdicts_or_send_the_same_excerpt_twice(tmp_pa
         SimpleNamespace(original=lambda *args: b"test"),
         client=SimpleNamespace(responses=SimpleNamespace(parse=parse)),
     )
-    base = dict(source_id="a", sha256="1" * 64, page=1, needs_review=True)
+    base = dict(source_id="a", sha256=hashlib.sha256(b"test").hexdigest(),
+                page=1, needs_review=True)
     rows = [dict(base, quote=t) for t in ("texto uno", "texto dos", "texto uno")]
     try:
         result = verifier.verify_candidates("case", rows)

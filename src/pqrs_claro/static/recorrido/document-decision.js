@@ -1,7 +1,11 @@
 import {esc} from './views.js';
 
+export function pendingSupports(row,p) {
+  return (row.available_supports||[]).filter(s=>!s.check_only_for||s.check_only_for.includes(p.id));
+}
+
 export function documentTarget(row,p) {
-  const supports=row.available_supports||[],ids=p.linked_chunk_ids||[];
+  const supports=pendingSupports(row,p),ids=p.linked_chunk_ids||[];
   let targets=supports.filter(s=>ids.includes(s.chunk_id));
   if(!targets.length)targets=supports.filter(s=>(p.linked_source_ids||[]).includes(s.source_id));
   return new Set(targets.map(s=>s.source_id)).size===1?targets[0]:null;

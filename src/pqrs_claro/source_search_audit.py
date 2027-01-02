@@ -108,6 +108,18 @@ class CatalogInventory:
         self._catalog = catalog
         self._chunks = chunks
         self._rows = _group(request, catalog, chunks)
+        # Reutilizar los pasajes de la versión inventariada. Nunca reconstruirlos
+        # con metadatos del catálogo ni traer otro expediente por similitud.
+        inventory, grouped, unread = self._rows
+        unread_ids = set(unread)
+        self.case_passages = tuple(
+            row for sid, source in inventory.items()
+            if source.get("category") == "case_evidence" and request.get("case_id")
+            and source.get("case_id") == request["case_id"] and sid not in unread_ids
+            for row in grouped[sid]
+            if source.get("collection_id") == row.get("collection_id")
+            and source.get("sha256") == row.get("sha256")
+        )
 
     @staticmethod
     def _key(request):
@@ -212,7 +224,9 @@ def target_document_search(request, finding, catalog, chunks, *, retrieval_error
         request.get("access_limited") or request.get("search_audit", {}).get("access_limited")
         or external_requested
     )
-    complete = not unread and not retrieval_error
+    # Un inventario vacío puede coexistir con candidatos del corpus unificado.
+    # No hay texto cotejado que permita certificar una búsqueda negativa.
+    complete = bool(inventory) and not unread and not retrieval_error
     targets = []
     for reference in references:
         matched = [

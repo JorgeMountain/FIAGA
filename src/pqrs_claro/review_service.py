@@ -9,6 +9,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
 from .answer_coverage import DETAIL_POLICY_HASH, has_current_details, validate_units
+from .claim_totals import verified_receipts
 from .document_decisions import canonical_document_decision
 from .evidence_contract import normalize_pending, pending_identity
 from .independent_support import secondary_source_ids
@@ -16,6 +17,7 @@ from .information_requests import with_information_request
 from .models import DomainError
 from .performance_metrics import track_case
 from .procedure_scope import PROCEDURE_SCOPE_POLICY_HASH
+from .reading_continuity import control_passages
 from .response_reading import reading_state
 from .review_store import ReviewStore
 from .service import user_error
@@ -25,8 +27,8 @@ from .source_documents import document_matches, requested_document
 from .source_library import digest
 from .storage import Conflict, now
 
-REVIEW_VERSION = 25
-PROCEDURE_SCOPE_REVIEW_VERSION = 26
+REVIEW_VERSION = 31
+PROCEDURE_SCOPE_REVIEW_VERSION = 32
 
 
 def pending_id(item):
@@ -66,6 +68,7 @@ def input_hash(row):
                 "request_id",
                 "base_fingerprint",
                 *(("citation_locations",) if "citation_locations" in row else ()),
+                *(("verified_receipts",) if "verified_receipts" in row else ()),
                 "sufficiency",
                 "coverage_units",
                 "paragraphs",
@@ -222,7 +225,8 @@ class ReviewService:
             allowed = [collection for collection in captured if collection in linked]
             can_replace = (not row.get("stale") and len(allowed) == len(captured)
                            and len(supports) == len(row["available_supports"]))
-            yield {**row, "status": "stale", "stale": True, "scope_reduced": True,
+            yield {**{k: v for k, v in row.items() if k != "verified_receipts"},
+                   "status": "stale", "stale": True, "scope_reduced": True,
                    "can_replace_withdrawn_paragraphs": can_replace,
                    "request_snapshot": {**(row.get("request_snapshot") or {}),
                                         "allowed_collection_ids": allowed},
@@ -429,6 +433,10 @@ class ReviewService:
                 available.setdefault(
                     chunk["chunk_id"], {**chunk, "role": role, "origin_selection": "candidate"}
                 )
+        for source in control_passages(request, finding, chunks):
+            if (source["source_id"] not in excluded and source["role"] in _allowed_roles(
+                    source["category"], kind, request=request, source=source)):
+                available.setdefault(source["chunk_id"], source)
         if len(available) > 32:
             raise Conflict("El mapa supera 32 fragmentos para una solicitud. Ajusta sus fuentes.")
         return list(available.values())
@@ -614,6 +622,11 @@ class ReviewService:
                     row["citation_locations"] = locations
                 else:
                     row.pop("citation_locations", None)
+                receipts = verified_receipts(finding)
+                if len(receipts) >= 2:
+                    row["verified_receipts"] = receipts
+                else:
+                    row.pop("verified_receipts", None)
                 if adopting:
                     row.update(
                         paragraphs=[{**p, "cited_fact_ids": []} for p in draft["paragraphs"]],
@@ -655,6 +668,8 @@ class ReviewService:
     @staticmethod
     def _check_references(row, paragraphs, resolutions):
         chunks = {s["chunk_id"] for s in row["available_supports"]}
+        restricted = {s["chunk_id"]: s["check_only_for"] for s in row["available_supports"]
+                      if s.get("check_only_for")}
         facts = {fact["id"] for fact in row["facts"]}
         # Referencias retiradas ya presentes pueden conservarse al guardar; la evaluación
         # las señalará y no se elimina texto humano para esconder el problema.
@@ -662,7 +677,7 @@ class ReviewService:
         old_facts = {identifier for p in row["paragraphs"] for identifier in p["cited_fact_ids"]}
         for paragraph in paragraphs:
             if (
-                not set(paragraph["cited_chunk_ids"]) <= chunks | old_chunks
+                not set(paragraph["cited_chunk_ids"]) <= (chunks - restricted.keys()) | old_chunks
                 or not set(paragraph["cited_fact_ids"]) <= facts | old_facts
             ):
                 raise ValueError("Selecciona referencias disponibles en esta solicitud.")
@@ -672,6 +687,8 @@ class ReviewService:
             if (
                 not set(resolution["cited_chunk_ids"]) <= chunks
                 or not set(resolution["cited_fact_ids"]) <= facts
+                or any(k in restricted and resolution["pending_id"] not in restricted[k]
+                       for k in resolution["cited_chunk_ids"])
             ):
                 raise ValueError("La resolución contiene referencias que ya no están disponibles.")
 
@@ -868,11 +885,15 @@ class ReviewService:
             return row
 
     def _engine(self):
+        from .config import DEFAULT_GENERAL_SERVICE_TIER
         from .review_engine import OpenAIReviewEngine
 
+        tier = getattr(self.settings, "general_service_tier", DEFAULT_GENERAL_SERVICE_TIER)
+        extra = {} if tier == DEFAULT_GENERAL_SERVICE_TIER else {"service_tier": tier}
         return self.engine or OpenAIReviewEngine(
             self.settings.api_key, self.settings.model,
             procedure_scope_pilot=self.settings.procedure_scope_pilot,
+            **extra,
         )
 
     def _acquire_engine(self):

@@ -2,40 +2,48 @@
 
 import hashlib
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
 from copy import deepcopy
-from functools import partial
 from typing import TypedDict
 from uuid import uuid4
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 
+from .claim_totals import for_claims
+from .dossier_map import prepare_document_map
 from .draft_engine import OpenAIDraftEngine
 from .draft_graph import build_draft_graph
 from .draft_service import _GuardedEngine, _secop_partial_state
-from .evidence_contract import apply_evidence_contract, catalog_audit
+from .evidence_contract import apply_evidence_contract, catalog_audit, normalize_pending
+from .evidence_partial import evidence_partial, has_contradiction
 from .identification import OpenAIIdentifier
 from .models import DomainError, Page
 from .performance_metrics import submit_context, track_case
 from .pool_integration import OpenAIPoolIntegration, apply_contributions, contribution_inputs
-from .pool_progress import progress_step, report_requests, report_step
+from .pool_progress import discard_search_progress, progress_step, report_requests, report_step
 from .pool_text import reply_text
 from .preanalysis_engine import CHECK_VERSION, OpenAIPreanalysisEngine, materialize
 from .ra_parallel import ParallelSearch
 from .ra_titles import search_titles
+from .receipt_dates import recorded_receipt
 from .request_intent import classify_request_intent
 from .secop_listing import confirmed_receipt
 from .secop_preparation import AutomaticSecop, _references, is_constancia, request_text
 from .source_assessment import OpenAISourceAssessor, assessment_options
 from .source_context import build_source_requests
-from .source_graph import build_source_graph
+from .source_graph import build_source_graph, review_saved_sources
 from .source_library import digest
 from .source_search import retrieve
 from .source_search_audit import CatalogInventory
-from .source_service import SOURCE_ANALYSIS_VERSION, _library_sector_labels_snapshot
+from .source_service import (
+    SOURCE_ANALYSIS_VERSION,
+    IndexGenerationChanged,
+    _library_sector_labels_snapshot,
+)
 from .source_validity import effective_case_reference_date
+from .visual_review import prepare_for_reader, reader_verifier
 from .workflow import build_graph
 
 
@@ -63,6 +71,18 @@ def _cached_result(saver, key, compute):
     graph.add_edge(START, "compute")
     graph.add_edge("compute", END)
     return _checkpoint(graph.compile(checkpointer=saver), key, {"result": {}}, "result")["result"]
+
+
+def _peek_cached_result(saver, key):
+    """Return a previously persisted result without invoking compute."""
+    graph = StateGraph(_Result)
+    graph.add_node("compute", lambda state: state)
+    graph.add_edge(START, "compute")
+    graph.add_edge("compute", END)
+    saved = graph.compile(checkpointer=saver).get_state({"configurable": {"thread_id": key}})
+    if "result" in saved.values and not saved.next:
+        return saved.values["result"]
+    return None
 
 
 def _provider(stack, injected, settings, factory, **kwargs):
@@ -103,15 +123,21 @@ def _secop_result(finding):
 
 
 def _source_result(finding):
+    summary = finding.get("summary") or ""
+    coverage = finding.get("initial_coverage") or {}
+    if coverage.get("notice") and finding["status"] == "no_matches":
+        summary = f"{summary} {coverage['notice']}".strip()
     fields = ("source_id", "chunk_id", "title", "filename", "quote", "page", "line_start",
               "line_end", "role", "version", "sha256", "document_id", "needs_review",
               "sheet_name", "location_kind", "excel_row_num", "tabular_query", "sap_citation",
               "dossier_citation")
     return {
         "sources": [{k: src[k] for k in fields if k in src} for src in finding["supports"]],
-        "source_status": finding["status"], "source_summary": finding.get("summary") or "",
+        "source_status": finding["status"], "source_summary": summary,
         **_secop_result(finding),
-        **{k: finding[k] for k in ("field_review", "second_search") if finding.get(k)},
+        **{k: finding[k] for k in ("field_review", "second_search", "directed_search",
+                                    "initial_coverage")
+           if finding.get(k)},
         **({"secondary_source_checks": finding["secondary_source_checks"]}
            if finding.get("secondary_source_checks") else {}),
     }
@@ -177,38 +203,77 @@ class PoolDrafts:
             reading["check_version"] = CHECK_VERSION
         checker = self.preanalysis_engine
         checks = None
+        checks_key = None
         if checker is not None or settings.api_key:
-            try:
+            checker_type = type(checker) if checker is not None else OpenAIPreanalysisEngine
+            profile = (
+                ":adaptive-v1" if getattr(settings, "adaptive_preanalysis", False)
+                else ":low-v1" if getattr(settings, "low_preanalysis", False) else ""
+            )
+            checks_key = thread + ":checks:" + digest(checker_type.__qualname__) + profile
+            saved_checks = _peek_cached_result(saver, checks_key)
+            if saved_checks is not None:
                 with progress_step("checks") as output:
-                    if checker is None:
-                        checker = OpenAIPreanalysisEngine(settings)
-                        stack.callback(checker.close)
-                    profile = (
-                        ":adaptive-v1" if getattr(settings, "adaptive_preanalysis", False)
-                        else ":low-v1" if getattr(settings, "low_preanalysis", False) else ""
-                    )
-                    checks = _cached_result(
-                        saver, thread + ":checks:" + digest(type(checker).__qualname__) + profile,
-                        lambda: materialize(checker.assess(pages), pages),
-                    )
+                    checks = saved_checks
                     output.update(checks)
-            except ValueError:
-                checks = None
-        if checks is None:
-            checks = {key: {"state": "unverified", "refs": [], "summary":
-                      "La comprobación automática quedó pendiente. Revisa el PDF original."}
-                      for key in ("requester", "respect", "integrity")}
-            report_step("checks", "error", result=checks)
-        with progress_step("identification") as output:
-            if "identification" not in projection:
-                identifier = _provider(stack, identifier, settings, OpenAIIdentifier)
-                projection = _checkpoint(build_graph(extractor, identifier, saver), thread,
-                                         {}, "identification")
-            identification = projection["identification"]
-            output.update(subject=identification["subject"],
-                          identification_warnings=identification.get("warnings", []),
-                          requests=[_identified_row(r) for r in identification["requests"]])
-            report_requests(identification["requests"])
+
+        def _run_identification():
+            nonlocal identifier, projection
+            with progress_step("identification") as output:
+                if "identification" not in projection:
+                    identifier = _provider(
+                        stack, identifier, settings, OpenAIIdentifier,
+                        service_tier=settings.general_service_tier,
+                    )
+                    projection = _checkpoint(
+                        build_graph(extractor, identifier, saver), thread, {}, "identification"
+                    )
+                ident = projection["identification"]
+                output.update(
+                    subject=ident["subject"],
+                    identification_warnings=ident.get("warnings", []),
+                    requests=[_identified_row(r) for r in ident["requests"]],
+                )
+                report_requests(ident["requests"])
+                return ident
+
+        def _run_checks():
+            if checks_key is not None:
+                report_step("checks", "running")
+                try:
+                    with ExitStack() as resources:
+                        engine = checker
+                        if engine is None:
+                            engine = OpenAIPreanalysisEngine(settings)
+                            resources.callback(engine.close)
+                        result = materialize(engine.assess(pages), pages)
+                except ValueError:
+                    pass  # El fallo recuperable se muestra sin guardar un éxito en caché.
+                except Exception:
+                    report_step("checks", "error")
+                    raise
+                else:
+                    # El pool guarda el resultado con la revisión del trabajo. Publicarlo
+                    # sin esperar a identificación permite verlo mientras ésta sigue activa.
+                    report_step("checks", "done", result=result)
+                    return _cached_result(saver, checks_key, lambda: result)
+            fallback = {key: {"state": "unverified", "refs": [], "summary":
+                        "La comprobación automática quedó pendiente. Revisa el PDF original."}
+                        for key in ("requester", "respect", "integrity")}
+            report_step("checks", "error", result=fallback)
+            return fallback
+
+        if checks is None and checks_key is not None and "identification" not in projection:
+            # SqliteSaver serializa las escrituras y cada rama usa su propio thread_id.
+            # El executor espera el guardado de los controles incluso si falla identificar.
+            with ThreadPoolExecutor(max_workers=1, thread_name_prefix="fiaga-checks") as pool:
+                checks_future = submit_context(pool, _run_checks)
+                identification = _run_identification()
+                checks = checks_future.result()
+        else:
+            if checks is None:
+                checks = _run_checks()
+            identification = _run_identification()
         identified = {**case, "pages": projection["pages"],
                       "reading": reading, "identification": identification}
         return identified, checks, search_titles(identified, projection.get("ra_titles", {}))
@@ -221,11 +286,28 @@ class PoolDrafts:
     def initial(self, case_id):
         self.cases.assert_open(case_id)
         with ExitStack() as stack:
-            case, checks, titles = self._read(self.cases.get(case_id), stack)
+            prepared = self._read(self.cases.get(case_id), stack)
+            snapshot = self.sources._search_snapshot(case_id, with_catalog=True)
+            retrieval = self.sources.retrieval_signature()
+            for attempt in range(2):
+                try:
+                    return self._initial_attempt(
+                        case_id, prepared, snapshot, retrieval, retry=bool(attempt))
+                except IndexGenerationChanged:
+                    discard_search_progress()
+                    if attempt:
+                        raise
+                    # La identificación y el ámbito original permanecen fijos.
+                    self.cases.assert_open(case_id)
+                    if self.cases.get(case_id)["version"] != prepared[0]["version"]:
+                        raise DomainError("Cambió el expediente. Reintenta el borrador.")
+                    retrieval = self.sources.replacement_signature(case_id, snapshot[0], retrieval)
+
+    def _initial_attempt(self, case_id, prepared, snapshot, retrieval, *, retry=False):
+        case, checks, titles = prepared
+        with ExitStack() as stack:
             with progress_step("library") as library_output:
-                state, sources, chunks, entry, catalog = self.sources._search_snapshot(
-                    case_id, with_catalog=True,
-                )
+                state, sources, chunks, entry, catalog = snapshot
                 with self.library.lock:
                     if self.sources._generation(case_id) != digest(state):
                         raise DomainError("Cambió la biblioteca. Reintenta el borrador.")
@@ -245,15 +327,19 @@ class PoolDrafts:
                 assessor = _provider(
                     stack, self.sources.assessor, self.settings, OpenAISourceAssessor,
                     service_tier=self.settings.source_service_tier,
+                    fast_model=self.settings.resolved_fast_model,
+                    auxiliary_reasoning_effort=self.settings.auxiliary_reasoning_effort,
                     **assessment_options(self.sources.settings))
+                verifier = stack.enter_context(reader_verifier(self.sources))
                 writer = self.drafts.engine
                 if writer is None and self.settings.api_key:
                     writer = _provider(stack, writer, self.settings, OpenAIDraftEngine,
-                                       procedure_scope_pilot=self.settings.procedure_scope_pilot)
+                                       procedure_scope_pilot=self.settings.procedure_scope_pilot,
+                                       service_tier=self.settings.general_service_tier)
                 audit_catalog = [
                     s for s in catalog if s.get("sha256") != case["sha256"] and not is_constancia(s)
                 ]
-                check_catalog = self.sources.watch_catalog(case_id, state)
+                check_catalog = self.sources.watch_catalog(case_id, state, retrieval=retrieval)
 
                 def check_scope():
                     self._require_scope(case_id, collections)
@@ -277,11 +363,12 @@ class PoolDrafts:
                     CatalogInventory(requests[0], audit_catalog, audit_chunks) if requests else None
                 )
                 library_output["allowed_collection_ids"] = collections
+                document_map = prepare_document_map(case, self.library, audit_catalog)
 
             for rid, queries in secop.pending().items():
                 report_step("secop_pending", queries, rid)
 
-            def locate(request, followup=None):
+            def locate(request, followup=None, *, local_only=False):
                 check_scope()
                 selected = retrieve(
                     request, chunks, index=search, semantic=semantic, sector_labels=sector_labels,
@@ -291,8 +378,15 @@ class PoolDrafts:
                 # Las constancias históricas del caso pueden pertenecer a otro punto.
                 # Solo la consulta de esta preparación puede aportar una ficha al lector.
                 selected = [row for row in selected if not is_constancia(row)]
+                if local_only:
+                    return selected
                 secop.discover(request, selected, followup)
-                return selected
+                return prepare_for_reader(
+                    search, request, selected, verifier, check_scope,
+                    case_id=case_id, followup=bool(followup),
+                    budget=False,
+                    expand_context=getattr(self.settings, "ocr_vision_expand_context", False),
+                )
 
             def enriched(request, selected):
                 check_scope()
@@ -316,12 +410,14 @@ class PoolDrafts:
             source_graph = build_source_graph(
                 lambda req, rows: enriched(req, batch.get(req, rows)),
                 assessor, read_saver, check_scope=check_scope,
+                case_passages=audit_view.case_passages if audit_view else (),
+                document_map=document_map,
                 followup=lambda req, query: enriched(req, batch.followup(req, query)),
+                local_followup=lambda req, query: batch.followup(req, query, local_only=True),
                 review_external=secop.review, field_preview=fields.preview,
                 field_filter=fields.filter_followup,
                 independent_ocr_read=self.settings.independent_ocr_read)
             draft_graph = build_draft_graph(writer, draft_saver) if writer is not None else None
-            retrieval = self.sources.retrieval_signature()
             catalog_parts = [
                 SOURCE_ANALYSIS_VERSION,
                 digest([case["identification"]["requests"], titles]),
@@ -338,6 +434,8 @@ class PoolDrafts:
                 catalog_parts.append(labels_digest)
             catalog_key = digest(catalog_parts)
             attempt = uuid4().hex
+            if retry:
+                catalog_key = digest([catalog_key, attempt])
 
             def respond(request):
                 with progress_step("sources", request["id"]) as source_output:
@@ -360,9 +458,7 @@ class PoolDrafts:
                             raise DomainError(
                                 "La búsqueda de fuentes falló. Reintenta el preanálisis.")
                         if not refresh:
-                            # Una comprobación solicitada por el lector puede estar
-                            # en un checkpoint sin una referencia en la pregunta.
-                            secop.review(request, finding)
+                            review_saved_sources(secop.review, request, finding)
                     else:
                         finding = {"request_id": request["id"], "status": "no_matches",
                                    "summary": "La biblioteca vinculada no contiene texto "
@@ -383,12 +479,17 @@ class PoolDrafts:
                     # Los candidatos sin vínculo documental e identificadores
                     # provisionales solo se muestran en el seguimiento de fuentes.
                     result = _secop_partial_state(request, finding)
-                    finding.pop("secop_lookups", None)
+                    dispute = has_contradiction(finding)
+                    if result is None and (dispute or not finding.get("tabular_result")):
+                        pending = (normalize_pending(request, finding, []) if dispute
+                                   else finding.get("checks", []))
+                        result = evidence_partial(request, finding, pending)
                     if result is not None:
                         result = _GuardedEngine(writer, check_scope).check_partial(
                             self.library, case_id, request, finding, result, staged=secop.staged
                         )
-                    elif not finding.get("secop_pending"):
+                    finding = for_claims(finding)
+                    if result is None and not dispute and not finding.get("secop_pending"):
                         if draft_graph is None:
                             raise DomainError("Configura la clave de OpenAI para redactar.")
                         policy = getattr(writer, "cache_key", type(writer).__qualname__)
@@ -404,7 +505,12 @@ class PoolDrafts:
             with batch, ThreadPoolExecutor(max_workers=max(1, limit)) as workers:
                 order = sorted(requests, key=lambda r: secop.requested(r["id"]))
                 futures = {r["id"]: submit_context(workers, respond, r) for r in order}
-                answers = [futures[r["id"]].result() for r in requests]
+                try:
+                    answers = [futures[r["id"]].result() for r in requests]
+                except Exception:
+                    # Otro hilo pudo cancelar este futuro al invalidar el lote.
+                    check_scope()
+                    raise
             rows = [
                 {**_identified_row(request), **projection, **draft}
                 for request, (projection, draft) in zip(requests, answers, strict=True)
@@ -451,6 +557,7 @@ class PoolDrafts:
                              or case["identification"].get("requester") or "",
             }
             return {"text": reply_text(rows, letter), "requests": rows, "checks": checks,
+                    **({"document_map": document_map} if document_map else {}),
                     "reading": case["reading"],
                     "identification_warnings": case["identification"].get("warnings", []),
                     "subject": letter["subject"], "letter": letter,
@@ -459,6 +566,8 @@ class PoolDrafts:
     @track_case("pool_integration", "case_id")
     def integrate(self, case_id, previous_snapshot, tasks):
         self.cases.assert_open(case_id)
+        case = self.cases.get(case_id)
+        received = recorded_receipt(case, effective_case_reference_date(case, self.cases))
         snapshot = deepcopy(previous_snapshot)
         collections = snapshot.get("allowed_collection_ids", [])
         self._require_scope(case_id, collections)
@@ -476,25 +585,72 @@ class PoolDrafts:
         affected = [row for row in rows if row["id"] in by_request]
         report_requests(affected)
         with ExitStack() as stack:
-            engine = _provider(stack, self.integration_engine, self.settings, OpenAIPoolIntegration)
+            engine = _provider(
+                stack, self.integration_engine, self.settings, OpenAIPoolIntegration,
+                service_tier=self.settings.general_service_tier,
+            )
             saver = stack.enter_context(SqliteSaver.from_conn_string(str(
                 self.settings.data_dir / "draft_checkpoints.sqlite")))
 
             def integrate_row(row, inputs):
                 revised = deepcopy(row)
-                apply_contributions(engine, revised, inputs)
+                apply_contributions(engine, revised, inputs, received=received)
                 return revised
 
-            for row in affected:
-                with progress_step("integration", row["id"]):
-                    self._require_scope(case_id, collections)
-                    inputs = by_request[row["id"]]
-                    key = digest(["per-gap-citations-v2", self.settings.model,
-                                  type(engine).__qualname__, collections, row, inputs])
-                    revised = _cached_result(saver, f"{case_id}:pool:integration:{key}",
-                                             partial(integrate_row, row, inputs))
-                    row.clear()
-                    row.update(revised)
+            # Solo se solapan aportes de peticiones distintas. El hilo coordinador
+            # conserva el orden del expediente y es el único que escribe checkpoints.
+            limit = min(3, max(1, self.settings.draft_concurrency))
+            if not getattr(engine, "parallel_requests", False):
+                limit = 1
+            with ThreadPoolExecutor(max_workers=limit, thread_name_prefix="fiaga-aporte") as pool:
+                for offset in range(0, len(affected), limit):
+                    pending = {}
+                    for row in affected[offset:offset + limit]:
+                        self._require_scope(case_id, collections)
+                        inputs = by_request[row["id"]]
+                        key = digest(["per-gap-citations-v6", received, self.settings.model,
+                                      type(engine).__qualname__, collections, row, inputs])
+                        thread = f"{case_id}:pool:integration:{key}"
+                        if limit == 1:
+                            with progress_step("integration", row["id"]):
+                                saved = _cached_result(
+                                    saver, thread,
+                                    lambda r=row, items=inputs: integrate_row(r, items),
+                                )
+                                row.clear()
+                                row.update(saved)
+                            continue
+                        saved = _peek_cached_result(saver, thread)
+                        if saved is not None:
+                            row.clear()
+                            row.update(saved)
+                            report_step("integration", "done", row["id"])
+                            continue
+                        report_step("integration", "running", row["id"])
+                        pending[submit_context(pool, integrate_row, row, inputs)] = (row, thread)
+                    # Si un punto falla, guardar los demás resultados ya solicitados
+                    # antes de propagar el error. No se publica una revisión parcial.
+                    error = None
+                    for future in as_completed(pending):
+                        row, thread = pending[future]
+                        try:
+                            revised = future.result()
+                            self._require_scope(case_id, collections)
+                            saved = _cached_result(saver, thread, lambda value=revised: value)
+                        except Exception as exc:
+                            report_step("integration", "error", row["id"])
+                            if error is None:
+                                error = exc
+                        else:
+                            row.clear()
+                            row.update(saved)
+                            report_step("integration", "done", row["id"])
+                    if error is not None:
+                        raise error
         self._require_scope(case_id, collections)
+        current = self.cases.get(case_id)
+        latest = effective_case_reference_date(current, self.cases)
+        if recorded_receipt(current, latest) != received:
+            raise DomainError("Cambió la fecha de recepción. Reintenta la integración.")
         snapshot["text"] = reply_text(rows, snapshot.get("letter"))
         return snapshot

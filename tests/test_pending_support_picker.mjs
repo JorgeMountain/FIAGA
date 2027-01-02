@@ -40,6 +40,12 @@ test('no inventa páginas y diferencia las secciones de un documento',()=>{
   assert.doesNotMatch(rows[1].url,/#page=/);
 });
 
+test('un pasaje recuperado para cotejo solo se ofrece en su control',()=>{
+  const row={available_supports:[{chunk_id:'A',source_id:'s',quote:'Texto',check_only_for:['K']}]};
+  assert.deepEqual(supportOptions(row,{id:'otro'}),[]);
+  assert.equal(supportOptions(row,{id:'K'})[0].value,'source:A');
+});
+
 function boundPicker(){
   const blank=()=>({hidden:false,textContent:'',value:'',focused:false,
     focus(){this.focused=true;},classList:{toggle(){}}});

@@ -23,15 +23,18 @@ from .answer_coverage import (
     PlannerUnitProposal,
     UnitCheck,
     aliased_units,
+    authority_hints,
     detail_issues,
     materialize_planner_units,
     numbered_detail_lines,
     numbered_detail_paragraphs,
+    strip_malformed_authority_details,
     unit_issues,
     validate_units,
 )
 from .claim_grounding import CHECK_LINES, WRITE_LINES, ClaimCheck, ClaimReview, grounding
 from .claim_grounding import source_label as _source_label
+from .config import DEFAULT_GENERAL_SERVICE_TIER, provider_options
 from .draft_claim_checks import is_request_scope_only, paragraph_claim_checks
 from .draft_repair import (
     PILOT_REPAIR_INSTRUCTIONS,
@@ -41,9 +44,15 @@ from .draft_repair import (
     repair_targets,
     repair_unit_ids,
 )
-from .evidence_contract import normalize_pending, pending_identity, pending_registry
+from .evidence_contract import (
+    normalize_pending,
+    pending_identity,
+    pending_registry,
+    support_fallback,
+)
 from .independent_support import secondary_source_ids
 from .models import DomainError, StrictModel
+from .numeric_guide import with_numeric_guide
 from .performance_metrics import metrics_http_client, provider_call
 from .procedure_scope import (
     PROCEDURE_SCOPE_CHECK_INSTRUCTIONS,
@@ -60,7 +69,8 @@ from .request_requirements import (
     draft_requirement_issues,
 )
 from .request_trace import build_request_trace, trace_repair_issues
-from .response_scope import RESPONSE_SCOPE_GUIDANCE
+from .response_scope import RESPONSE_SCOPE_GUIDANCE, scope_crosscheck
+from .selective_repair import REVIEW_POLICY, with_repair_guide
 from .source_assessment import _allowed_roles, _historical_document_status
 from .source_documents import requested_document
 from .source_scope import source_in_scope
@@ -382,6 +392,11 @@ conclusiones de finding.summary/sufficiency pueden ser parciales: no son el inve
 exhaustivo ni sustituyen esos pasajes. Cada soporte aporta numbered_lines con números
 LOCALES al fragmento. En citations selecciona alias S y line_start/line_end locales;
 Python copiará ese texto. No inventes citas ni uses candidate_documents como evidencia.
+Si un soporte tiene authorized_ranges, cada cita de unidad y detalle debe estar
+dentro de uno de esos rangos [inicio, fin]. Las demás líneas solo permiten detectar
+límites o conflictos. No conviertas autoridades del encabezado o de la firma en
+detalles obligatorios si no figuran en los rangos autorizados. Si se pregunta por
+ellas y no tienen respaldo, conserva esa brecha en points.
 Cada unidad relaciona un requirement_id R con UNA proposición comprobable (claim).
 Elige un solo role y explica en reason cómo se relaciona con ese inciso. Usa
 required_answer, required_condition, required_exception, required_basis o
@@ -470,9 +485,12 @@ una unidad que sí puede contestarse con las fuentes disponibles.
 Los identificadores U son internos: no los escribas en el texto para el destinatario.
 Los details de cada unidad preservan identidades de autoridades y todas las opciones
 de una alternativa. No los sustituyas por «órgano correspondiente» ni conviertas
-alternativas en requisitos acumulativos. Conserva cada denominación pertinente y
-su función; puedes parafrasear opciones genéricas sin perder ninguna ni cambiar
-la relación entre ellas. Sus identificadores también son internos.
+alternativas en requisitos acumulativos. No abrevies ni sustituyas parte de una
+denominación con demostrativos o pronombres («esas unidades», «esas dependencias»,
+«dicho comité»); repite el nombre literal completo de cada autoridad o dependencia.
+Conserva cada denominación pertinente y su función; puedes parafrasear opciones
+genéricas sin perder ninguna ni cambiar la relación entre ellas. Sus identificadores
+también son internos.
 Devuelve paragraphs con text y cited_chunk_ids. Python conserva automáticamente TODOS
 los existing_pending y sus claves, alcance, etapa y resolución: no los vuelvas a redactar.
 Devuelve pending vacío cuando no haya una diferencia nueva y concreta sin cubrir.
@@ -600,6 +618,13 @@ conserve su pendiente concreto, aunque comparta fundamento con otros componentes
 Contrasta primero los datos expresamente pedidos con el texto del borrador, aunque
 el inventario haya omitido alguno. Si un inciso mezcla información y actuación
 futura, conservar fulfillment no cubre una omisión de esa información respondible.
+En scope_crosscheck confronta cada inciso con sus unidades obligatorias y opcionales.
+Si todas las obligatorias están contestadas, antes de marcar omitted o crear un issue
+de contenido identifica en la explicación las palabras del inciso que exigen ese
+otro dato o la condición aplicable cuya ausencia haría la respuesta incorrecta.
+Que haya más filas, modalidades o parágrafos en el fragmento no basta. Si solo
+quedó fuera contexto opcional, marca answered cuando el resto esté acreditado.
+El plan no limita la comprobación de incisos reales omitidos ni de contradicciones.
 En una discrepancia o comparación pedida, comprueba que el texto explique la
 relación entre ambos términos según los pasajes completos, aunque el inventario
 omita uno. Señala si falta una relación o un dato indispensable para comprenderla;
@@ -724,7 +749,7 @@ def _supports(request: dict, finding: dict, *, review_coverage_refresh=False) ->
         if not isinstance(support.get("quote"), str) or not support["quote"].strip():
             raise DomainError("Una fuente del borrador no tiene un fragmento literal verificable.")
         index[chunk_id] = support
-    return index
+    return {key: row for key, row in index.items() if not row.get("check_only_for")}
 
 
 def _references(ids: list[str], index: dict[str, Any]) -> list[str]:
@@ -747,7 +772,7 @@ def _validate_plan(plan: dict, index: dict[str, dict], request: dict | None = No
     return value
 
 
-def _pending(request: dict, finding: dict, proposed: list[dict]) -> list[dict]:
+def _pending(request: dict, finding: dict, proposed: list[dict], *, decisions=None) -> list[dict]:
     try:
         # Validar las acciones sin recortar enlaces, alcance ni identificadores.
         for item in [*finding.get("missing", []), *finding.get("actions", []), *proposed]:
@@ -783,17 +808,8 @@ def _pending(request: dict, finding: dict, proposed: list[dict]) -> list[dict]:
         additions.append(item)
     proposed = additions
     if not finding["supports"] and classify_request_intent(request)["primary"] != "future_action":
-        proposed.append(
-            {
-                "kind": "clarification",
-                "description": (
-                    "Localizar soporte pertinente para responder: "
-                    f"{request.get('description') or request.get('title')}. "
-                    "La búsqueda local sin resultados no demuestra inexistencia."
-                ),
-            }
-        )
-    return normalize_pending(request, finding, proposed)
+        proposed.append(support_fallback(request))
+    return normalize_pending(request, finding, proposed, decisions=decisions)
 
 
 def citation_context(
@@ -1037,9 +1053,19 @@ def _materialize_prose(text: str, index: dict[str, dict], aliases: dict[str, str
 class OpenAIDraftEngine:
     """Plan, texto y comprobación; un ajuste acotado de citas conserva los controles."""
 
-    def __init__(self, api_key: str, model: str, *, procedure_scope_pilot: bool = False) -> None:
+    def __init__(
+        self,
+        api_key: str,
+        model: str,
+        *,
+        procedure_scope_pilot: bool = False,
+        numeric_review: bool = False,
+        service_tier: str = DEFAULT_GENERAL_SERVICE_TIER,
+    ) -> None:
         self.model = model
+        self.service_tier = service_tier
         self.procedure_scope_pilot = procedure_scope_pilot
+        self.numeric_review = numeric_review
         self._write_instructions = (
             _PILOT_WRITE_INSTRUCTIONS if procedure_scope_pilot else _WRITE_INSTRUCTIONS
         )
@@ -1053,12 +1079,23 @@ class OpenAIDraftEngine:
         self._write_instructions += WRITE_LINES
         self._repair_instructions += WRITE_LINES
         self._check_instructions += CHECK_LINES
+        self._check_instructions += (
+            "\nUsa exclusivamente los índices de draft_links para paragraph_indexes y "
+            "pending_indexes, desde cero. Son del borrador actual, no de existing_pending "
+            "ni del plan. Comprueba que cada pendiente abierto cubra el inciso concreto. "
+            "En detalles de autoridad selecciona las palabras del nombre completo en la "
+            "atribución correspondiente, no una abreviación en otra frase. Comprueba "
+            "también la función y la fuente citada. authority_hints solo indica posibles "
+            "ubicaciones literales. No acredita el rol ni el alcance."
+        )
         # A retry after a prompt correction must not resume incompatible graph steps.
         # Existing completed drafts remain preserved until explicitly regenerated.
         policy = [_PLAN_INSTRUCTIONS, self._write_instructions, self._check_instructions,
                   _COMMON + self._repair_instructions, DETAIL_POLICY_HASH]
         if procedure_scope_pilot:
             policy.append(PROCEDURE_SCOPE_POLICY_HASH)
+        if numeric_review:
+            policy.append(REVIEW_POLICY)
         self.cache_key = hashlib.sha256("\0".join(policy).encode("utf-8")).hexdigest()
         self.client = OpenAI(api_key=api_key, timeout=80.0, max_retries=2,
                              http_client=metrics_http_client())
@@ -1069,10 +1106,13 @@ class OpenAIDraftEngine:
             close()
 
     def _call(self, instructions: str, context: dict, schema: type[StrictModel]) -> dict:
+        tier = getattr(self, "service_tier", "default")
+        tier_options = provider_options(tier)
         try:
             response = provider_call(f"draft.{schema.__name__.lstrip('_').lower()}",
                 self.client.responses.parse,
                 model=self.model,
+                **tier_options,
                 instructions=instructions,
                 input=json.dumps(context, ensure_ascii=False),
                 text_format=schema,
@@ -1096,7 +1136,12 @@ class OpenAIDraftEngine:
 
     def _procedure_scope(self, request: dict, paragraphs: list[dict]) -> dict:
         return assess_procedure_scope(
-            self.client, self.model, request, paragraphs, operation="draft.procedure_scope",
+            self.client,
+            self.model,
+            request,
+            paragraphs,
+            operation="draft.procedure_scope",
+            service_tier=getattr(self, "service_tier", DEFAULT_GENERAL_SERVICE_TIER),
         )
 
     def plan(self, request: dict, finding: dict, *, review_coverage_refresh=False) -> dict:
@@ -1110,13 +1155,26 @@ class OpenAIDraftEngine:
                 ][:20],
             }
         context, aliases = _api_context(request, finding, index)
+        audit = grounding(finding, [], aliases=aliases)
         for source in context["finding"]["supports"]:
             source["numbered_lines"] = numbered_detail_lines(source.pop("quote"))
-        for attempt in range(2):
+            if audit is not None:
+                source["authorized_ranges"] = sorted({
+                    (p["start"], p["end"]) for p in audit.passages.values()
+                    if p["source"] == source["chunk_id"] and "start" in p
+                })
+        authorized_ranges = None
+        if getattr(self, "numeric_review", False) and audit is not None:
+            authorized_ranges = {
+                source["chunk_id"]: source["authorized_ranges"]
+                for source in context["finding"]["supports"]
+            }
+        for attempt in range(3):
             result = self._call(_PLAN_INSTRUCTIONS, context, _PlanSelection)
             try:
                 units = materialize_planner_units(
                     result.get("coverage_units", []), request, index, aliases,
+                    authorized_ranges=authorized_ranges,
                 )
                 content_coverage = [item for item in
                                     (finding.get("sufficiency") or {}).get("coverage", [])
@@ -1131,7 +1189,26 @@ class OpenAIDraftEngine:
                         "El plan debe inventariar las unidades del contenido respaldado.")
                 break
             except DomainError as exc:
-                if attempt:
+                is_detail_boundary = any(
+                    marker in str(exc)
+                    for marker in (
+                        "fuera del pasaje seleccionado para el detalle",
+                        "fragmento incompleto o conector",
+                        "fuera de su texto actual",
+                    )
+                )
+                max_attempts = 3 if is_detail_boundary else 2
+                if attempt + 1 >= max_attempts:
+                    if "fragmento incompleto o conector" in str(exc):
+                        cleaned, removed = strip_malformed_authority_details(
+                            result.get("coverage_units", []), request, index, aliases
+                        )
+                        if removed:
+                            units = materialize_planner_units(
+                                cleaned, request, index, aliases,
+                                authorized_ranges=authorized_ranges,
+                            )
+                            break
                     raise
                 context["plan_contract_repair"] = {
                     "error": str(exc),
@@ -1157,10 +1234,13 @@ class OpenAIDraftEngine:
         index = _supports(request, finding)
         plan = _validate_plan(plan, index, request)
         if not index:
+            decisions = []
+            pending = _pending(request, finding, [], decisions=decisions)
             return {
                 "status": "needs_evidence",
                 "paragraphs": [],
-                "pending": _pending(request, finding, []),
+                "pending": pending,
+                **({"pending_decisions": decisions} if decisions else {}),
             }
         context, aliases = _api_context(request, finding, index)
         context["plan"] = _aliased(plan, "points", aliases)
@@ -1212,6 +1292,12 @@ class OpenAIDraftEngine:
         )
         return result
 
+    def write_public_answer(self, request, candidates, *, check_scope):
+        """Diagnóstico de normas públicas con la sesión vigente, sin persistencia."""
+        from .public_answer import write_public_answer
+
+        return write_public_answer(request, candidates, call=self._call, check_scope=check_scope)
+
     def check_partial(self, request, finding, draft):
         """Verify extracted paragraphs independently, without rewriting them."""
         _supports(request, finding)
@@ -1257,12 +1343,22 @@ class OpenAIDraftEngine:
             context, aliases = _api_context(request, finding, index)
             context["plan"] = _aliased(plan, "points", aliases)
             context["draft"] = _aliased(value, "paragraphs", aliases)
+            context["draft_links"] = {
+                "paragraph_indexes": list(range(len(value["paragraphs"]))),
+                "pending_indexes": list(range(len(value["pending"]))),
+            }
+            context["scope_crosscheck"] = scope_crosscheck(request, plan["coverage_units"])
             audit = grounding(finding, value["paragraphs"], aliases=aliases, request=request)
             if audit is not None:
                 context["statement_review"] = audit.prompt
+                if getattr(self, "numeric_review", False):
+                    context = with_numeric_guide(context)
             context["numbered_detail_paragraphs"] = numbered_detail_paragraphs(
                 value["paragraphs"], plan.get("coverage_units", []),
             )
+            hints = authority_hints(value["paragraphs"], plan.get("coverage_units", []))
+            if hints:
+                context["authority_hints"] = hints
             if self.procedure_scope_pilot:
                 context["procedure_scope_readings"] = readings
             result = self._call(self._check_instructions, context, self._check_schema)
@@ -1376,6 +1472,8 @@ class OpenAIDraftEngine:
             )
         }
         context["removable_request_scope_indices"] = sorted(removable)
+        if getattr(self, "numeric_review", False):
+            context = with_repair_guide(with_numeric_guide(context))
         result = self._call(_COMMON + self._repair_instructions, context, CitationRepair)
         # Only a received patch that violates this contract can be discarded.
         # Source/input validation and provider failures above remain resumable errors.

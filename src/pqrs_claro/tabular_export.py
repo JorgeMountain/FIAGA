@@ -201,9 +201,72 @@ def _notes(report, period, pending):
     return notes
 
 
-def export_report(report: dict) -> bytes:
+def _scoped_workbook(report, period, disputed):
+    """Matriz depurada. Las exclusiones se documentan sin entregar filas ajenas."""
+    records = report["mode"] == "records"
+    key = "inicio" if records else "suscripción"
+    scope = f"{period} · {report['unit']} · Cobertura parcial"
+    fields = report["fields"]
+    rows = []
+    review = (("Cotejo pendiente", 54),) if disputed else ()
+    for item in report["rows"]:
+        data = item["data"]
+        protected = _role_names(data)
+        values = [_detail_value(f, data.get(f), report["columns"], protected) for f in fields]
+        if disputed:
+            values.append("Discrepancia entre fuentes. Verificar antes de certificar."
+                          if item["excel_row_num"] in disputed else None)
+        rows.append([item["excel_row_num"], *values])
+    sheets = {}
+    if not records:
+        groups = []
+        for group in report["groups"]:
+            groups.append([
+                group["year"], _clean(group["party"]), group["count"], group["value_count"],
+                Decimal(group["value"]) if group["value_count"] else None,
+            ])
+        sheets["Por contraparte"] = (
+            "Subtotales por año y contraparte", scope,
+            (_SUMMARY[0], ("Entidad contraparte", 50), *_SUMMARY[1:4]), groups,
+        )
+    sheets["En período"] = (
+        f"Registros con fecha de {key} verificada", scope,
+        (("Fila fuente", 14), *((field, _width(field)) for field in fields), *review), rows,
+    )
+    labels = {
+        "outside_scope": "Otra dependencia o contraparte",
+        "outside_unit": "Fuera de la dependencia",
+        "undated": f"Sin fecha de {key} verificable",
+        "earlier": "Fecha anterior",
+        "later": "Fecha posterior",
+        "unidentified": "Sin referencia o contraparte",
+        "duplicate": "Posible duplicado",
+        "conflict": "Identificadores contradictorios",
+    }
+    notes = [
+        ["Origen", _clean(PureWindowsPath(report["filename"]).name),
+         "Hoja " + _clean(report["sheet_name"]) + ". Fila fuente indica la fila original."],
+        ["Huella del original", "SHA-256", report["sha256"]],
+        ["Criterio temporal", report["columns"]["date"],
+         "La fecha de inicio no acredita la ejecución de todos los contratos del periodo."
+         if records else "Las celdas sin cuantía verificable se excluyen del subtotal."],
+        ["Cobertura parcial", len(rows), "Filas incluidas tras aplicar los filtros."],
+        *[["Exclusiones", count, labels[reason]]
+          for reason, count in sorted(report["exclusions"].items()) if count],
+    ]
+    sheets["Alcance y origen"] = (
+        "Criterios y exclusiones", scope,
+        (("Tema", 30), ("Referencia", 42), ("Alcance y verificaciones", 78)), notes,
+    )
+    return _deterministic(_workbook(sheets))
+
+
+def export_report(report: dict, *, disputed=()) -> bytes:
     """Construir un solo libro para los recuentos y el listado, sin volver a consultar."""
     included = [r for r in report["rows"] if not r.get("reason")]
+    if disputed and (report.get("mode") != "records" or
+                     not set(disputed) <= {r["excel_row_num"] for r in included}):
+        raise DomainError("Las filas en discrepancia no corresponden a la consulta.")
     pending = [r for r in report["rows"] if r.get("reason")]
     fields = list(dict.fromkeys(report["fields"]))
     if not fields or report["totals"]["count"] != len(included):
@@ -215,6 +278,10 @@ def export_report(report: dict) -> bytes:
             reserved_parties.add(party)
     cut = "Corte provisional" if report.get("provisional") else "Período"
     period = f"{cut} del {report['start']} al {report['end']}"
+    if report.get("mode"):
+        if pending:
+            raise DomainError("El anexo acotado contiene filas excluidas.")
+        return _scoped_workbook(report, period, disputed)
     subtitle = f"{period}  ·  Cobertura parcial  ·  No sumar al inventario de SECOP II"
     _, by_party = reference_counts(report)
     sheets = {

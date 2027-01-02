@@ -7,6 +7,7 @@ from typing import Literal
 from openai import OpenAI, OpenAIError
 from pydantic import Field, ValidationError
 
+from .config import DEFAULT_GENERAL_SERVICE_TIER, provider_options
 from .models import DomainError, Page, StrictModel, source_quote
 from .performance_metrics import metrics_http_client, operation, provider_call
 
@@ -113,6 +114,7 @@ class _IncompleteReview(DomainError):
 class OpenAIPreanalysisEngine:
     def __init__(self, settings):
         self.model = settings.model
+        self.service_tier = getattr(settings, "general_service_tier", DEFAULT_GENERAL_SERVICE_TIER)
         self.low_preanalysis = getattr(settings, "low_preanalysis", False)
         self.adaptive_preanalysis = getattr(settings, "adaptive_preanalysis", False)
         if self.low_preanalysis and self.adaptive_preanalysis:
@@ -155,11 +157,14 @@ class OpenAIPreanalysisEngine:
             # Remove repeated keys, never deduplicate the original lines.
             prompt = json.dumps(payload, ensure_ascii=False,
                                 separators=(",", ":") if compact else None)
+        tier = getattr(self, "service_tier", "default")
+        tier_options = provider_options(tier)
         try:
             response = provider_call(
                 "preanalysis.assess",
                 self.client.responses.parse,
                 model=self.model,
+                **tier_options,
                 instructions=COMPACT_INSTRUCTIONS if compact else INSTRUCTIONS,
                 input=prompt,
                 text_format=DocumentReview,

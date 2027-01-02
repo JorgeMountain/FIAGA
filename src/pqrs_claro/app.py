@@ -21,11 +21,11 @@ from .draft_service import DraftService
 from .evidence_api import evidence_router
 from .external_api import external_router
 from .external_connectors import default_connectors
+from .external_feeds import ExternalFeeds
 from .extraction import PDFExtractor
 from .gmail_api import gmail_router
 from .gmail_service import GmailService
 from .intake_service import IntakeService, intake_router
-from .jev_classification import MODEL as JEV_CLASSIFICATION_MODEL
 from .jev_classification import get_key as get_jev_classification_key
 from .local_ocr import create_local_ocr
 from .management import ManagementStore, management_router
@@ -34,6 +34,7 @@ from .models import DomainError, Identification
 from .office_api import office_router
 from .office_service import OfficeService
 from .performance_metrics import read_metrics
+from .petition_classification import classification_model
 from .pool_admin_review import PoolAdminReview
 from .pool_api import pool_router
 from .pool_document import approved_document
@@ -122,7 +123,9 @@ def create_app(
         source_extractor = PDFExtractor(source_ocr)
     corpus = None
     if settings.effective_retrieval_mode == "unified_v2":
-        corpus = UnifiedCorpusBridge(settings.resolved_corpus_dir)
+        corpus = UnifiedCorpusBridge(
+            settings.resolved_corpus_dir, library_data_dir=settings.data_dir,
+        )
         if settings.retrieval_mode == "unified_v2" and not corpus.is_ready():
             raise DomainError(
                 "El modo unified_v2 requiere corpus_master.sqlite y corpus_text.sqlite "
@@ -335,6 +338,7 @@ def create_app(
         proposals, offices_service, reviews_service, gmail, library,
         verifications, initial_review, preanalysis, pool_jobs,
     )
+    preparation.external_inputs = ExternalFeeds(store, library, lifecycle_services[1:])
     app.include_router(management_router(management, service, lifecycle_services))
     app.include_router(work_sessions_router(store.work_sessions))
     app.include_router(lifecycle_router(store, lifecycle_services))
@@ -420,8 +424,7 @@ def create_app(
             initial_review_enabled=settings.initial_review_enabled,
             automatic_initial_review=settings.initial_review_enabled,
             initial_classification_provider=settings.initial_classification_provider,
-            initial_classification_model=(JEV_CLASSIFICATION_MODEL
-                if settings.initial_classification_provider == "jev" else settings.model),
+            initial_classification_model=classification_model(settings),
             initial_classification_ready=(bool(get_jev_classification_key())
                 if settings.initial_classification_provider == "jev" else bool(settings.api_key)),
             retrieval_mode=settings.effective_retrieval_mode,

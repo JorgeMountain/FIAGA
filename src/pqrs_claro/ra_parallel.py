@@ -108,17 +108,18 @@ class ParallelSearch:
             self._validate(key, request)
         return result
 
-    def followup(self, request, query):
+    def followup(self, request, query, *, local_only=False):
         """Una pista posterior no debe recibir el futuro de la consulta inicial."""
         rid = request["id"]
-        key = (rid, 2, query, request.get("case_id"),
+        key = (rid, 2, query, local_only, request.get("case_id"),
                tuple(request.get("allowed_collection_ids", ())), self._generation)
         self._verify()
         with self._condition:
             self._validate(rid, request)
             if key not in self._directed:
                 self._directed[key] = submit_context(
-                    self._executor, self._locate, deepcopy(self._requests[rid]), query
+                    self._executor, self._locate, deepcopy(self._requests[rid]), query,
+                    **({"local_only": True} if local_only else {}),
                 )
             future = self._directed[key]
         selected = deepcopy(future.result())

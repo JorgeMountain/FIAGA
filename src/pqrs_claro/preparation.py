@@ -5,6 +5,7 @@ import logging
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 
 from fastapi import APIRouter
 from pydantic import BaseModel, Field, StrictBool
@@ -29,10 +30,15 @@ class PreparationService:
         self.sources, self.drafts, self.reviews = sources, drafts, reviews
         self.settings = sources.settings
         self.lock = threading.RLock()
+        # La revisión consulta el estado con la biblioteca bloqueada. La admisión
+        # toma self.lock y después la biblioteca. Publicar sin invertir ese orden.
+        self._publication_lock = threading.Lock()
+        self._admitting = None
         self.stop = threading.Event()
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="preparation")
         self.active = set()
         self.initial_review = None
+        self.external_inputs = None
         self.wake_requested = set()
         self.wake_requests = {}
         with cases.connect() as conn:
@@ -41,14 +47,26 @@ class PreparationService:
             )
             install_publication_notices(conn, "preparations")
 
+    @contextmanager
+    def _admission(self, case_id):
+        # self.lock serializa las admisiones, no las consultas de otros expedientes.
+        with self._publication_lock:
+            self._admitting = case_id
+        try:
+            yield
+        finally:
+            with self._publication_lock:
+                self._admitting = None
+
     def get(self, case_id):
         # No publicar el final intermedio de una corrida que todavía tiene un relevo.
-        with self.lock:
+        # Dentro de esta sección solo se lee SQLite y se consulta la cola.
+        with self._publication_lock:
             result = self._read(case_id)
-            if case_id in self.active and (
-                case_id in self.wake_requests or case_id in self.wake_requested
-            ):
+            if case_id in self.wake_requests or case_id in self.wake_requested:
                 return {**result, "status": "running", "queued_followup": True, "error": None}
+            if case_id == self._admitting:
+                return {**result, "status": "running", "error": None}
             return result
 
     def _read(self, case_id):
@@ -108,14 +126,16 @@ class PreparationService:
         force_redraft_targets=False,
         external_targets=None,
     ):
-        with self.lock:
+        with self.lock, self._admission(case_id):
             self.cases.assert_open(case_id)
             case = self.cases.get(case_id)
             if self.initial_review:
                 self.initial_review.assert_allowed(case_id)
             if case["version"] != version or case["status"] != "confirmed":
                 raise Conflict("El expediente cambió. Revisa las solicitudes antes de continuar.")
-            previous = self.get(case_id)
+            # Al admitir un relevo interesa el último estado persistido. Los lectores
+            # externos aún lo ven como en curso hasta que termine la admisión.
+            previous = self._read(case_id)
             targets = [rid for rid in dict.fromkeys(target_request_ids or []) if rid]
             if targets:
                 valid_ids = {r["id"] for r in case["identification"]["requests"]}
@@ -131,7 +151,7 @@ class PreparationService:
                     combined = set(targets) | set(active_targets) if targets else None
                     existing_wake = self.wake_requests.get(case_id)
                     if existing_wake is None:
-                        self.wake_requests[case_id] = {
+                        queued = {
                             "targets": combined,
                             "external": set(targets) if targets else None,
                             "force_redraft": bool(
@@ -140,6 +160,8 @@ class PreparationService:
                             ),
                             "retry_analysis": bool(retry_analysis),
                         }
+                        with self._publication_lock:
+                            self.wake_requests[case_id] = queued
                     else:
                         if existing_wake["targets"] is not None and combined is not None:
                             existing_wake["targets"].update(combined)
@@ -156,8 +178,7 @@ class PreparationService:
                         existing_wake["retry_analysis"] = bool(
                             existing_wake["retry_analysis"] or retry_analysis
                         )
-                    return {**previous, "queued_followup": True}
-                return previous
+                return self.get(case_id)
             initial_revision = (
                 self.initial_review.saved(case_id)["revision"]
                 if self.initial_review and self.initial_review.required(case)
@@ -175,6 +196,7 @@ class PreparationService:
                 and not retry_failed_only
                 and not targets
                 and not previous.get("draft_error_ids")
+                and not (self.external_inputs and self.external_inputs.configured(case_id))
             ):
                 mapping = self.sources.get(case_id)
                 if (mapping["status"] == "ready" and not mapping["stale"]
@@ -219,7 +241,8 @@ class PreparationService:
     def decision_saved(self, case_id):
         with self.lock:
             if case_id in self.active:
-                self.wake_requested.add(case_id)
+                with self._publication_lock:
+                    self.wake_requested.add(case_id)
                 return
             return self.start(case_id, self.cases.get(case_id)["version"])
 
@@ -252,6 +275,18 @@ class PreparationService:
                 raise Conflict("Ya hay otra búsqueda en curso. Espera a que termine.")
             targets = list(job.get("target_request_ids") or [])
             force_redraft = bool(job.get("force_redraft_targets") and targets)
+            if (self.external_inputs and not job.get("retry_failed_only")
+                    and self.external_inputs.configured(case_id)):
+                if running:
+                    raise Conflict("Espera a que termine la búsqueda antes de leer las entradas.")
+                with operation("preparation.external_inputs"):
+                    scope = job.get("external_targets")
+                    counts = self.external_inputs.sync(
+                        case_id, version, (targets or None) if scope is None else scope,
+                        lambda: self.check(job),
+                    )
+                    self.save(job, external_inputs=counts)
+                    self.check(job)
             if not running:
                 with operation("preparation.start_sources"):
                     self.sources.start(
@@ -397,11 +432,10 @@ class PreparationService:
         finally:
             with self.lock:
                 wake = case_id in self.wake_requested
-                self.wake_requested.discard(case_id)
-                queued = self.wake_requests.pop(case_id, None)
+                queued = self.wake_requests.get(case_id)
                 self.active.discard(case_id)
-                if not self.stop.is_set():
-                    if queued is not None:
+                try:
+                    if not self.stop.is_set() and queued is not None:
                         q_targets = (
                             None
                             if wake or queued["targets"] is None
@@ -417,8 +451,12 @@ class PreparationService:
                             ),
                             force_redraft_targets=queued["force_redraft"],
                         )
-                    elif wake:
+                    elif not self.stop.is_set() and wake:
                         self.start(case_id, self.cases.get(case_id)["version"])
+                finally:
+                    with self._publication_lock:
+                        self.wake_requested.discard(case_id)
+                        self.wake_requests.pop(case_id, None)
 
     def recover(self):
         with self.cases.connect() as conn:

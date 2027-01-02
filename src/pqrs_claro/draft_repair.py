@@ -3,6 +3,7 @@
 from pydantic import Field
 
 from .models import DomainError, StrictModel
+from .response_scope import RESPONSE_SCOPE_GUIDANCE
 
 
 class CitationRepairRejected(DomainError):
@@ -27,7 +28,7 @@ class CitationRepair(StrictModel):
     omitted_unit_paragraphs: list[OmittedUnitParagraph] = Field(default_factory=list, max_length=20)
 
 
-REPAIR_INSTRUCTIONS = """
+REPAIR_INSTRUCTIONS = RESPONSE_SCOPE_GUIDANCE + """
 ETAPA AJUSTAR CITAS Y ATRIBUCIÓN: corrige solo los párrafos cuyos índices aparecen
 en repair_targets, atendiendo a las observaciones concretas de repair_issues.
 Si se señaló answer_unit_omitted, incorpora en ese párrafo la unidad requerida y

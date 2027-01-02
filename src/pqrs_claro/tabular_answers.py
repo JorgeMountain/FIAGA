@@ -12,10 +12,11 @@ from concurrent.futures import ThreadPoolExecutor
 from .external_evidence import read_inventory
 from .field_review import field_review, matrix_coverage
 from .field_routing import BY_NAME
-from .secop_listing import _period, summary_text
+from .matrix_records import records_paragraphs, records_plan
+from .secop_listing import _period, inventory_scope_gap, summary_text
 from .secop_partial import _date_label, pesos
 from .source_scope import _plain_lexical_text
-from .tabular_report import build_report, choose_sheet, reference_counts
+from .tabular_report import build_report, choose_sheet, norm, reference_counts
 
 _LOG = logging.getLogger(__name__)
 _AUX = ThreadPoolExecutor(max_workers=2, thread_name_prefix="expediente-finanzas")
@@ -23,6 +24,69 @@ _PENDING = (
     "Conciliar la matriz y los expedientes con el inventario institucional, "
     "verificar las actuaciones del periodo y solicitar los comprobantes de tesorería."
 )
+_UNIT = re.compile(
+    r"\b(?:de|por) (?:la |el )?(?P<name>(?:facultad|instituto|escuela|centro|"
+    r"direccion|departamento|unidad|vicerrectoria|sede|seccional) [^,;:.!?]+?)"
+    r"(?=$|[,;:.!?]| (?:(?:en|durante|entre|de|del|para) (?:20\d\d|(?:el |los )?"
+    r"(?:ano|anos|periodo|vigencia|vigencias))|por (?:entidad|contraparte|ano)|"
+    r"suscritos|firmados|celebrados|que se)\b)"
+)
+_SCOPED = {"grouped", "records"}
+_FILTERS = re.compile(
+    r"\b(?:con (?!base en|el valor|su valor|la matriz)|ejecucion|ejecutados?|vigentes?|"
+    r"liquidacion|liquidados?|terminados?|suspendidos?|activos?|estado|cerrados?|"
+    r"como contratista|pagos?|giros?|por encima|superior(?:es)?|inferior(?:es)?|"
+    r"excepto|excluyendo|solo|unicamente|exclusivamente|que superen|cuyo|incluyendo solo|"
+    r"posterior(?:es)?|anterior(?:es)?|despues|antes|desde|hasta|a la fecha|"
+    r"semestre|trimestre|bimestre|mes(?:es)?|radicacion|recepcion|actualidad|"
+    r"enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|"
+    r"diciembre|por objeto|contraparte (?:es|sea|igual)|mas de|menos de)\b|[<>$=]"
+)
+
+
+def _unit_period(description):
+    text = " ".join(_plain_lexical_text(description).split())
+    units = {norm(m["name"]) for m in _UNIT.finditer(text)}
+    if len(units) != 1 or not re.search(r"\binteradministrativos\b", text):
+        return None
+    if not re.search(
+        r"\b(?:suscritos|firmados|celebrados|suscribieron|firmaron|celebraron|suscripcion|firma)\b",
+        text,
+    ):
+        return None
+    if not re.search(r"\b(?:cuantos|cantidad|numero|recuento|total de)\b", text):
+        return None
+    if _FILTERS.search(text):
+        return None
+    years = list(dict.fromkeys(re.findall(r"\b20\d{2}\b", text)))
+    if not years or len(years) > 2 or re.search(r"\d", re.sub(r"\b20\d{2}\b", "", text)):
+        return None
+    if len(years) == 2 and (
+        years[1] <= years[0] or (
+            int(years[1]) - int(years[0]) > 1
+            and not re.search(r"\b(?:entre 20\d\d y|20\d\d (?:a|al)) 20\d\d\b", text)
+        )
+    ):
+        return None
+    unit = units.pop()
+    if re.search(r"\b(?:facultad|escuela|instituto|sede|unidad|centro)\b", unit.split(" ", 1)[-1]):
+        return None
+    if len(unit.split()) < 2 or unit.endswith((" de", " en", " y")):
+        return None
+    return unit, years
+
+
+def _matrix_unit(request):
+    parsed = _unit_period(request.get("description") or "")
+    if not parsed:
+        return None
+    refs = request.get("source_refs") or []
+    if refs:
+        original = " ".join(r.get("quote") or "" for r in refs)
+        original = re.sub(r"^\s*\d+[.)]\s*", "", original).strip()
+        if _unit_period(original) != parsed:
+            return None
+    return parsed[0]
 
 
 def _hash(value):
@@ -32,8 +96,17 @@ def _hash(value):
 
 
 def _purpose(request):
+    if records_plan(request):
+        return "records"
     raw = " ".join(str(request.get(k) or "") for k in ("title", "description"))
     text = " ".join(_plain_lexical_text(raw).split())
+    unit = _matrix_unit(request)
+    if unit:
+        text = _UNIT.sub("", text)
+    elif _UNIT.search(text) or re.search(
+        r"\b(?:facultad(?:es)?|escuelas?|vicerrectorias?|seccional(?:es)?|sedes?)\b", text
+    ):
+        return None
     if not re.search(r"\b(?:convenios?|contratos?|interadministrativos?)\b", text):
         return None
     if re.search(
@@ -53,6 +126,8 @@ def _purpose(request):
         return None
     if not re.search(r"\b(?:valor total|cuantia|monto total|valor contractual)\b", text):
         return None
+    if unit:
+        return "grouped"
     if re.search(r"\b(?:listado|tabla|matriz|excel|columnas)\b", text):
         return "detail"
     if re.search(r"\b(?:total de|por ano|por vigencia|cuantos|discriminando|agrupados)\b", text):
@@ -120,6 +195,18 @@ def _period_plan(request):
     return dict(start=start.isoformat(), end=end.isoformat(), provisional=provisional)
 
 
+def scoped_plan(request):
+    """Recrear los criterios de la petición sin confiar en el filtro de una lectura anterior."""
+    purpose = _purpose(request)
+    if purpose == "records":
+        return {**records_plan(request), "mode": purpose}
+    if purpose == "grouped":
+        years = re.findall(r"\b20\d{2}\b", request.get("description") or "")
+        return dict(start=f"{min(years)}-01-01", end=f"{max(years)}-12-31",
+                    provisional=False, mode=purpose, unit=_matrix_unit(request))
+    return None
+
+
 def _summary(report, *, include_period=True, include_references=True):
     summary = {
         k: report[k]
@@ -148,6 +235,19 @@ def _summary(report, *, include_period=True, include_references=True):
         summary["period_process_count"] = period_process_count(report)
     if include_references:
         summary["references"] = reference_counts(report)[0]
+    if report.get("mode"):
+        summary.update(mode=report["mode"], exclusions=report["exclusions"])
+        if report["mode"] == "grouped":
+            summary["groups"] = report["groups"]
+        else:
+            cols = report["columns"]
+            keys = ("id", "party", "value", "date", "object", "status")
+            summary["columns"] = {k: cols[k] for k in keys}
+            summary["records"] = [
+                dict(excel_row_num=r["excel_row_num"],
+                     data={k: r["data"].get(k) for k in summary["columns"].values()})
+                for r in report["rows"]
+            ]
     return summary
 
 
@@ -160,8 +260,14 @@ def _attach(library, request, finding, input_sha, staged, purpose, reports=None,
     )
     if not allowed or not library.corpus.tabular_db.is_file():
         return finding
-    plan, payload = _listing(library, case_id, finding, staged)
-    plan = plan or _period_plan(request)
+    payload = None
+    if purpose in _SCOPED:
+        plan = scoped_plan(request)
+    else:
+        plan = None
+        if not inventory_scope_gap(request):
+            plan, payload = _listing(library, case_id, finding, staged)
+        plan = plan or _period_plan(request)
     if not plan:
         return finding
     scope = dict(case_id=case_id, allowed_collection_ids=allowed, input_sha=input_sha)
@@ -187,8 +293,13 @@ def _attach(library, request, finding, input_sha, staged, purpose, reports=None,
     if not report["totals"]["count"]:
         return finding
     did = report["doc_id"]
-    anchor = next(r for r in report["rows"] if not r["reason"])
-    cid = f"{did}:s{report['sheet_index']}:r{anchor['excel_row_num']}"
+    candidates = {
+        f"{did}:s{report['sheet_index']}:r{r['excel_row_num']}": r
+        for r in report["rows"] if not r["reason"]
+    }
+    prior = next((s for s in finding.get("supports", []) if s["chunk_id"] in candidates), None)
+    cid = prior["chunk_id"] if prior else next(iter(candidates))
+    anchor = candidates[cid]
     _, chunks = library.corpus.resolve_selected(
         [did], case_id, allowed, chunk_ids=[cid], verify_sha=True
     )
@@ -226,6 +337,12 @@ def _attach(library, request, finding, input_sha, staged, purpose, reports=None,
         "excel_row_num": anchor["excel_row_num"],
         "tabular_query": trace,
     }
+    if prior:
+        if (prior.get("needs_review") or prior.get("source_id") != did
+                or prior.get("sha256") != report["sha256"]
+                or prior.get("quote") != chunk.get("quote")):
+            return finding
+        locator.update(prior, tabular_query=trace)
     supports = [locator, *(s for s in finding.get("supports", []) if s["chunk_id"] != cid)]
     if len(supports) > 8:
         return {
@@ -236,7 +353,7 @@ def _attach(library, request, finding, input_sha, staged, purpose, reports=None,
             ],
         }
     message = (
-        f"Se revisaron {len(report['rows'])} filas de {report['filename']}, "
+        f"Se revisaron {report['all_rows']['count']} filas de {report['filename']}, "
         f"hoja {report['sheet_name']}."
     )
     coverage = matrix_coverage(request, report)
@@ -252,6 +369,13 @@ def _attach(library, request, finding, input_sha, staged, purpose, reports=None,
         reason_code="document_search",
         description=_PENDING + (" Revisar " + ", ".join(missing[:5]) + "." if missing else ""),
     )
+    if purpose in _SCOPED:
+        gap["description"] = (
+            "Comprobar el alcance de la matriz, las fechas y las cuantías pendientes antes "
+            "de certificar el total por contraparte."
+            if purpose == "grouped" else
+            "Verificar la ejecución en el periodo y los instrumentos sin inicio acreditado."
+        )
     result = {
         **finding,
         "tabular_result": summary,
@@ -336,7 +460,27 @@ def attach_tables(
     if not purpose or not getattr(library, "corpus", None) or finding.get("status") == "error":
         return finding
     try:
-        return _attach(library, request, finding, input_sha, staged, purpose, reports, sap_cache)
+        result = _attach(library, request, finding, input_sha, staged, purpose, reports, sap_cache)
+        if (purpose == "records" and "tabular_result" not in finding
+                and result.get("tabular_result")):
+            from .matrix_periods import check_periods
+
+            return check_periods(library, request, result, input_sha)
+        if (purpose == "grouped" and "tabular_result" not in finding
+                and result.get("tabular_result")):
+            from .matrix_checks import reconcile_grouping
+
+            # El último control es el de alcance genérico añadido por _attach.
+            # Sustituirlo por el residual concreto solo si se reprodujo el libro original.
+            before = {**result, "missing": finding.get("missing", [])}
+            verified = reconcile_grouping(
+                request, before,
+                lambda: report_for_attachment(library, request["case_id"], result["supports"][0],
+                                              staged=staged),
+            )
+            if verified is not before:
+                return verified
+        return result
     except (KeyError, ValueError, OSError, sqlite3.Error) as exc:
         _LOG.info("Consulta de matriz omitida (%s).", type(exc).__name__)
         return {
@@ -471,6 +615,46 @@ def _summary_lines(s):
     return " ".join(lines)
 
 
+def _grouped_paragraphs(s, cid):
+    from .tabular_export import _clean
+
+    totals = s["totals"]
+    included = totals["count"]
+    excluded = s["exclusions"]
+    lines = [
+        f"En la hoja {s['sheet_name']} se identificaron {included} filas de la dependencia "
+        f"{s['unit']} con referencia, contraparte y fecha de suscripción entre el "
+        f"{_date_label(s['start'])} y el {_date_label(s['end'])}. "
+        f"Corresponden a {s['references']['parties']} denominaciones de contraparte. "
+        f"Solo se suman las cuantías informadas ({_amounts(totals)})."
+    ]
+    entries = []
+    for group in s["groups"]:
+        count = group["count"]
+        label = "fila" if count == 1 else "filas"
+        ref = ", ".join(str(n) for n in group["excel_rows"][:8])
+        if count > 8:
+            ref += " y otras del desglose"
+        entries.append(
+            f"{group['year']} · {_clean(group['party'])} ({label} {ref}) · {_amounts(group)}"
+        )
+    if len(entries) <= 60:
+        for start in range(0, len(entries), 4):
+            lines.append(". ".join(entries[start:start + 4]) + ".")
+    else:
+        lines.append("El desglose por año, contraparte y fila se prepara en la matriz anexa.")
+    unique = sum(excluded.get(k, 0) for k in ("unidentified", "duplicate", "conflict"))
+    outside = excluded.get("earlier", 0) + excluded.get("later", 0)
+    lines.append(
+        f"Se excluyeron {outside} filas con firma fuera del periodo, "
+        f"{excluded.get('undated', 0)} sin fecha verificable y {unique} por identificación "
+        f"insuficiente, contradictoria o repetida. En {included - totals['value_count']} "
+        "filas incluidas falta una cuantía verificable. El subtotal es parcial. "
+        "Queda pendiente comprobar la modalidad de cada instrumento y la cobertura de la matriz."
+    )
+    return [dict(text=text, cited_chunk_ids=[cid]) for text in lines]
+
+
 def table_paragraphs(finding):
     s = finding.get("tabular_result")
     if not s:
@@ -486,6 +670,16 @@ def table_paragraphs(finding):
         return []
     plan = trace["plan"]
     cid = anchor["chunk_id"]
+    if s.get("mode") or plan.get("mode"):
+        if s.get("mode") != plan.get("mode") or plan.get("mode") != trace.get("purpose"):
+            return []
+        if s["mode"] == "grouped":
+            return _grouped_paragraphs(s, cid)
+        if s["mode"] == "records":
+            from .contrast_records import matrix_conflicts
+
+            return records_paragraphs(s, cid, disputed=matrix_conflicts(finding))
+        return []
     unit = s.get("unit") or ""
     origin = (
         f"La matriz de la {unit}"
@@ -638,6 +832,11 @@ def report_for_attachment(library, case_id, support, *, staged=()):
     payload = _report_inventory(library, case_id, plan, staged)
     with UnifiedRetriever(library.corpus.corpus_dir) as engine:
         report = build_report(engine, plan, scope, payload)
+    if plan.get("mode") and not any(
+        support["chunk_id"] == f"{report['doc_id']}:s{report['sheet_index']}:r{r['excel_row_num']}"
+        for r in report["rows"]
+    ):
+        raise ValueError("La fila de referencia no pertenece al alcance solicitado.")
     if "coverage_3b" in trace:
         from .matrix_fields import coverage as breakdown
 

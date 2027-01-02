@@ -1,5 +1,5 @@
 import {esc} from './views.js';
-import {documentTarget} from './document-decision.js';
+import {documentTarget,pendingSupports} from './document-decision.js';
 
 function plainText(value){
   return String(value||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
@@ -140,7 +140,7 @@ export function quickConfirmSupport(row,finding,p,selectedChunk=null){
     }
     return {mode:'provenance_reviewed',source:target};
   }
-  const available=row.available_supports||[];
+  const available=pendingSupports(row,p);
   const usable=p.kind==='document'?available.filter(s=>s.role==='document'):available;
   if(!usable.length)return null;
   const findingChunkIds=new Set((finding?.supports||[]).map(s=>s.chunk_id).filter(Boolean));

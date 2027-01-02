@@ -59,6 +59,7 @@ test('el detalle se retira al cambiar de petición, caducar las fuentes o perder
 
 test('una segunda búsqueda sin matriz conserva el estado de la primera evaluación',()=>{
   for (const [status, expected] of [['failed',/No se completó/],['retained',/Se conservó/],
+    ['no_new_evidence',/Sin evidencia nueva sobre el ejercicio del cargo/],
     ['no_new_candidates',/Sin nuevos fragmentos/]]) {
     const html = fieldCoverageNote({second_search:{status,added_candidates:0,added_supports:9}});
     assert.match(html,expected);

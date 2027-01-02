@@ -10,6 +10,7 @@ import sqlite3
 import time
 import uuid
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import closing
 from functools import lru_cache
 from pathlib import Path
@@ -18,6 +19,11 @@ from threading import Lock
 import numpy as np
 
 _LOAD_LOCK = Lock()
+# El carril vectorial ya se ejecuta en el grupo de carriles. Usar trabajadores
+# de cálculo independientes y compartidos evita esperas circulares entre peticiones.
+_WORKERS = 4
+_VECTOR_POOL = ThreadPoolExecutor(max_workers=_WORKERS, thread_name_prefix="unified-dot")
+_PARALLEL_MIN_ROWS = 65_536
 REPO = "minishlab/potion-multilingual-128M"
 REVISION = "73908c3438cf03b6a01bcb9611d62b23d0726f08"
 ARTIFACTS = {
@@ -516,6 +522,49 @@ def _ranges(groups, allowed, lanes):
         yield start, end
 
 
+def _score_parts(ranges, count):
+    """Repartir solo filas autorizadas, incluso si hay huecos entre grupos."""
+    capacity = (count + _WORKERS - 1) // _WORKERS
+    remaining = capacity
+    part = []
+    for start, end in ranges:
+        while start < end:
+            stop = min(end, start + remaining)
+            part.append((start, stop))
+            remaining -= stop - start
+            start = stop
+            if not remaining:
+                yield part
+                part = []
+                remaining = capacity
+    if part:
+        yield part
+
+
+def _score_rows(matrix, vector, scores, ranges):
+    for start, end in ranges:
+        np.einsum("ij,j->i", matrix[start:end], vector, out=scores[start:end])
+
+
+def _score_allowed(matrix, vector, scores, ranges, *, parallel):
+    ranges = list(ranges)
+    count = sum(end - start for start, end in ranges)
+    if not parallel or count < _PARALLEL_MIN_ROWS:
+        _score_rows(matrix, vector, scores, ranges)
+    else:
+        # Los intervalos de _ranges son disjuntos. No cambiar el producto ni
+        # combinar sumas parciales de una fila. La selección sigue siendo global.
+        tasks = []
+        try:
+            for part in _score_parts(ranges, count):
+                tasks.append(_VECTOR_POOL.submit(_score_rows, matrix, vector, scores, part))
+        finally:
+            wait(tasks)
+        for task in tasks:
+            task.result()
+    return count
+
+
 def _best(scores, limit):
     """Orden estable incluso ante muchos pasajes idénticos en la frontera del top k."""
     if limit >= len(scores):
@@ -656,9 +705,10 @@ def preload_index(corpus_dir, cache_dir):
 class CorpusVectorSearch:
     """Coseno exacto. Las matrices se comparten, los permisos son de cada consulta."""
 
-    def __init__(self, corpus_dir, cache_dir=None):
+    def __init__(self, corpus_dir, cache_dir=None, *, parallel=True):
         self.folder = Path(corpus_dir)
         self.cache_dir = cache_dir
+        self.parallel = parallel
         self.diagnostics = {"status": "pending"}
 
     @property
@@ -683,10 +733,9 @@ class CorpusVectorSearch:
                 encoder = _encoder(*signature[4:])
             vector = _encode_batch(encoder, [query])[0]
             scores = np.zeros(len(matrix), dtype=np.float32)
-            eligible = 0
-            for start, end in _ranges(groups, allowed_ids, lanes):
-                np.einsum("ij,j->i", matrix[start:end], vector, out=scores[start:end])
-                eligible += end - start
+            eligible = _score_allowed(
+                matrix, vector, scores, _ranges(groups, allowed_ids, lanes), parallel=self.parallel
+            )
             boosted = {}
             if "tabular" in lanes and eligible:
                 with _LOAD_LOCK:

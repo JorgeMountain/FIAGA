@@ -13,14 +13,16 @@ from .external_connectors import (
     _RE_SECOP_CONTRACT,
     _RE_SECOP_PROCESS,
     _RE_YEAR,
+    UDEA_NIT,
     _strip_contacts,
 )
 from .external_evidence import stage_record
-from .secop_listing import listing_query
+from .secop_citations import cite_receipt_ids
+from .secop_listing import inventory_scope_gap, listing_query, matrix_only
 from .secop_lookup import SecopLookups
 from .secop_review import ReviewJobs
 from .source_library import make_chunks
-from .source_scope import _plain_lexical_text
+from .source_scope import _plain_lexical_text, source_in_scope
 
 # Solo identificadores o vocabulario contractual acotado. Nunca se envía el escrito,
 # el texto de una cláusula, una respuesta libre del modelo ni el nombre del ciudadano.
@@ -319,6 +321,75 @@ def is_constancia(row):
     return bool(row.get("case_id") and row.get("filename", "").startswith("SECOP_II_"))
 
 
+def _project_hint(request, finding, logs):
+    """Tras una búsqueda fallida, dos originales pueden sugerir un ID, nunca probar el cruce."""
+    from .claim_grounding import _passages
+    from .retrieval_local import _identifiers
+
+    if len(logs) != 1 or logs[0].get("status") != "not_found":
+        return None
+    reference = logs[0]["query"]
+    project = _identifiers(reference).get("project_code")
+    if not project or len(project) != 1:
+        return None
+    original = "\n".join(r.get("quote") or "" for r in request.get("source_refs", []))
+    raw = _strip_contacts(original.strip() or request.get("description", ""))
+    if (_identifiers(raw).get("project_code") != project or _references(raw) != [reference]
+            or contract_ids(raw) or _excluded(_plain_lexical_text(raw))):
+        return None
+    sources = {}
+    for row in finding.get("supports", []):
+        meta = row.get("retrieval_metadata") or {}
+        if (row.get("category") not in {"historical_attachment", "case_evidence"}
+                or not source_in_scope(request, row) or is_constancia(row)
+                or not row.get("is_latest") or "superseded" in (
+                    row.get("validity"), meta.get("catalog_validity"))
+                or row.get("needs_review") or row.get("sheet_name") or row.get("tabular_query")
+                or meta.get("lane") == "tabular" or meta.get("sheet_name")
+                or meta.get("review_only") or meta.get("partial_extract") or meta.get("row_example")
+                or not re.fullmatch("[a-f0-9]{64}", row.get("sha256") or "")):
+            continue
+        sources[row["chunk_id"]] = row
+    # El lector puede citar el ID una sola vez y omitirlo al describir el
+    # otro documento. Para buscar (nunca para acreditar) admitir corroboración
+    # por título y cuerpo del segundo original en el mismo alcance autorizado.
+    cited = {
+        key: set(matches) for key, passage in _passages(finding, sources)
+        if passage["use"] == "attributed_content"
+        and (matches := contract_ids(_strip_contacts(passage["text"])))
+    }
+    ids, documents, hashes, agencies = set(), set(), set(), {}
+    has_citation = False
+    for key, row in sources.items():
+        title = _identifiers(_strip_contacts(row.get("title", "")))
+        if title.get("project_code") != project:
+            continue
+        quote = _strip_contacts(row["quote"])
+        linked = _identifiers(quote)
+        if linked.get("project_code", project) != project:
+            return None
+        ids.update(linked.get("secop_id", ()))
+        ids.update(title.get("secop_id", ()))
+        if len(ids) > 1:
+            return None
+        document = row.get("document_id") or row["source_id"]
+        agencies.setdefault(document, set()).update(_agencies(quote))
+        body = linked.get("secop_id")
+        if not body:
+            continue
+        if cited.get(key) == body:
+            has_citation = True
+        elif (row["category"] != "historical_attachment" or title.get("secop_id") != body
+              or set(contract_ids(quote)) != body):
+            continue
+        documents.add(document)
+        hashes.add(row["sha256"])
+    if (has_citation and len(ids) == 1 and len(documents) >= 2 and len(hashes) >= 2
+            and _agencies(raw) <= set().union(*(agencies[d] for d in documents))):
+        return ids.pop()
+    return None
+
+
 def _discard_withdrawn(finding, withdrawn):
     """Una pista posterior puede invalidar el enlace aceptado durante la primera lectura."""
     result = dict(finding)
@@ -383,13 +454,20 @@ class AutomaticSecop:
         # Peticiones con el mismo filtro comparten páginas. Si una pide los nombres
         # publicados, el anexo común los incluye sin duplicar la consulta.
         plans = {r["id"]: _inventory({**r, "secop_received_date": received_date}) for r in requests}
-        named = {p for p in plans.values() if p and p.public_roles}
+        self._scope_gaps = {
+            rid: gap
+            for rid, plan in plans.items()
+            if plan and (gap := inventory_scope_gap(self._requests[rid]))
+        }
+        named = {
+            p for rid, p in plans.items() if p and p.public_roles and rid not in self._scope_gaps
+        }
         for request in requests:
             rid = request["id"]
             inventory = plans[rid]
             if inventory:
-                if replace(inventory, public_roles=True) in named:
-                    inventory = replace(inventory, public_roles=True)
+                roles = replace(inventory, public_roles=True) in named
+                inventory = replace(inventory, public_roles=roles)
                 self._inventories.add(rid)
                 handle = self._pool.submit(inventory.label, listing=inventory)
                 self._operations.setdefault(handle.key, uuid4().hex)
@@ -398,8 +476,11 @@ class AutomaticSecop:
             for query, scope, reason in criteria(request):
                 self._submit(request["id"], query, scope, reason)
 
+        # La clasificación de tipos contractuales no determina pertenencia a una unidad,
+        # contraparte o matriz. Evitar esa lectura de IA para los puntos incompatibles.
+        eligible = [r for r in requests if r["id"] not in self._scope_gaps]
         self._reviews = ReviewJobs(
-            self._pool, self._handles, requests, assessor, connector, library, case_id
+            self._pool, self._handles, eligible, assessor, connector, library, case_id
         )
 
     def _submit(self, rid, query, scope, reason):
@@ -468,9 +549,15 @@ class AutomaticSecop:
             and s.get("category") not in {"historical_petition", "historical_response"}
             and not s.get("needs_review")
         ]
-        if not needs_check and not (_CONTRACT.search(text) and _FACT.search(text)):
-            return []
         before = len(self._handles[rid])
+        hint = _project_hint(request, finding, self._logs.get(rid, []))
+        if hint:
+            with self._lock:
+                # Un código de proyecto no identifica inequívocamente un contrato.
+                self._links[rid].setdefault(hint, set()).add("candidate")
+                self._submit(rid, hint, "", "ID localizado en dos documentos del proyecto")
+        if not needs_check and not (_CONTRACT.search(text) and _FACT.search(text)):
+            return self.enrich(request, []) if hint else []
         self.discover(request, supports)
         if not _references(raw):
             # Aceptar un ID solo si aparece en un soporte seleccionado por el lector
@@ -516,9 +603,26 @@ class AutomaticSecop:
             return candidates
         logs, rows = [], []
         for handle, reason in list(self._handles[rid].values()):
-            result = self._reviews.result(handle, rid)
-            record = result.pop("record")
+            gap = self._scope_gaps.get(rid) if handle.listing else None
+            result = self._pool.result(handle) if gap else self._reviews.result(handle, rid)
+            record = result.pop("record", None)
             result.update(reason=reason, operation_id=self._operations[handle.key])
+            if gap:
+                # Conservar la consulta y sus tiempos. Ni el lector ni la interfaz deben
+                # recibir totales o un Excel de alcance distinto, incluso si otro punto
+                # de esta preparación sí puede utilizar la misma consulta.
+                record = None
+                result["listing"] = dict(
+                    nit=UDEA_NIT,
+                    start=str(handle.listing.start),
+                    end=str(handle.listing.end),
+                    provisional=handle.listing.provisional,
+                    scope="Consulta institucional por NIT",
+                )
+                result["candidates"] = []
+                if result["status"] in {"verified", "not_found"}:
+                    result.update(status="ambiguous", message=gap)
+                result.pop("incomplete", None)
             if record and not handle.listing and self._ambiguous(rid, handle.query, record):
                 result.update(
                     status="ambiguous",
@@ -593,6 +697,11 @@ class AutomaticSecop:
         if not logs:
             return finding
         with self._lock:
+            items = {
+                entry["query"]: self._items[entry["query"]]
+                for entry in logs if entry["status"] == "verified" and entry["query"] in self._items
+                and not entry.get("listing") and not entry.get("incomplete")
+            }
             withdrawn = {
                 self._items[entry["query"]].source["id"]
                 for entry in logs
@@ -626,7 +735,9 @@ class AutomaticSecop:
         unresolved = [
             log
             for log in logs
-            if (log["status"] != "verified" or log.get("incomplete")) and not log.get("refined")
+            if (log["status"] != "verified" or log.get("incomplete"))
+            and not log.get("refined")
+            and not (log.get("listing") and rid in self._scope_gaps and matrix_only(request))
         ]
         messages = list(dict.fromkeys(log["message"] for log in unresolved))
         if rid not in self._inventories and _LIST.search(
@@ -645,7 +756,7 @@ class AutomaticSecop:
             result["missing"] = [*result.get("missing", []), gap]
             if result.get("checks"):
                 result["checks"] = [*result["checks"], gap]
-        return result
+        return cite_receipt_ids(request, result, items, self._direct[rid])
 
     def refresh_unchanged(self, request, previous):
         """Reutilizar la lectura únicamente después de cotejar todos los ID en línea."""

@@ -15,11 +15,13 @@ Invariantes obligatorios:
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import sqlite3
 from collections import Counter
 from collections.abc import Iterable
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +30,7 @@ from .corpus_tabular import open_tabular_store
 from .corpus_text import open_corpus_text
 from .generation_cache import Versions
 from .models import DomainError
+from .text_trust import attach_review_metadata, localized_clean_pages
 from .unified_retriever import _map_doc_to_fiaga_category, _stable_files
 
 _RE_TEXT_CHUNK = re.compile(r"^(doc_[0-9a-f]+):(\d+):(\d+):(\d+)$")
@@ -50,11 +53,66 @@ def _sha256_path(path: Path) -> str:
     return h.hexdigest()
 
 
+def _relative_original(base: Path, relative: str) -> Path:
+    """El catálogo asocia un original a una raíz, nunca a una ruta arbitraria."""
+    suffix = Path(relative)
+    root = base.resolve()
+    if suffix.anchor or ".." in suffix.parts:
+        raise DomainError("Ruta de original inválida en el catálogo.")
+    path = (root / suffix).resolve()
+    if not path.is_relative_to(root):
+        raise DomainError("El original está fuera del repositorio autorizado.")
+    return path
+
+
+def _check_library_version(root: Path, rec: dict) -> dict[str, Any]:
+    """Reconciliar el identificador inmutable doc_* con la edición de la biblioteca."""
+    relative = Path(rec["storage_path"])
+    parts = relative.parts
+    if (
+        len(parts) != 3
+        or parts[0] != "library"
+        or parts[2] != "original" + rec["ext"]
+        or rec["external_id"] != f"biblioteca:{parts[1]}"
+    ):
+        raise DomainError("La ruta no corresponde a la fuente de la biblioteca.")
+    db = _relative_original(root, "biblioteca.sqlite")
+    try:
+        tags = json.loads(rec["source_tags_json"])
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+            row = conn.execute(
+                """SELECT s.document_id, s.version, s.body FROM sources s
+                   WHERE s.id=? AND s.version=(SELECT max(version) FROM sources
+                                              WHERE document_id=s.document_id)""",
+                (parts[1],),
+            ).fetchone()
+        body = json.loads(row[2]) if row else None
+    except (sqlite3.Error, TypeError, ValueError) as exc:
+        raise DomainError("No se pudo comprobar la edición de la biblioteca.") from exc
+    if (
+        not isinstance(tags, dict)
+        or not isinstance(body, dict)
+        or (row[0], row[1]) != (tags.get("document_id"), tags.get("version"))
+        or body.get("id") != parts[1]
+        or body.get("sha256") != rec["sha256"]
+        or body.get("document_id") != row[0]
+        or body.get("version") != row[1]
+        or body.get("case_id") != rec["case_id"]
+        or (body.get("collection_id") or "normativa-biblioteca") != rec["collection_id"]
+        or body.get("validity") in {"superseded", "repealed"}
+        or body.get("review_status") == "rejected"
+        or body.get("is_latest") is False
+    ):
+        raise DomainError("Fuente, permisos o edición distintos en la biblioteca de originales.")
+    return body
+
+
 class UnifiedCorpusBridge:
     """Adaptador de solo lectura sobre el directorio del corpus unificado en disco."""
 
-    def __init__(self, corpus_dir: Path) -> None:
+    def __init__(self, corpus_dir: Path, *, library_data_dir: Path | None = None) -> None:
         self.corpus_dir = Path(corpus_dir)
+        self.library_data_dir = Path(library_data_dir) if library_data_dir is not None else None
         self.master_db = self.corpus_dir / "corpus_master.sqlite"
         self.text_db = self.corpus_dir / "corpus_text.sqlite"
         self.tabular_db = self.corpus_dir / "tabular_store.sqlite"
@@ -97,6 +155,15 @@ class UnifiedCorpusBridge:
             if path.is_file():
                 st = path.stat()
                 files[key] = {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
+                # Una escritura confirmada en WAL puede ser visible sin haber
+                # modificado todavía el archivo principal. Ignorar WAL vacíos.
+                try:
+                    wal = Path(f"{path}-wal").stat()
+                except FileNotFoundError:
+                    pass
+                else:
+                    if wal.st_size:
+                        files[key]["wal"] = {"size": wal.st_size, "mtime_ns": wal.st_mtime_ns}
             else:
                 files[key] = None
 
@@ -343,7 +410,7 @@ class UnifiedCorpusBridge:
                    d.needs_review, d.extracted_at, d.created_at,
                    l.collection_id, l.logical_path, l.storage_path, l.original_filename,
                    r.base_path, r.root_id, r.connector_type, r.is_readonly, r.config_json,
-                   l.source_tags_json, d.doc_date
+                   l.source_tags_json, l.external_id, d.doc_date
             FROM documents d
             JOIN document_locations l ON l.doc_id = d.doc_id AND l.is_active = 1
             LEFT JOIN storage_roots r ON r.root_id = l.root_id
@@ -361,7 +428,12 @@ class UnifiedCorpusBridge:
         ).fetchone()
         from .financial_access import in_scope
 
-        return dict(row) if row and in_scope(m_conn, row) else None
+        if not (row and in_scope(m_conn, row)):
+            return None
+        rec = dict(row)
+        if rec.get("needs_review"):
+            attach_review_metadata(m_conn, {rec["doc_id"]: rec})
+        return rec
 
     @staticmethod
     def _to_source_body(
@@ -504,6 +576,7 @@ class UnifiedCorpusBridge:
         elif self.text_db.is_file():
             tx_conn = open_corpus_text(self.text_db, readonly=True)
             try:
+                clean_pages = localized_clean_pages(tx_conn, {source_id: rec})
                 p_rows = tx_conn.execute(
                     """
                     SELECT page_no, method, needs_review, literal_text
@@ -514,17 +587,48 @@ class UnifiedCorpusBridge:
                     (source_id,),
                 ).fetchall()
                 for p in p_rows:
+                    p_method = p["method"] if p["method"] in {"native", "ocr"} else "native"
+                    page_no = int(p["page_no"])
+                    page_clean = (source_id, page_no) in clean_pages and p_method == "native"
                     pages.append(
                         {
-                            "number": int(p["page_no"]),
+                            "number": page_no,
                             "text": p["literal_text"],
-                            "method": p["method"] if p["method"] in {"native", "ocr"} else "native",
-                            "needs_review": bool(p["needs_review"] or source["needs_review"]),
+                            "method": p_method,
+                            "needs_review": (
+                                False
+                                if page_clean
+                                else bool(p["needs_review"] or source["needs_review"])
+                            ),
                         }
                     )
             finally:
                 tx_conn.close()
         return {"source": source, "pages": pages}
+
+    def _original_path(self, rec: dict, *, verify_sha: bool) -> Path:
+        if not rec.get("base_path") or not rec.get("storage_path"):
+            raise DomainError(
+                "El original de esta fuente es solo referencial (sin copia local en disco)."
+            )
+        root = Path(rec["base_path"])
+        path = _relative_original(root, rec["storage_path"])
+        if rec["connector_type"] == "biblioteca_sqlite":
+            # Tras trasladar un índice, solo la biblioteca declarada puede suplir
+            # una ausencia. Nunca ocultar un fichero existente con otra huella.
+            if self.library_data_dir is not None and not path.exists():
+                root = self.library_data_dir
+                path = _relative_original(root, rec["storage_path"])
+            _check_library_version(root, rec)
+        if not os.path.isfile(_win_long(path)):
+            raise DomainError(
+                "Falta el original de esta fuente en el repositorio local. Restaura su copia."
+            )
+        if verify_sha and _sha256_path(path) != rec["sha256"]:
+            raise DomainError(
+                "El original en disco cambió respecto al catálogo del corpus unificado."
+            )
+        return path
 
     def original(
         self,
@@ -533,6 +637,7 @@ class UnifiedCorpusBridge:
         allowed_collections: Iterable[str] | None = None,
         *,
         verify_sha: bool = True,
+        candidate: dict | None = None,
     ) -> Path:
         """Resuelve la ruta original en disco del corpus y verifica su SHA-256."""
         if not self.master_db.is_file():
@@ -544,29 +649,25 @@ class UnifiedCorpusBridge:
                 source_id,
                 case_id=case_id,
                 allowed_collections=allowed_collections,
-                allow_superseded=True,
+                allow_superseded=candidate is None,
             )
             if rec is None:
                 raise KeyError("Fuente no encontrada en este expediente.")
         finally:
             m_conn.close()
 
-        base_path = rec.get("base_path")
-        storage_path = rec.get("storage_path")
-        if not base_path or not storage_path:
-            raise DomainError(
-                "El original de esta fuente es solo referencial (sin copia local en disco)."
-            )
-        path = Path(base_path) / storage_path
-        if not os.path.isfile(_win_long(path)):
-            raise DomainError(
-                "Falta el original de esta fuente en el repositorio local. Restaura su copia."
-            )
-        if verify_sha and _sha256_path(path) != rec["sha256"]:
-            raise DomainError(
-                "El original en disco cambió respecto al catálogo del corpus unificado."
-            )
-        return path
+        if candidate is not None:
+            source = self._to_source_body(rec, current_case_id=case_id)
+            if (
+                candidate.get("source_id") != source_id
+                or rec["extract_status"] not in {"ready", "partial"}
+                or rec["catalog_validity"] == "repealed"
+                or any(candidate.get(k) != source.get(k) for k in (
+                    "document_id", "version", "sha256", "collection_id", "case_id"
+                ))
+            ):
+                raise DomainError("El cotejo no corresponde a esta versión de la fuente.")
+        return self._original_path(rec, verify_sha=verify_sha)
 
     def resolve_selected(
         self,
@@ -608,12 +709,10 @@ class UnifiedCorpusBridge:
         if verify_sha:
             for rec in records.values():
                 base_path, storage_path = rec.get("base_path"), rec.get("storage_path")
-                if base_path and storage_path:
-                    path = Path(base_path) / storage_path
-                    if not os.path.isfile(_win_long(path)) or _sha256_path(path) != rec["sha256"]:
-                        raise DomainError(
-                            "Un original del corpus unificado cambió o falta en disco."
-                        )
+                # El conector de biblioteca exige binario. Solo otros conectores
+                # pueden aportar registros referenciales sin una copia local.
+                if rec["connector_type"] == "biblioteca_sqlite" or (base_path and storage_path):
+                    self._original_path(rec, verify_sha=True)
 
         sources_out = [
             self._to_source_body(records[sid], current_case_id=case_id) for sid in wanted
@@ -636,6 +735,9 @@ class UnifiedCorpusBridge:
         if text_docs and self.text_db.is_file():
             tx_conn = open_corpus_text(self.text_db, readonly=True)
             try:
+                clean_pages = localized_clean_pages(
+                    tx_conn, {sid: records[sid] for sid in text_docs}
+                )
                 for sid in text_docs:
                     src = source_by_id[sid]
                     explicit = wanted_chunks_by_doc.get(sid)
@@ -660,10 +762,13 @@ class UnifiedCorpusBridge:
                                     if prow["method"] in {"native", "ocr"}
                                     else "native"
                                 )
+                                page_clean = (sid, page_no) in clean_pages and p_method == "native"
                                 page_cache[page_no] = (
                                     prow["literal_text"].splitlines(),
                                     p_method,
-                                    bool(prow["needs_review"]),
+                                    False
+                                    if page_clean
+                                    else bool(prow["needs_review"] or src["needs_review"]),
                                 )
                             lines, method, needs_rev = page_cache[page_no]
                             if not (1 <= l_start <= l_end <= len(lines)):
@@ -682,7 +787,12 @@ class UnifiedCorpusBridge:
                                     "line_end": l_end,
                                     "quote": quote,
                                     "method": method,
-                                    "needs_review": bool(needs_rev or src["needs_review"]),
+                                    "needs_review": needs_rev,
+                                    **(
+                                        {"document_needs_review": True}
+                                        if src["needs_review"] and not needs_rev
+                                        else {}
+                                    ),
                                 }
                             )
                     else:
@@ -704,24 +814,36 @@ class UnifiedCorpusBridge:
                             if not (1 <= l_start <= l_end <= len(lines)):
                                 continue
                             quote = "\n".join(lines[l_start - 1 : l_end])
-                            cid = f"{sid}:{r['page_no']}:{l_start}:{l_end}"
+                            page_no = int(r["page_no"])
+                            cid = f"{sid}:{page_no}:{l_start}:{l_end}"
                             if not quote.strip() or cid in seen_chunk_ids:
                                 continue
                             seen_chunk_ids.add(cid)
                             r_method = (
                                 r["method"] if r["method"] in {"native", "ocr"} else "native"
                             )
+                            page_clean = (sid, page_no) in clean_pages and r_method == "native"
+                            needs_rev = (
+                                False
+                                if page_clean
+                                else bool(r["needs_review"] or src["needs_review"])
+                            )
                             chunks_out.append(
                                 {
                                     **src,
                                     "source_id": sid,
                                     "chunk_id": cid,
-                                    "page": int(r["page_no"]),
+                                    "page": page_no,
                                     "line_start": l_start,
                                     "line_end": l_end,
                                     "quote": quote,
                                     "method": r_method,
-                                    "needs_review": bool(r["needs_review"] or src["needs_review"]),
+                                    "needs_review": needs_rev,
+                                    **(
+                                        {"document_needs_review": True}
+                                        if src["needs_review"] and not needs_rev
+                                        else {}
+                                    ),
                                 }
                             )
             finally:

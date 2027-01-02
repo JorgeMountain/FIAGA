@@ -53,6 +53,10 @@ Cuando están disponibles las bases del [corpus unificado](docs/arquitectura/ARQ
 
 Al preparar una respuesta, FIAGA [consulta automáticamente SECOP II](docs/integraciones/SECOP_AUTOMATICO.md) cuando la petición o la evidencia lo requiere. El seguimiento de cada consulta aparece en Fuentes. Una referencia ambigua queda pendiente de verificación.
 
+En **Fuentes y redacción**, el **Mapa documental del expediente** permite cotejar los anexos de la petición con los adjuntos vigentes. Distingue referencias explícitas y coincidencias temáticas. Si una comunicación niega un consecutivo que figura en otro encabezado o notificación, la alerta enlaza las páginas y señala las líneas para revisión humana. El gestor debe comprobar la identidad de los oficios antes de usar esa información. El mapa no modifica citas, respuestas ni pendientes. Un anexo sin vincular puede estar disponible con otro nombre.
+
+Al revisar los pendientes, FIAGA distingue entre facilitar el acceso a un servicio, hacer una inspección interna y entregar documentos. Si se piden varias actuaciones, conserva las obligaciones de cada una. Una entrega condicionada requiere comprobar la condición. Cuando cada inciso ya tiene una comprobación específica abierta, FIAGA conserva esas tareas y registra por qué omite el aviso genérico de búsqueda. La consolidación no cierra el trámite.
+
 El [gestor de anexos](docs/flujos/GESTOR_ANEXOS.md) propone originales, inventarios SECOP II para entrega, cuadros de evidencia e informes comparativos por punto. El administrador revisa la selección antes de descargar el oficio y sus anexos numerados en un ZIP.
 
 
@@ -156,9 +160,12 @@ En el entorno de práctica, separa el directorio de datos y el del corpus. Revis
 
 | Ajuste | Comportamiento |
 | --- | --- |
-| `PQRS_CLARO_SOURCE_SERVICE_TIER` | El lector de fuentes usa `fast` de forma predeterminada. El valor `default` selecciona el nivel habitual del proveedor. |
+| `PQRS_CLARO_SOURCE_SERVICE_TIER` | El lector de fuentes, la clasificación de fichas SECOP y la sugerencia de responsables usan `fast` de forma predeterminada. El valor `default` selecciona el nivel habitual del proveedor. |
+| `PQRS_CLARO_GENERAL_SERVICE_TIER` | El ingreso, la planificación y reordenación de la búsqueda, el cotejo visual, la redacción, la revisión y la integración usan `default`. Para pedir el nivel prioritario se debe indicar `fast`. |
+| `PQRS_CLARO_FAST_MODEL` | Modelo opcional para clasificación de peticiones con OpenAI, planificación y reordenación de resultados, cotejo visual de OCR y clasificación de fichas SECOP. En blanco utiliza el modelo principal. |
+| `PQRS_CLARO_AUXILIARY_REASONING_EFFORT` | En esas cinco tareas, `default` conserva el esfuerzo habitual del modelo. Solo el valor explícito `low` lo reduce. Cambiar el modelo o el nivel de servicio por separado mantiene el esfuerzo configurado. |
 | `PQRS_CLARO_SOURCE_CONCURRENCY` | El lector puede evaluar hasta cinco peticiones en paralelo. La recuperación local busca pasajes de una petición a la vez. |
-| `PQRS_CLARO_DRAFT_CONCURRENCY` | La redacción trabaja con tres peticiones en paralelo por defecto. |
+| `PQRS_CLARO_DRAFT_CONCURRENCY` | La redacción trabaja con tres peticiones en paralelo por defecto. La integración de aportes usa el mismo límite con un máximo de tres puntos distintos. Agrupa todos los aportes de un punto y conserva los resultados ya verificados si hay un reintento. |
 | `PQRS_CLARO_SOCRATA_APP_TOKEN` | Token opcional de datos.gov.co para el servidor. La consulta automática también funciona sin configurarlo. |
 
 Los valores de la sesión de PowerShell tienen prioridad sobre `.env.local`. Después de reiniciar, puedes consultar los límites efectivos en `GET /api/config`. Para abrir una segunda instancia con expedientes independientes, elige **otro directorio de datos y otro puerto** desde la raíz del proyecto.

@@ -8,7 +8,18 @@ from dotenv import dotenv_values
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_SOURCE_SERVICE_TIER = "fast"
+DEFAULT_GENERAL_SERVICE_TIER = "default"
 MAX_SOURCE_CONCURRENCY = 5
+
+
+def provider_options(service_tier: str | None, effort: str | None = None) -> dict:
+    """El nivel de servicio y el esfuerzo de razonamiento son independientes."""
+    options = {}
+    if service_tier and service_tier != "default":
+        options["service_tier"] = service_tier
+    if effort:
+        options["reasoning"] = {"effort": effort}
+    return options
 
 
 @dataclass(frozen=True)
@@ -32,16 +43,38 @@ class Settings:
     corpus_dir: Path | None = None
     retrieval_mode: str = "auto"
     unified_vectors: bool = True
+    unified_parallel_fts: bool = field(default=True, kw_only=True)
+    unified_parallel_vectors: bool = field(default=True, kw_only=True)
+    unified_evidence_refinement: bool = field(default=False, kw_only=True)
     unified_ai_planner: bool = True
     unified_ai_reranker: bool = True
     ocr_vision_verify: bool = False
+    ocr_vision_max_pages: int = field(default=4, kw_only=True)
+    ocr_vision_expand_context: bool = field(default=False, kw_only=True)
     draft_with_advisory_checks: bool = False
+    numeric_review: bool = field(default=False, kw_only=True)
     # Opt-in for isolated live_pqrs comparisons only. Never loaded from the environment.
     compact_assessment: bool = False
     low_preanalysis: bool = False
     adaptive_assessment: bool = False
     adaptive_preanalysis: bool = False
     low_assessment: bool = False
+    # Opciones independientes y por nombre para preservar la firma posicional.
+    fast_model: str = field(default="", kw_only=True)
+    auxiliary_reasoning_effort: str | None = field(default=None, kw_only=True)
+    general_service_tier: str = field(default=DEFAULT_GENERAL_SERVICE_TIER, kw_only=True)
+
+    @property
+    def resolved_fast_model(self) -> str:
+        return (self.fast_model or "").strip() or self.model
+
+    @property
+    def auxiliary_profile(self) -> dict:
+        """Solo existen diferencias de caché si cambia el procesamiento real."""
+        if self.resolved_fast_model == self.model and not self.auxiliary_reasoning_effort:
+            return {}
+        return {"auxiliary_model": self.resolved_fast_model,
+                "auxiliary_reasoning_effort": self.auxiliary_reasoning_effort}
 
     @property
     def resolved_corpus_dir(self) -> Path:
@@ -85,6 +118,25 @@ class Settings:
             or shared.get("PQRS_MODEL_IDENTIFICATION")
             or "gpt-6-luna"
         )
+        fast_model = (
+            os.environ.get("PQRS_CLARO_FAST_MODEL")
+            or local.get("PQRS_CLARO_FAST_MODEL")
+            or ""
+        ).strip()
+        auxiliary_effort = (
+            os.environ.get("PQRS_CLARO_AUXILIARY_REASONING_EFFORT")
+            or local.get("PQRS_CLARO_AUXILIARY_REASONING_EFFORT")
+            or "default"
+        ).strip().lower()
+        if auxiliary_effort not in {"default", "low"}:
+            raise ValueError("PQRS_CLARO_AUXILIARY_REASONING_EFFORT debe ser default o low.")
+        general_tier = (
+            os.environ.get("PQRS_CLARO_GENERAL_SERVICE_TIER")
+            or local.get("PQRS_CLARO_GENERAL_SERVICE_TIER")
+            or DEFAULT_GENERAL_SERVICE_TIER
+        ).strip().lower()
+        if general_tier not in {"default", "fast"}:
+            raise ValueError("PQRS_CLARO_GENERAL_SERVICE_TIER debe ser default o fast.")
         data = Path(
             os.environ.get("PQRS_CLARO_DATA_DIR")
             or local.get("PQRS_CLARO_DATA_DIR")
@@ -166,27 +218,14 @@ class Settings:
             raise ValueError(
                 "PQRS_CLARO_RETRIEVAL_MODE debe ser auto, unified_v2 o legacy_ra."
             )
-        raw_vectors = (
-            os.environ.get("PQRS_CLARO_UNIFIED_VECTORS")
-            or local.get("PQRS_CLARO_UNIFIED_VECTORS")
-            or "1"
-        ).strip().lower()
-        if raw_vectors not in {"0", "1", "false", "true"}:
-            raise ValueError("PQRS_CLARO_UNIFIED_VECTORS debe indicar 1 o 0.")
-        raw_planner = (
-            os.environ.get("PQRS_CLARO_UNIFIED_AI_PLANNER")
-            or local.get("PQRS_CLARO_UNIFIED_AI_PLANNER")
-            or "1"
-        ).strip().lower()
-        if raw_planner not in {"0", "1", "false", "true"}:
-            raise ValueError("PQRS_CLARO_UNIFIED_AI_PLANNER debe indicar 1 o 0.")
-        raw_reranker = (
-            os.environ.get("PQRS_CLARO_UNIFIED_AI_RERANKER")
-            or local.get("PQRS_CLARO_UNIFIED_AI_RERANKER")
-            or "1"
-        ).strip().lower()
-        if raw_reranker not in {"0", "1", "false", "true"}:
-            raise ValueError("PQRS_CLARO_UNIFIED_AI_RERANKER debe indicar 1 o 0.")
+
+        def unified_flag(name, default="1"):
+            key = f"PQRS_CLARO_UNIFIED_{name}"
+            raw = (os.environ.get(key) or local.get(key) or default).strip().lower()
+            if raw not in {"0", "1", "false", "true"}:
+                raise ValueError(f"{key} debe indicar 1 o 0.")
+            return raw in {"true", "1"}
+
         raw_ocr_vision = (
             os.environ.get("PQRS_CLARO_OCR_VISION_VERIFY")
             or local.get("PQRS_CLARO_OCR_VISION_VERIFY")
@@ -194,6 +233,33 @@ class Settings:
         ).strip().lower()
         if raw_ocr_vision not in {"0", "1", "false", "true"}:
             raise ValueError("PQRS_CLARO_OCR_VISION_VERIFY debe indicar 1 o 0.")
+        raw_vision_pages = (
+            os.environ.get("PQRS_CLARO_OCR_VISION_MAX_PAGES")
+            or local.get("PQRS_CLARO_OCR_VISION_MAX_PAGES")
+            or 4
+        )
+        try:
+            ocr_vision_max_pages = int(raw_vision_pages)
+        except ValueError:
+            raise ValueError(
+                "PQRS_CLARO_OCR_VISION_MAX_PAGES debe ser un número entero."
+            ) from None
+        if not 1 <= ocr_vision_max_pages <= 24:
+            raise ValueError("PQRS_CLARO_OCR_VISION_MAX_PAGES debe estar entre 1 y 24.")
+        raw_vision_expand = (
+            os.environ.get("PQRS_CLARO_OCR_VISION_EXPAND_CONTEXT")
+            or local.get("PQRS_CLARO_OCR_VISION_EXPAND_CONTEXT")
+            or "0"
+        ).strip().lower()
+        if raw_vision_expand not in {"0", "1", "false", "true"}:
+            raise ValueError("PQRS_CLARO_OCR_VISION_EXPAND_CONTEXT debe indicar 1 o 0.")
+        numeric_review = (
+            os.environ.get("PQRS_CLARO_NUMERIC_REVIEW")
+            or local.get("PQRS_CLARO_NUMERIC_REVIEW")
+            or "0"
+        ).strip().lower()
+        if numeric_review not in {"0", "1", "false", "true"}:
+            raise ValueError("PQRS_CLARO_NUMERIC_REVIEW debe indicar 1 o 0.")
         raw_advisory_draft = (
             os.environ.get("PQRS_CLARO_DRAFT_WITH_ADVISORY_CHECKS")
             or local.get("PQRS_CLARO_DRAFT_WITH_ADVISORY_CHECKS")
@@ -201,7 +267,9 @@ class Settings:
         ).strip().lower()
         if raw_advisory_draft not in {"0", "1", "false", "true"}:
             raise ValueError("PQRS_CLARO_DRAFT_WITH_ADVISORY_CHECKS debe indicar 1 o 0.")
-        return cls(data_dir=data, api_key=key, model=model, port=port,
+        return cls(data_dir=data, api_key=key, model=model, fast_model=fast_model, port=port,
+                   general_service_tier=general_tier,
+                   auxiliary_reasoning_effort="low" if auxiliary_effort == "low" else None,
                    source_concurrency=source_concurrency, draft_concurrency=draft_concurrency,
                    initial_classification_provider=classifier,
                    semantic_matrix_cache_mb=matrix_cache_mb,
@@ -210,8 +278,14 @@ class Settings:
                    independent_ocr_read=independent in {"true", "1"},
                    corpus_dir=corpus_dir,
                    retrieval_mode=retrieval_mode,
-                   unified_vectors=raw_vectors in {"true", "1"},
-                   unified_ai_planner=raw_planner in {"true", "1"},
-                   unified_ai_reranker=raw_reranker in {"true", "1"},
+                   unified_vectors=unified_flag("VECTORS"),
+                   unified_parallel_fts=unified_flag("PARALLEL_FTS"),
+                   unified_parallel_vectors=unified_flag("PARALLEL_VECTORS"),
+                   unified_evidence_refinement=unified_flag("EVIDENCE_REFINEMENT", "0"),
+                   unified_ai_planner=unified_flag("AI_PLANNER"),
+                   unified_ai_reranker=unified_flag("AI_RERANKER"),
                    ocr_vision_verify=raw_ocr_vision in {"true", "1"},
+                   ocr_vision_max_pages=ocr_vision_max_pages,
+                   ocr_vision_expand_context=raw_vision_expand in {"true", "1"},
+                   numeric_review=numeric_review in {"true", "1"},
                    draft_with_advisory_checks=raw_advisory_draft in {"true", "1"})

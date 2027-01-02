@@ -13,6 +13,7 @@ from .annex_formats import generated_file, public_secop_file
 from .annex_intent import annex_intent
 from .external_evidence import read_inventory
 from .models import DomainError
+from .secop_listing import inventory_scope_gap
 from .source_documents import available_copy_matches, delivery_document_target
 from .source_library import make_chunks
 from .storage import Conflict
@@ -302,12 +303,27 @@ def _locate_copy(request, lookup, originals, matches):
             continue
 
 
-def _tabular_file(library, case_id, support):
+def _tabular_file(library, case_id, support, *, disputed=()):
     from .tabular_answers import report_for_attachment
     from .tabular_export import export_report
 
     library.original(support["source_id"], case_id)
-    return export_report(report_for_attachment(library, case_id, support))
+    report = report_for_attachment(library, case_id, support)
+    return export_report(report, disputed=disputed)
+
+
+def _disputed_rows(row, support):
+    if support["tabular_query"]["plan"].get("mode") != "records":
+        return ()
+    from .contrast_records import matrix_conflicts
+
+    return tuple(matrix_conflicts({
+        "supports": row.get("available_supports", row.get("sources", [])),
+        "missing": row.get("pending", []),
+        "sufficiency": row.get("sufficiency") or {},
+        "citation_locations": row.get("citation_locations", []),
+        "tabular_result": support["tabular_query"]["summary"],
+    }))
 
 
 def _point(plan, row, lookup):
@@ -354,6 +370,9 @@ def _point(plan, row, lookup):
             if source.get("secop_inventory"):
                 if not verified:
                     raise Conflict("La cita del inventario ya no es válida.")
+                if gap := inventory_scope_gap(request, source["secop_inventory"]):
+                    plan.notice(label, gap)
+                    continue
                 inventories[sid] = source
                 continue
             if source["filename"].upper().startswith("SECOP_II_") and source.get("case_id"):
@@ -459,8 +478,9 @@ def _point(plan, row, lookup):
     for sid, support in tables.items():
         if not intent.inventory:
             continue
-        reader = partial(_tabular_file, library, plan.case_id, support)
         try:
+            disputed = _disputed_rows(row, support)
+            reader = partial(_tabular_file, library, plan.case_id, support, disputed=disputed)
             data = reader()
         except _ERRORS:
             plan.notice(label, "No se pudo volver a verificar la matriz del desglose.")
@@ -470,7 +490,10 @@ def _point(plan, row, lookup):
             _key("table", sid, sha), label, request["id"], "table",
             f"Matriz-contratos-{suffix}.xlsx", "Desglose de la matriz contractual",
             len(data), sha, reader,
-            "Incluye subtotales por año y contraparte y filas por verificar.", True,
+            ("Contiene registros por fecha de inicio. Verifica las discrepancias señaladas."
+             if disputed else "Registros por fecha de inicio y contraparte. Verifica la ejecución."
+             if support["tabular_query"]["plan"].get("mode") == "records" else
+             "Incluye subtotales por año y contraparte y filas por verificar."), True,
         )
         exported = True
     for kind in kinds:

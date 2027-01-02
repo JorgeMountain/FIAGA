@@ -88,7 +88,9 @@ class IntakeService:
                 "preanalysis": self.preanalysis(case), "scope": scope,
                 "provider": self.settings.initial_classification_provider,
                 "model": JEV_MODEL if self.settings.initial_classification_provider == "jev"
-                else self.settings.model,
+                else self.settings.resolved_fast_model,
+                **(self.settings.auxiliary_profile
+                   if self.settings.initial_classification_provider == "openai" else {}),
                 "instructions": CLASSIFICATION_INSTRUCTIONS,
                 "classification_version": CLASSIFICATION_VERSION,
                 "question": QUESTIONS["petition_type"],
@@ -212,8 +214,8 @@ class IntakeService:
             "can_prepare": allowed,
             "pilot_bypass_active": bypass,
             "classification_provider": self.settings.initial_classification_provider,
-            "classification_model": (JEV_MODEL
-                if self.settings.initial_classification_provider == "jev" else self.settings.model),
+            "classification_model": (JEV_MODEL if self.settings.initial_classification_provider
+                                     == "jev" else self.settings.resolved_fast_model),
             "next_analysis": work,
         }
 

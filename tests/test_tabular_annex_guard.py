@@ -101,7 +101,8 @@ def test_only_an_explicit_valid_copy_can_offer_an_original_for_manual_review(mat
 def test_sql_error_is_isolated_and_cannot_expose_the_original(matrix, monkeypatch):
     library, anchor, _ = matrix
 
-    def blocked(*args):
+    def blocked(*args, disputed=()):
+        assert not disputed
         raise sqlite3.OperationalError("BASE PRIVADA")
 
     monkeypatch.setattr(annexes, "_tabular_file", blocked)
@@ -115,7 +116,8 @@ def test_deduplicated_matrix_checks_the_two_inventory_sources_on_download(matrix
     library, anchor, other = matrix
     blocked = set()
 
-    def exported(library, case_id, support):
+    def exported(library, case_id, support, *, disputed=()):
+        assert not disputed
         if support["tabular_query"]["plan"]["inventory_source"] in blocked:
             raise sqlite3.DatabaseError("No se pudo abrir la constancia")
         return b"Solo el desglose verificado"

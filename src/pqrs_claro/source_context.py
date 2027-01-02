@@ -7,6 +7,8 @@ Este contexto describe lo pedido, nunca constituye evidencia de su cumplimiento.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import unicodedata
 from collections import defaultdict
@@ -14,6 +16,7 @@ from copy import deepcopy
 from typing import Any
 
 from .models import DomainError
+from .receipt_dates import recorded_receipt
 from .request_requirements import build_requirements
 from .source_validity import case_reference_date
 
@@ -217,6 +220,27 @@ def _document_context(case, requests):
     return result
 
 
+def period_scope_digest(case_id, request_id, ref):
+    """Vincula el texto literal y su ubicación al inciso, nunca a un hecho externo."""
+    raw = json.dumps([case_id, request_id, ref], ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _retain_period_scope(case, item, context):
+    # Los escritos largos excluyen del extracto precisamente las líneas de la
+    # pregunta. _document_context ya cotejó sus rangos contra el PDF conservado.
+    doc = context["document_context"]
+    refs = item.get("source_refs") or []
+    if (doc["selection_mode"] != "outside_request_ranges" or len(refs) != 1
+            or doc["unverified_request_reference_count"]):
+        return
+    ref = refs[0]
+    page = case["pages"][ref["page"] - 1]
+    if (page.get("method") == "native" and page.get("needs_review") is False
+            and re.search(r"\b(?:19|20)\d{2}[-\u00ad/]0?[12]\b", ref["quote"])):
+        context["period_scope_digest"] = period_scope_digest(case["id"], item["id"], ref)
+
+
 def _scope_quotes(document):
     """Do not turn sibling questions in the small-original fallback into queries.
 
@@ -337,6 +361,7 @@ def build_source_requests(
     resolved_reference_date = (
         reference_date if reference_date is not None else case_reference_date(case)
     )
+    received = recorded_receipt(case, resolved_reference_date)
     original_context = _document_context(case, requests)
     results = []
     for position, item in enumerate(requests):
@@ -373,6 +398,7 @@ def build_source_requests(
             ),
             "unresolved_references": unresolved, "omitted_request_ids": [],
         }
+        _retain_period_scope(case, item, context)
         # Direct headings are included before long lists of referenced children.
         groups = [("ancestors", parents), ("referenced_requests", targets),
                   ("children", descendants(item["id"])),
@@ -410,5 +436,7 @@ def build_source_requests(
         }
         if resolved_reference_date is not None:
             entry_request["reference_date"] = resolved_reference_date
+        if received:
+            entry_request["recorded_receipt_date"] = received
         results.append(entry_request)
     return results

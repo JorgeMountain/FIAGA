@@ -4,17 +4,18 @@ import logging
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import ExitStack
 from copy import deepcopy
 from uuid import uuid4
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 
 from .config import MAX_SOURCE_CONCURRENCY, Settings
+from .dossier_map import prepare_document_map
 from .evidence_contract import apply_evidence_contract, catalog_audit, group_checks
 from .performance_metrics import operation, submit_context, track_case
 from .ra_parallel import MAX_PARALLEL_SEARCHES, ParallelSearch
 from .ra_titles import search_titles
-from .reading_budget import choose
 from .request_intent import classify_request_intent
 from .secop_listing import confirmed_receipt
 from .secop_preparation import (
@@ -60,19 +61,47 @@ from .source_semantic import (
 )
 from .source_validity import effective_case_reference_date
 from .storage import Conflict, now
+from .visual_review import prepare_for_reader, reader_verifier
 
-SOURCE_ANALYSIS_VERSION = 39
+SOURCE_ANALYSIS_VERSION = 43
 # Version the prompt, schema and validation policy used by a reader checkpoint.
-SOURCE_READER_POLICY_VERSION = 21
+SOURCE_READER_POLICY_VERSION = 41
 # Compatibilidad solo para visualizar resultados terminados. Una política
 # futura debe confirmar expresamente que conserva el contrato de lectura.
-_SAVED_READER_POLICIES = (17, 18, 19, 20, 21)
+_SAVED_READER_POLICIES = (
+    17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
+    41,
+)
 # Only searches whose catalog includes a bounded edition depend on this policy.
 VALIDITY_PERIOD_POLICY_VERSION = 2
 INTERACTIVE_SEMANTIC_BUDGET_SECONDS = 15
 PRELOAD_MIN_SOURCES = 1000
 BACKGROUND_MIN_PASSAGES = 4096
 logger = logging.getLogger(__name__)
+
+
+class IndexGenerationChanged(Conflict):
+    """Se sustituyó el índice de disco, independientemente de los permisos locales."""
+
+    def __init__(self):
+        super().__init__("Cambió el índice del corpus. Actualiza la búsqueda.")
+
+
+def _same_generation(previous, retrieval):
+    if retrieval.get("mode") != "unified_v2":
+        return previous.get("retrieval_engine") != "unified_v2"
+    return (
+        previous.get("corpus_fingerprint") == retrieval["corpus"]
+        and previous.get("vector_index") == retrieval["vector_index"]
+    )
+
+
+def _analysis_keys(payload, requests, titles):
+    inputs = digest(payload)
+    return {
+        "reader_inputs_digest": inputs,
+        "analysis_fingerprint": digest([inputs, requests, titles]),
+    }
 
 
 def failed_finding(request_id, exc):
@@ -218,10 +247,16 @@ class SourceService:
     def _generation(self, case_id):
         return digest(self.library.retrieval_generation(case_id))
 
-    def watch_catalog(self, case_id, state):
-        """Validar el ámbito inicial y repetirlo si cambia el catálogo durante la lectura."""
+    def watch_catalog(self, case_id, state, *, retrieval=None):
+        """Vigilar los permisos locales y la publicación independiente del corpus."""
         revision = None
         captured = set(state["scope"])
+        if retrieval is None:
+            retrieval = self.retrieval_signature()
+        unified = retrieval.get("mode") == "unified_v2"
+        if unified:
+            expected = retrieval["corpus"], retrieval["vector_index"]
+            changed = threading.Event()
 
         def check():
             nonlocal revision
@@ -235,8 +270,30 @@ class SourceService:
                         or live["namespace"] != state["namespace"]):
                     raise Conflict("La biblioteca cambió. Actualiza la búsqueda.")
                 revision = current
+            # Un futuro anticipado puede haber terminado antes de la publicación.
+            # Si un hilo observa el cambio, se descarta el intento completo.
+            if unified:
+                if (changed.is_set() or not self.uses_unified_retrieval
+                        or self._unified_generation() != expected):
+                    changed.set()
+                    raise IndexGenerationChanged()
 
         return check
+
+    def replacement_signature(self, case_id, state, retrieval):
+        """Autorizar una sesión nueva, sin ampliar el ámbito ni degradar los vectores."""
+        with self.library.lock:
+            if self._generation(case_id) != digest(state):
+                raise Conflict("La biblioteca o sus permisos cambiaron. Actualiza la búsqueda.")
+            current = self.retrieval_signature()
+        if current.get("mode") != "unified_v2":
+            raise Conflict("El índice del corpus no está disponible. Actualiza la búsqueda.")
+        vectors = current["vector_index"]
+        if vectors != retrieval["vector_index"] and not (
+            vectors.get("status") == "ready" and vectors.get("generation")
+        ):
+            raise Conflict("El nuevo índice vectorial no está listo. Actualiza la búsqueda.")
+        return current
 
     def _search_snapshot(self, case_id, *, with_catalog=False):
         # Retain a reference while checking the originals, so that UI reads and
@@ -288,28 +345,38 @@ class SourceService:
                     "en el directorio del corpus configurado."
                 )
 
+    def _unified_generation(self):
+        from .corpus_vectors import index_signature
+
+        corpus = self.library.corpus
+        vectors = (
+            index_signature(corpus.corpus_dir, self.settings.data_dir / "semantic")
+            if getattr(self.settings, "unified_vectors", True) else {"status": "disabled"}
+        )
+        return corpus.fingerprint(), vectors
+
     def retrieval_signature(self):
         base = retrieval_signature(self.settings.data_dir)
         if not self.uses_unified_retrieval:
             return base
-        from .corpus_vectors import index_signature
         from .unified_retriever import UNIFIED_RETRIEVER_VERSION
 
+        corpus, vectors = self._unified_generation()
+        planner = bool(getattr(self.settings, "unified_ai_planner", True) and self.settings.api_key)
+        reranker = bool(
+            getattr(self.settings, "unified_ai_reranker", True) and self.settings.api_key
+        )
         return {
             **base,
             "mode": "unified_v2",
             "retriever": UNIFIED_RETRIEVER_VERSION,
-            "vector_index": (
-                index_signature(self.library.corpus.corpus_dir, self.settings.data_dir / "semantic")
-                if getattr(self.settings, "unified_vectors", True) else {"status": "disabled"}
-            ),
-            "corpus": self.library.corpus.fingerprint(),
-            "ai_planner": bool(
-                getattr(self.settings, "unified_ai_planner", True) and self.settings.api_key
-            ),
-            "ai_reranker": bool(
-                getattr(self.settings, "unified_ai_reranker", True) and self.settings.api_key
-            ),
+            **({"evidence_refinement": 1}
+               if getattr(self.settings, "unified_evidence_refinement", False) else {}),
+            "vector_index": vectors,
+            "corpus": corpus,
+            "ai_planner": planner,
+            "ai_reranker": reranker,
+            **(self.settings.auxiliary_profile if planner or reranker else {}),
         }
 
     def _corpus_eligible_count(self, case_id, collections) -> int:
@@ -354,13 +421,16 @@ class SourceService:
             use_reranker = bool(
                 getattr(self.settings, "unified_ai_reranker", True) and self.settings.api_key
             )
+            model = self.settings.resolved_fast_model
+            options = dict(service_tier=self.settings.general_service_tier,
+                           reasoning_effort=self.settings.auxiliary_reasoning_effort)
             planner = (
-                OpenAIQueryPlanner(self.settings.api_key, self.settings.model)
+                OpenAIQueryPlanner(self.settings.api_key, model, **options)
                 if use_planner
                 else None
             )
             reranker = (
-                OpenAIReranker(self.settings.api_key, self.settings.model)
+                OpenAIReranker(self.settings.api_key, model, **options)
                 if use_reranker
                 else None
             )
@@ -370,6 +440,8 @@ class SourceService:
                 reranker=reranker,
                 use_vectors=getattr(self.settings, "unified_vectors", True),
                 vector_cache_dir=self.settings.data_dir / "semantic",
+                parallel_fts=getattr(self.settings, "unified_parallel_fts", True),
+                parallel_vectors=getattr(self.settings, "unified_parallel_vectors", True),
             )
             corpus_count = self._corpus_eligible_count(case_id, state["scope"])
             check_scope()
@@ -381,6 +453,7 @@ class SourceService:
                 input_sha=case.get("sha256"),
                 titles=titles,
                 local_session=local_session,
+                evidence_refinement=getattr(self.settings, "unified_evidence_refinement", False),
                 use_ai_planner=use_planner,
                 use_ai_reranker=use_reranker,
             )
@@ -589,6 +662,13 @@ class SourceService:
                 policy["assessment_profile"] = profile
         if getattr(self.settings, "ocr_vision_verify", False) or self.ocr_verifier is not None:
             policy["ocr_vision_verify"] = True
+            max_pages = getattr(self.settings, "ocr_vision_max_pages", 4)
+            if max_pages != 4:
+                policy["ocr_vision_max_pages"] = max_pages
+            if getattr(self.settings, "ocr_vision_expand_context", False):
+                policy["ocr_vision_expand_context"] = True
+        if self.assessor is None or policy.get("ocr_vision_verify"):
+            policy.update(getattr(self.settings, "auxiliary_profile", {}))
         return policy
 
     def verification_fingerprint(self, case_id, sources):
@@ -726,9 +806,9 @@ class SourceService:
         with self.library.lock:
             case = self.cases.get(case_id)
             run = self.library.latest_run(case_id, compact=compact)
-            return self._checked_map(case, run, _catalog)
+            return self._checked_map(case, run, _catalog, include_document_map=not compact)
 
-    def _checked_map(self, case, run, _catalog=None):
+    def _checked_map(self, case, run, _catalog=None, *, include_document_map=True):
         case_id = case["id"]
         # A caller already holding library.lock may share this exact read within
         # one validation. Nothing is cached across requests or changes of scope.
@@ -800,8 +880,14 @@ class SourceService:
         if not stale and run.get("index_generation"):
             stale = run["index_generation"] != self._generation(case_id)
         stale = stale or not _matches_reader(run, self.reader_policy(), viewing_saved=True)
+        # La revisión de adjuntos también funciona para lecturas vigentes guardadas antes
+        # de incorporar el mapa. No se inyecta en la ejecución ni se envía al lector.
+        document_map = None
+        if include_document_map and not stale and run["status"] == "ready":
+            document_map = prepare_document_map(case, self.library, catalog)
         return {
             **run,
+            **({"document_map": document_map} if document_map else {}),
             "secop_eligible": secop_eligible,
             "status": "stale" if stale and run["status"] != "running" else run["status"],
             "stale": stale,
@@ -891,11 +977,7 @@ class SourceService:
             and previous["verifications_fingerprint"] != base_inputs.get("verifications")
         ):
             return []
-        if (
-            self.uses_unified_retrieval
-            and "corpus_fingerprint" in previous
-            and previous["corpus_fingerprint"] != self.library.corpus.fingerprint()
-        ):
+        if not _same_generation(previous, base_inputs["retrieval"]):
             return []
         req_ids = {r["id"] for r in case["identification"]["requests"]}
         prev_ids = {r.get("request_id") for r in prev_results}
@@ -1084,6 +1166,7 @@ class SourceService:
                 retrieval_attempt = uuid4().hex
             # La aplicación de una comprobación humana cambia el resultado, pero
             # no exige repetir recuperación/IA de fuentes idénticas.
+            retrieval = base_inputs["retrieval"]
             analysis_payload = {
                 "analysis_version": SOURCE_ANALYSIS_VERSION,
                 "reader_policy": reader_policy,
@@ -1092,7 +1175,7 @@ class SourceService:
                 "metadata": {k: v for k, v in case["identification"].items()
                              if k != "requests"}, "sources": sources,
                 "catalog": catalog, "model": self.settings.model,
-                "retrieval": self.retrieval_signature(),
+                "retrieval": retrieval,
                 "collections": case["allowed_collection_ids"],
             }
             temporal_inputs = {
@@ -1109,10 +1192,7 @@ class SourceService:
             # Si solo cambian otras peticiones, RA vuelve a localizar los pasajes.
             # El grafo exige la misma solicitud y la misma lista ordenada de candidatos
             # para reutilizar la lectura, incluso cuando el catálogo queda intacto.
-            reader_inputs_digest = digest(analysis_payload)
-            analysis_fingerprint = digest([
-                reader_inputs_digest, case["identification"]["requests"], titles,
-            ])
+            keys = _analysis_keys(analysis_payload, case["identification"]["requests"], titles)
             if retry_failed_only:
                 retained = [deepcopy(r) for r in previous["results"] if r["status"] != "error"]
                 retry_ids = [r["request_id"] for r in previous["results"] if r["status"] == "error"]
@@ -1132,6 +1212,7 @@ class SourceService:
                 retained = []
                 retry_ids = []
             prior_read = None
+            recheck_only = False
             saved_labels_digest = (
                 previous.get("sector_labels_digest", EMPTY_SECTOR_LABELS_DIGEST)
                 if previous
@@ -1151,27 +1232,30 @@ class SourceService:
                 )
             )
             if (previous and previous.get("status") == "ready"
+                    and _same_generation(previous, retrieval)
                     and (reader_policy["reader"]
-                         or previous.get("reader_inputs_digest") == reader_inputs_digest)
+                         or previous.get("reader_inputs_digest") == keys["reader_inputs_digest"])
                     and previous.get("reader_policy") == reader_policy
                     and previous.get("analysis_version") == SOURCE_ANALYSIS_VERSION
                     and previous.get("validity_period_policy")
                     == base_inputs.get("validity_period_policy")
                     and previous.get("analysis_fingerprint")
-                    and previous["analysis_fingerprint"] != analysis_fingerprint
-                    and same_labels
-                    and not (retry_analysis or retry_failed_only or retry_semantic
-                             or refresh_external)):
-                prior_read = (previous["analysis_fingerprint"], previous.get("retrieval_attempt"))
+                    and same_labels and not (retry_failed_only or retry_semantic)):
+                # Una actualización explícita o externa sí debe evaluar de nuevo.
+                # El checkpoint anterior solo orienta el cotejo de pasajes vigentes.
+                recheck_only = bool(retry_analysis or targets or refresh_external)
+                if recheck_only or previous["analysis_fingerprint"] != keys["analysis_fingerprint"]:
+                    prior_read = (
+                        previous["analysis_fingerprint"], previous.get("retrieval_attempt"),
+                    )
             run = dict(
                 **temporal_inputs,
                 id=uuid4().hex,
                 index_generation=generation,
-                analysis_fingerprint=analysis_fingerprint,
-                reader_inputs_digest=reader_inputs_digest,
+                **keys,
                 sector_labels_digest=labels_digest,
                 analysis_version=SOURCE_ANALYSIS_VERSION,
-                retrieval_engine="unified_v2" if self.uses_unified_retrieval else "RA",
+                retrieval_engine=retrieval.get("mode", "RA"),
                 reader_policy=reader_policy,
                 case_id=case_id,
                 case_version=case["version"],
@@ -1193,9 +1277,8 @@ class SourceService:
                                   else targets or retry_ids),
                 retained_untargeted=bool(retained),
                 verifications_fingerprint=base_inputs.get("verifications"),
-                corpus_fingerprint=(
-                    self.library.corpus.fingerprint() if self.uses_unified_retrieval else None
-                ),
+                corpus_fingerprint=retrieval.get("corpus"),
+                vector_index=retrieval.get("vector_index"),
                 retry_of_run_id=(
                     previous["id"] if (retry_failed_only or (targets and retained)) else None
                 ),
@@ -1217,12 +1300,16 @@ class SourceService:
                     case,
                     chunks,
                     run,
+                    base_inputs=base_inputs,
+                    analysis_payload=analysis_payload,
+                    has_retrieval_labels=has_retrieval_labels,
                     entry=entry,
                     index_state=index_state,
                     titles=titles,
                     catalog=catalog,
                     applications=applications,
                     prior_read=prior_read,
+                    recheck_only=recheck_only,
                     sector_labels=sector_labels,
                     started=started,
                     reusable=reusable,
@@ -1260,6 +1347,10 @@ class SourceService:
             _, _, _, fingerprint, base, _ = self._inputs_bundle(
                 case_id, _catalog=catalog, _snapshot=(sources, []),
             )
+            # SECOP ya modificó el catálogo local. No repetir esa escritura ni
+            # atribuir a otra generación los hallazgos obtenidos antes del lote.
+            if not _same_generation(run, base["retrieval"]):
+                raise Conflict("Cambió el índice al incorporar SECOP II. Actualiza la búsqueda.")
             # El historial del catálogo original conserva su propia identidad.
             # No enlazar citas nuevas a la instantánea que precedió a la consulta.
             run.update(
@@ -1273,17 +1364,75 @@ class SourceService:
 
     @track_case("sources", "case")
     def run(
-        self, case, chunks, run, *, catalog, applications, prior_read=None, sector_labels=None,
-        entry=None, index_state=None, titles=None, started=None, reusable=None,
+        self, case, chunks, run, *, base_inputs, analysis_payload, has_retrieval_labels,
+        index_state, titles, **options,
+    ):
+        case_id = case["id"]
+        retrieval = base_inputs["retrieval"]
+        try:
+            for attempt in range(2):
+                try:
+                    self._run_attempt(
+                        case, chunks, run, index_state=index_state, titles=titles,
+                        retrieval=retrieval, **options,
+                    )
+                    break
+                except IndexGenerationChanged:
+                    # Los futuros y la sesión ya se cerraron. No arrastrar hallazgos,
+                    # controles compartidos ni checkpoints de la generación anterior.
+                    run.update(results=[], shared_checks=[], completed_count=0, request_states={},
+                               secop_pending={}, retained_untargeted=False, retry_request_ids=[],
+                               retry_of_run_id=None)
+                    for key in ("evidence_run_id", "first_local_ms", "retrieval_progress",
+                                "retrieval_warning"):
+                        run.pop(key, None)
+                    if attempt:
+                        raise
+                    self.cases.assert_open(case_id)
+                    if self.cases.get(case_id)["version"] != case["version"]:
+                        raise Conflict("El expediente cambió. Actualiza la búsqueda.")
+                    retrieval = self.replacement_signature(case_id, index_state, retrieval)
+                    run.update(
+                        **_analysis_keys({**analysis_payload, "retrieval": retrieval},
+                                         case["identification"]["requests"], titles),
+                        fingerprint=_fingerprint_with_labels(
+                            {**base_inputs, "retrieval": retrieval}, run["sector_labels_digest"],
+                            has_retrieval_labels,
+                        ),
+                        source_count=len(run["source_snapshot"]) + self._corpus_eligible_count(
+                            case_id, index_state["scope"]),
+                        corpus_fingerprint=retrieval["corpus"],
+                        vector_index=retrieval["vector_index"],
+                        retrieval_attempt=uuid4().hex, generation_retries=1,
+                    )
+                    options.update(prior_read=None, reusable=None, recheck_only=False)
+                    with self.library.lock:
+                        self.library.save_run(run)
+        except Exception as exc:
+            run.update(status="error", error=user_error(exc))
+        finally:
+            try:
+                with self.library.lock:
+                    if self._scope_revoked(case_id, run):
+                        run.update(status="error", error="Cambió el permiso de las fuentes.",
+                                   results=[], shared_checks=[], completed_count=0)
+                        self._indexes.discard(run["index_generation"])
+                    self.library.save_run(run)
+            finally:
+                with self.lock:
+                    self.active.discard(case_id)
+
+    def _run_attempt(
+        self, case, chunks, run, *, catalog, applications, prior_read=None, recheck_only=False,
+        sector_labels=None, retrieval, entry=None, index_state, titles, started=None, reusable=None,
     ):
         started = started or time.monotonic()
         owned_assessor = None
-        owned_ocr_verifier = None
+        readers = ExitStack()
         search = None
         secop = None
         case_id = case["id"]
-        index_state = index_state or self.library.retrieval_generation(case_id, verify_model=True)
-        check_catalog = self.watch_catalog(case_id, index_state)
+        check_catalog = self.watch_catalog(case_id, index_state, retrieval=retrieval)
 
         def check_access():
             if self._scope_revoked(case_id, run):
@@ -1313,24 +1462,12 @@ class SourceService:
                 owned_assessor = assessor = OpenAISourceAssessor(
                     self.settings.api_key, self.settings.model,
                     service_tier=self.settings.source_service_tier,
+                    fast_model=self.settings.resolved_fast_model,
+                    auxiliary_reasoning_effort=self.settings.auxiliary_reasoning_effort,
                     provenance_checker=getattr(self.library, "provenance_receipt", None),
                     **assessment_options(self.settings),
                 )
-            ocr_verifier = self.ocr_verifier
-            if (
-                ocr_verifier is None
-                and getattr(self.settings, "ocr_vision_verify", False)
-                and self.settings.api_key
-                and self.assessor is None
-            ):
-                from .ocr_vision_verifier import OcrVisionVerifier
-
-                owned_ocr_verifier = ocr_verifier = OcrVisionVerifier(
-                    self.settings.api_key,
-                    self.settings.model,
-                    self.settings.data_dir,
-                    self.library,
-                )
+            ocr_verifier = readers.enter_context(reader_verifier(self))
             check_scope()
             catalog = [s for s in catalog
                        if s.get("sha256") != case["sha256"] and not is_constancia(s)]
@@ -1371,6 +1508,11 @@ class SourceService:
                                 else chunks)
                 audit_view = (CatalogInventory(requests[0], catalog, audit_chunks)
                               if requests else None)
+                # Un solo cotejo por expediente. Las pistas se usan únicamente para
+                # localizar pasajes del inventario autorizado de esta generación.
+                document_map = (prepare_document_map(case, self.library, catalog)
+                                if audit_view and audit_view.case_passages else None)
+                check_scope()
             run["retrieval_warning"] = semantic.warning
             run["retrieval_progress"] = {"phase": "searching", **semantic.diagnostics}
             if (semantic.diagnostics.get("budget_exhausted") and self.semantic_preparation
@@ -1395,7 +1537,7 @@ class SourceService:
             if sector_labels is None:
                 sector_labels = self.library.sector_labels(case["id"])
 
-            def locate(request, followup=None):
+            def locate(request, followup=None, *, local_only=False):
                 check_scope()
                 with operation("library.retrieve", request_id=request["id"]):
                     selected = retrieve(
@@ -1404,18 +1546,20 @@ class SourceService:
                         **({"followup": followup} if followup else {}),
                     )
                 check_scope()
+                if local_only:
+                    return [row for row in selected if not is_constancia(row)]
                 ids = set(contract_ids(request_text(request)))
                 selected = [row for row in selected if not is_constancia(row)
                             or ids.intersection(contract_ids(row.get("title", "")))]
                 # La detección se apoya en todos los indicios cotejables y solapa la red
                 # con la lectura visual. Un hallazgo ambiguo no acredita el contrato.
                 secop.discover(request, selected, followup)
-                if owned_assessor is not None and self.uses_unified_retrieval:
-                    selected = choose(request, selected, followup=bool(followup))
-                if ocr_verifier is not None and any(c.get("needs_review") for c in selected):
-                    with operation("sources.ocr_vision_verify", request_id=request["id"]):
-                        selected = ocr_verifier.verify_candidates(case_id, selected)
-                    check_scope()
+                selected = prepare_for_reader(
+                    search, request, selected, ocr_verifier, check_scope,
+                    case_id=case_id, followup=bool(followup),
+                    budget=owned_assessor is not None and self.uses_unified_retrieval,
+                    expand_context=getattr(self.settings, "ocr_vision_expand_context", False),
+                )
                 if not followup:
                     run.setdefault("first_local_ms", round((time.monotonic() - started) * 1000))
                 return selected
@@ -1456,8 +1600,11 @@ class SourceService:
                         self.library, secop, received_date, case.get("sha256"))
                     graph = build_source_graph(
                         lambda req, chunks: enriched(req, batch.get(req, chunks)),
-                        assessor, saver, prior_config=prior_config,
+                        assessor, saver, prior_config=prior_config, recheck_only=recheck_only,
+                        case_passages=audit_view.case_passages,
+                        document_map=document_map,
                         followup=lambda req, query: enriched(req, batch.followup(req, query)),
+                        local_followup=lambda req, q: batch.followup(req, q, local_only=True),
                         review_external=secop.review, field_preview=fields.preview,
                         field_filter=fields.filter_followup,
                         check_scope=check_scope,
@@ -1497,6 +1644,8 @@ class SourceService:
                                 [*finding.get("warnings", []), semantic.warning]
                             ))}
                         return finding
+                    except IndexGenerationChanged:
+                        raise
                     except Exception as exc:
                         return secop.annotate(request, failed_finding(request["id"], exc))
 
@@ -1530,8 +1679,14 @@ class SourceService:
                         request = pending.pop(future)
                         try:
                             finding = future.result()
+                        except IndexGenerationChanged:
+                            raise
                         except Exception as exc:
                             finding = failed_finding(request["id"], exc)
+                        if run["retrieval_engine"] == "unified_v2":
+                            # Un lector puede devolver un fallo ordinario o una cancelación
+                            # cuando otro hilo ya invalidó el lote.
+                            check_scope()
                         run["results"].append(finding)
                         run["results"].sort(key=lambda item: order[item["request_id"]])
                         run["request_states"][request["id"]] = (
@@ -1541,6 +1696,8 @@ class SourceService:
                     run["retrieval_warning"] = semantic.warning
                     run["retrieval_progress"] = {"phase": "searching", **semantic.diagnostics}
                     fill_slots()
+            if run["retrieval_engine"] == "unified_v2":
+                check_scope()
             self._publish_secop(case, run, secop, check_scope)
             run["secop_pending"] = {}
             errors = sum(f["status"] == "error" for f in run["results"])
@@ -1552,31 +1709,18 @@ class SourceService:
                 else None,
             )
             run["retrieval_progress"]["phase"] = "completed"
-        except Exception as exc:
+        except Exception:
             if secop is not None and secop.staged:
                 run.update(results=[], shared_checks=[], completed_count=0, secop_pending={})
-            run.update(status="error", error=user_error(exc))
+            raise
         finally:
-            try:
-                with self.library.lock:
-                    if self._scope_revoked(case_id, run):
-                        run.update(status="error", error="Cambió el permiso de las fuentes.",
-                                   results=[], shared_checks=[], completed_count=0)
-                        self._indexes.discard(run["index_generation"])
-                    self.library.save_run(run)
-            finally:
-                try:
-                    if secop is not None:
-                        secop.close()
-                    if search is not None and hasattr(search, "close"):
-                        search.close()
-                    if owned_ocr_verifier is not None:
-                        owned_ocr_verifier.close()
-                    if owned_assessor is not None:
-                        owned_assessor.close()
-                finally:
-                    with self.lock:
-                        self.active.discard(case["id"])
+            if secop is not None:
+                secop.close()
+            if search is not None and hasattr(search, "close"):
+                search.close()
+            readers.close()
+            if owned_assessor is not None:
+                owned_assessor.close()
 
     def close(self):
         self._closing.set()

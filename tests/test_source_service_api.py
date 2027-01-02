@@ -445,7 +445,7 @@ def test_legacy_reader_compatibility_only_applies_to_matching_terminal_views():
         assert not matches(run, {**policy, **changed}, viewing_saved=True)
 
 
-@pytest.mark.parametrize("previous_version", [10, 12, 14, 15, 16, 17, 18, 19, 20])
+@pytest.mark.parametrize("previous_version", [10, 12, 14, 15, 16, 17, 18, 19, 20, 35, 36])
 def test_saved_reader_results_stay_visible_without_reusing_them_for_new_work(
     source_app, pdf_bytes, monkeypatch, previous_version,
 ):

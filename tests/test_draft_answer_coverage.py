@@ -73,6 +73,12 @@ def test_literal_inventory_reaches_writer_and_reviewer_without_forcing_optional_
     assert result["status"] == "passed"
     assert draft == before and draft["pending"]
     assert not any("calendario" in p["description"] for p in draft["pending"])
+    scope = json.loads(calls[-1]["input"])["scope_crosscheck"]
+    assert [s["requested"] for s in scope] == [
+        r["text"] for r in request["request_requirements"]
+    ]
+    assert [s["required_units"] for s in scope] == [["U1"], ["U2"]]
+    assert scope[1]["optional_units"] == ["U3"]
     for call in calls[1:]:
         sent = json.loads(call["input"])["plan"]["coverage_units"]
         assert sent[1]["citations"][0]["chunk_id"] == "S1"

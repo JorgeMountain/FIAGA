@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextvars import copy_context
 from typing import Literal
 
+from .config import provider_options
 from .external_connectors import UDEA_NIT, _strip_contacts
 from .models import StrictModel
 from .performance_metrics import provider_call
@@ -107,13 +108,19 @@ No suprimas filas, no clasifiques por similitud con otras. El periodo ya fue fil
 de firma y, cuando aplica, cruce de fechas. No descartes firmas anteriores por ese solo motivo."""
 
 
+def classifier_model(assessor):
+    return getattr(assessor, "fast_model", None) or getattr(assessor, "model", "IA")
+
+
 def model_batch(assessor, payload):
-    options = {} if assessor.service_tier == "default" else {"service_tier": assessor.service_tier}
+    options = provider_options(
+        assessor.service_tier, getattr(assessor, "auxiliary_reasoning_effort", None)
+    )
     client = assessor.client.with_options(timeout=85.0, max_retries=1)
     result = provider_call(
         "sources.secop_classify",
         client.responses.parse,
-        model=assessor.model,
+        model=classifier_model(assessor),
         **options,
         instructions=INSTRUCTIONS,
         input=json.dumps(payload, ensure_ascii=False, separators=(",", ":")),

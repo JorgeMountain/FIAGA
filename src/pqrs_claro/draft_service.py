@@ -10,33 +10,80 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 
 from .answer_coverage import DETAIL_POLICY_HASH
 from .claim_grounding import LINE_POLICY, grounding
+from .claim_totals import for_claims
 from .draft_repair import has_repair_targets
 from .draft_store import DraftStore
-from .evidence_contract import pending_identity
-from .evidence_partial import evidence_partial
+from .evidence_contract import normalize_pending, pending_identity, source_version
+from .evidence_partial import evidence_partial, has_contradiction
 from .intake_drafting import drafting_context
 from .models import DomainError
 from .performance_metrics import operation, submit_context, track_case
 from .procedure_scope import PROCEDURE_SCOPE_POLICY_HASH
 from .secop_partial import partial_answer
+from .selective_repair import REVIEW_POLICY
 from .service import user_error
 from .source_context import build_source_requests
 from .source_library import SourceScopeError, digest
+from .source_scope import source_in_scope
 from .source_service import (
     _library_legacy_labels_digest,
     _library_retrieval_labels_digest,
 )
 from .source_validity import case_reference_date, effective_case_reference_date
 from .storage import Conflict, now
+from .text_trust import is_vision_verified
 
 DRAFT_VERSION = 30
 PILOT_DRAFT_VERSION = 31
 
 
+def _act_limits(chunk, support, scope, limits):
+    """Recuperar el rol del acta solo al cotejar su original. El proyecto no acredita identidad."""
+    from .act_evidence import kind
+
+    meta = support.get("retrieval_metadata") or {}
+    live = chunk.get("retrieval_metadata") or {}
+    # En la misma lectura puede haber un modificatorio. Conservar sus límites
+    # y referencias en el cotejo, sin convertirlo en un acta ni en prueba de identidad.
+    for key in ("identity_conflict", "mention_only", "review_only", "partial_extract",
+                "row_example", "contradiction", "is_external_case_antecedent", "origin_case_id"):
+        if meta.get(key) or live.get(key):
+            limits[key] = meta.get(key) or live[key]
+    if meta.get("contract_refs"):
+        limits["contract_refs"] = list(dict.fromkeys([
+            *meta["contract_refs"], *(live.get("contract_refs") or []),
+        ]))
+    if "unverified" in (meta.get("contract_match"), live.get("contract_match")):
+        limits["contract_match"] = "unverified"
+        return
+    if (meta.get("doc_family") != "act" or chunk.get("doc_family") != "act"
+            or support.get("doc_family", "act") != "act" or meta.get("lane") != "documental"):
+        return
+    target = kind(chunk["quote"])
+    if (not target or kind(chunk.get("title") or "") != target
+            or support.get("title") != chunk.get("title")
+            or meta.get("dossier_role") != "acta_" + target
+            or meta.get("contract_match") != "project_only"
+            or any(live.get(k, meta[k]) != meta[k] for k in
+                   ("doc_family", "dossier_role", "contract_match"))
+            or any(limits.get(k) for k in limits if k != "contract_refs")
+            or not all(source_version(chunk).values()) or len(str(chunk.get("sha256"))) != 64
+            or source_version(chunk) != source_version(support)
+            or chunk.get("collection_id") != support.get("collection_id")
+            or any(not source_in_scope(scope, s) or s.get("case_id") or s.get("origin_case_id")
+                   or s.get("category") != "historical_attachment" or not s.get("is_latest")
+                   or s.get("validity") in ("superseded", "repealed") or s.get("needs_review")
+                   or s.get("method") != "native" or s.get("extraction_status") != "ready"
+                   for s in (chunk, support))):
+        return
+    limits.update(dossier_role=meta["dossier_role"], contract_match="project_only")
+
+
 def _secop_partial_state(request, finding):
     """Permitir un borrador parcial únicamente con citas verificadas de esta petición."""
     logs = finding.get("secop_lookups", [])
-    if not request or not finding.get("supports") or finding.get("status") == "error":
+    if (not request or not finding.get("supports") or finding.get("status") == "error"
+            or has_contradiction(finding)):
         return None
     from .tabular_answers import table_paragraphs
 
@@ -129,6 +176,10 @@ class _GuardedEngine:
         return self._call("check", args)
 
     @property
+    def numeric_review(self):
+        return getattr(self.engine, "numeric_review", False)
+
+    @property
     def can_repair(self):
         return callable(getattr(self.engine, "repair", None))
 
@@ -137,8 +188,57 @@ class _GuardedEngine:
 
     def check_partial(self, library, case_id, request, finding, partial, *, staged=()):
         """Mismos controles en la bandeja y en la preparación por lotes."""
+        contrast = None
+        if has_contradiction(finding):
+            # Regenerar el contraste desde las líneas y las comprobaciones originales.
+            # Ni un texto editado ni el cierre de un control pueden heredar esta vía.
+            draft = partial["draft"]
+            pending = draft.get("pending", [])
+            contrast = evidence_partial(request, finding, pending)
+            if (not contrast or contrast["draft"] != draft
+                    or partial["checks"]["status"] != "needs_changes"
+                    or not DraftService._same_controls(request, finding, draft)):
+                raise ValueError("No se pudo reproducir la discrepancia y sus controles.")
+            partial = contrast
+            partial["checks"]["local_checks"].append({
+                "code": "contrasting_passages_verified", "passed": True,
+                "description": "Se reprodujeron las versiones atribuidas. El cotejo sigue abierto.",
+            })
         _recheck_tables(library, case_id, finding, partial, staged=staged)
+        if (finding.get("tabular_result") or {}).get("mode") in {"grouped", "records"}:
+            # Los agregados proceden de la reproducción completa realizada arriba.
+            # La fila de anclaje por sí sola nunca acredita el texto ni las cifras.
+            from .tabular_answers import scoped_plan, table_paragraphs
+
+            plan = scoped_plan(request)
+            anchors = [r for r in finding["supports"] if r.get("tabular_query")]
+            allowed = request.get("allowed_collection_ids", [])
+            expected = table_paragraphs(finding)
+            paragraphs = partial["draft"]["paragraphs"]
+            if (not plan or len(anchors) != 1 or not expected
+                    or finding.get("request_id") != request.get("id")
+                    or request.get("case_id") != case_id
+                    or anchors[0].get("collection_id") not in allowed
+                    or paragraphs[:len(expected)] != expected
+                    or (contrast is None and paragraphs != expected)
+                    or (contrast is not None and (plan["mode"] != "records"
+                                                   or len(paragraphs) <= len(expected)))
+                    or partial["draft"]["status"] != "needs_evidence"
+                    or not partial["draft"].get("pending")):
+                raise ValueError("No se pudo verificar la respuesta contra la matriz.")
+            saved = anchors[0]["tabular_query"]["plan"]
+            if not saved.get("sheet_id") or saved != {**plan, "sheet_id": saved["sheet_id"]}:
+                raise ValueError("La consulta de la matriz no corresponde a la petición actual.")
+            partial["checks"]["local_checks"].append({
+                "code": "matrix_statements_verified", "passed": True,
+                "description": "Se reprodujeron los filtros, las cifras y el texto de cada "
+                               "párrafo con la matriz autorizada.",
+            })
+            return partial
+        if contrast is not None:
+            return partial
         # Un parcial sin localización no puede heredar el trato de un lector antiguo.
+        finding = for_claims(finding)
         draft = partial["draft"]
         finding.setdefault("citation_locations", [])
         audit = grounding(finding, draft["paragraphs"], request=request)
@@ -169,6 +269,11 @@ class DraftService:
         if received != case_reference_date(case):
             case["corrected_reference_date"] = received
         return case
+
+    def _review_policy(self):
+        if getattr(self.settings, "numeric_review", False):
+            return {"numeric_review_policy": REVIEW_POLICY}
+        return {}
 
     def _fingerprint(self, case, source_run):
         intake = getattr(self, "initial_review", None)
@@ -208,6 +313,7 @@ class DraftService:
                 "draft_version": (PILOT_DRAFT_VERSION
                                   if self.settings.procedure_scope_pilot else DRAFT_VERSION),
                 "detail_policy": DETAIL_POLICY_HASH,
+                **self._review_policy(),
                 **({"procedure_scope_policy": PROCEDURE_SCOPE_POLICY_HASH}
                    if self.settings.procedure_scope_pilot else {}),
             }
@@ -245,6 +351,7 @@ class DraftService:
             "model": self.settings.model,
             "retrieval": self.sources_service.retrieval_signature(),
             "reader_policy": self.sources_service.reader_policy(),
+            **self._review_policy(),
         })
 
     def _current(self, case_id):
@@ -350,11 +457,12 @@ class DraftService:
             # únicamente los originales usados por el mapa, no la biblioteca entera.
             selected = {source["source_id"] for finding in findings
                         for source in [*finding.get("supports", []),
+                                       *finding.get("control_refs", []),
                                        *finding.get("candidate_documents", [])]}
             selected_chunks = {
                 s["chunk_id"]
                 for finding in findings
-                for s in finding.get("supports", [])
+                for s in [*finding.get("supports", []), *finding.get("control_refs", [])]
                 if s.get("chunk_id")
             } | {
                 frag["chunk_id"]
@@ -381,11 +489,15 @@ class DraftService:
                 finding.get("request_id") for finding in findings
             } != set(request_ids):
                 raise Conflict("El mapa no contiene una evaluación completa de cada solicitud.")
+            scope = dict(case_id=case_id,
+                         allowed_collection_ids=self.library.linked_collections(case_id))
             reconciled = {}
             for finding in findings:
                 if finding.get("status") == "error":
                     continue
                 supports, seen = [], set()
+                has_act = any((s.get("retrieval_metadata") or {}).get("doc_family") == "act"
+                              for s in finding.get("supports", []))
                 for support in finding.get("supports", []):
                     chunk_id = support.get("chunk_id")
                     chunk = by_chunk.get(chunk_id)
@@ -408,12 +520,36 @@ class DraftService:
                         )
                     seen.add(chunk_id)
                     extra = {"reason": support.get("reason", ""), "role": support.get("role")}
+                    # Al rematerializar las líneas no perder las restricciones que
+                    # llegaron con la unidad normativa o el ejemplo seleccionado.
+                    metadata = support.get("retrieval_metadata") or {}
+                    limits = {k: metadata[k] for k in (
+                        "review_only", "partial_extract", "row_example", "article_status",
+                        "article_number", "inferred_doc_status",
+                    ) if k in metadata}
+                    if (has_act and chunk.get("lane") == "documental"
+                            and chunk.get("doc_family") in {"act", "contract_record"}
+                            and support.get("role") == "historical_evidence"):
+                        _act_limits(chunk, support, scope, limits)
+                    if (chunk.get("lane") == "tabular" and metadata.get("lane") == "tabular"
+                            and metadata.get("contract_match") == "exact"):
+                        # El contraste vuelve a comprobar el ID sobre la fila íntegra.
+                        limits["contract_match"] = "exact"
+                    if limits:
+                        extra["retrieval_metadata"] = {**(chunk.get("retrieval_metadata") or {}),
+                                                       **limits}
                     if receipt := support.get("provenance_receipt"):
                         if self.library.provenance_receipt(case_id, support) != receipt:
                             raise Conflict(
                                 "Cambió la procedencia de una cita. Actualiza las fuentes."
                             )
                         extra["provenance_receipt"] = receipt
+                        # El cotejo local necesita esta señal después de volver a leer
+                        # el pasaje. La comprobación sigue exigiendo ambos objetos,
+                        # contraparte y referencia exactas antes de redactar.
+                        if (chunk.get("lane") == "documental"
+                                and metadata.get("matrix_period_check") is True):
+                            extra.setdefault("retrieval_metadata", {})["matrix_period_check"] = True
                     if support.get("tabular_query") and chunk.get("lane") == "tabular":
                         extra["tabular_query"] = support["tabular_query"]
                     if support.get("sap_citation") and chunk.get("lane") == "tabular":
@@ -421,9 +557,16 @@ class DraftService:
                     if support.get("dossier_citation") and chunk.get("lane") == "documental":
                         extra["dossier_citation"] = support["dossier_citation"]
                     if support.get("ocr_vision_verified") and support.get("ocr_verification"):
-                        extra["needs_review"] = False
-                        extra["ocr_vision_verified"] = True
-                        extra["ocr_verification"] = support["ocr_verification"]
+                        candidate = {
+                            **chunk,
+                            "needs_review": False,
+                            "ocr_vision_verified": True,
+                            "ocr_verification": support["ocr_verification"],
+                        }
+                        if is_vision_verified(candidate):
+                            extra["needs_review"] = False
+                            extra["ocr_vision_verified"] = True
+                            extra["ocr_verification"] = support["ocr_verification"]
                     supports.append({**chunk, **extra})
                 documents, document_ids = [], set()
                 selected_ids = {support["source_id"] for support in supports}
@@ -502,7 +645,7 @@ class DraftService:
                     # verificadas. Los candidatos se conservan en el mapa original.
                     reconciled[finding["request_id"]]["secop_lookups"] = [
                         {k: entry[k] for k in ("source_id", "status", "query", "incomplete",
-                                              "listing") if k in entry}
+                                              "listing", "version") if k in entry}
                         for entry in finding["secop_lookups"]
                         if entry.get("status") == "verified"
                         and entry.get("source_id") in selected_ids
@@ -515,7 +658,7 @@ class DraftService:
                     # Un informe reproducible o una ficha identificada no sustituyen
                     # las líneas que faltan al revisar prosa libre de un parcial.
                     current["citation_locations"] = []
-            case["allowed_collection_ids"] = self.library.linked_collections(case_id)
+            case["allowed_collection_ids"] = scope["allowed_collection_ids"]
             return case, source_run, reconciled, fingerprint, by_chunk
 
     @staticmethod
@@ -525,10 +668,33 @@ class DraftService:
             for s in (supports or [])
         ]
 
+    @staticmethod
+    def _same_controls(request, finding, draft):
+        def controls(items):
+            return [
+                {k: v for k, v in item.items() if k not in {"resolution", "origins"}}
+                for item in items
+            ]
+
+        pending = normalize_pending(request, finding, [])
+        return (controls(pending) == controls(draft.get("pending", []))
+                and all(DraftService._is_open_pending(p) for p in draft.get("pending", [])))
+
+    @staticmethod
+    def _same_partial(request, finding, draft):
+        """Reproducir sin IA el texto y los controles antes de cambiar de mapa."""
+        if not DraftService._same_controls(request, finding, draft):
+            return False
+        refreshed = evidence_partial(request, finding, draft.get("pending", []))
+        return bool(refreshed and refreshed["draft"]["paragraphs"] == draft.get("paragraphs"))
+
     def _retained_draft_results(
         self, case, previous, all_findings, active_ids, target_set, fingerprint
     ):
         if not previous:
+            return []
+        policy = self._review_policy().get("numeric_review_policy")
+        if previous.get("numeric_review_policy") != policy:
             return []
         if previous["fingerprint"] == fingerprint:
             return [
@@ -542,6 +708,7 @@ class DraftService:
             and previous.get("model") == self.settings.model
         ):
             retained = []
+            requests = None
             for r in previous.get("results", []):
                 rid = r.get("request_id")
                 if rid in active_ids or rid in target_set:
@@ -551,6 +718,15 @@ class DraftService:
                         == self._support_signature(cur.get("supports"))
                         and r.get("citation_locations") == cur.get("citation_locations")
                         and r.get("sufficiency", {}) == cur.get("sufficiency", {})):
+                    if (r.get("draft") or {}).get("evidence_partial"):
+                        if requests is None:
+                            requests = {p["id"]: p for p in build_source_requests(
+                                case, reference_date=case.get("corrected_reference_date")
+                            )}
+                        if rid not in requests or not self._same_partial(
+                            requests[rid], cur, r["draft"]
+                        ):
+                            continue
                     retained.append(deepcopy(r))
             return retained
         return []
@@ -583,6 +759,7 @@ class DraftService:
                 source_fingerprint=source_run["fingerprint"],
                 case_version=case["version"],
                 model=self.settings.model,
+                **self._review_policy(),
                 draft_version=(
                     PILOT_DRAFT_VERSION if self.settings.procedure_scope_pilot else DRAFT_VERSION
                 ),
@@ -683,6 +860,7 @@ class DraftService:
                 source_fingerprint=source_run["fingerprint"],
                 case_version=case["version"],
                 model=self.settings.model,
+                **self._review_policy(),
                 draft_version=(PILOT_DRAFT_VERSION
                                if self.settings.procedure_scope_pilot else DRAFT_VERSION),
                 results=retained_results,
@@ -747,6 +925,12 @@ class DraftService:
             or "analysis_error" in finding.get("evidence_states", [])
         ):
             return False
+        if any(p.get("basis") == "contradiction" and DraftService._is_open_pending(p)
+               for p in row.get("pending", [])):
+            if (row.get("edited_by") or not has_contradiction(finding)
+                    or any(not DraftService._is_open_pending(p) for p in row["pending"])):
+                return False
+            return evidence_partial(row.get("request_snapshot"), finding, row["pending"]) or False
         allow_advisory = bool(allow_advisory_checks and finding.get("supports"))
         # Si la vigencia en el cargo sigue abierta, redactar solo los hechos de
         # designación/posesión ya verificados. No gastar otra lectura para afirmar
@@ -810,7 +994,7 @@ class DraftService:
         selected = {s["chunk_id"]: s for s in value["supports"]}
         cited = {cid for p in decisions for cid in p["resolution"].get("cited_chunk_ids", [])}
         for source in row["available_supports"]:
-            if source["chunk_id"] in cited:
+            if source["chunk_id"] in cited and not source.get("check_only_for"):
                 selected[source["chunk_id"]] = deepcopy(source)
         value["supports"] = list(selected.values())
         return value
@@ -920,6 +1104,8 @@ class DraftService:
                 owned_engine = engine = OpenAIDraftEngine(
                     self.settings.api_key, self.settings.model,
                     procedure_scope_pilot=self.settings.procedure_scope_pilot,
+                    numeric_review=getattr(self.settings, "numeric_review", False),
+                    service_tier=self.settings.general_service_tier,
                 )
             with SqliteSaver.from_conn_string(
                 str(self.settings.data_dir / "draft_checkpoints.sqlite")
@@ -1015,15 +1201,15 @@ class DraftService:
                     partial = finding.pop("_checked_partial", None) or _secop_partial_state(
                         request, finding
                     )
-                    # Las coincidencias ambiguas solo pertenecen al seguimiento
-                    # de fuentes, nunca a las entradas del redactor ni a su caché.
-                    finding.pop("secop_lookups", None)
                     if partial is not None:
                         state = guarded.check_partial(
                             self.library, case["id"], request, finding, partial
                         )
                         check_inputs()
                         return result_with_timings()
+                    # El cotejo local necesita la traza de identidad de SECOP. El
+                    # redactor de texto libre y su caché nunca reciben candidatos.
+                    finding = for_claims(finding)
                     with SqliteSaver.from_conn_string(
                         str(self.settings.data_dir / "draft_checkpoints.sqlite")
                     ) as saver:
@@ -1056,7 +1242,11 @@ class DraftService:
                                         "planificar": "redactar",
                                         "redactar": "comprobar",
                                         "comprobar": None,
-                                        "ajustar_citas": "recomprobar",
+                                        "ajustar_citas": (
+                                            "recomprobar" if (state.get("repair") or {}).get(
+                                                "changed"
+                                            ) else None
+                                        ),
                                         "recomprobar": None,
                                     }.get(node)
                                     if (

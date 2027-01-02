@@ -16,11 +16,64 @@ class ApplicationAssessment(StrictModel):
 
 class SourceUncertainty(StrictModel):
     requirement_ids: list[str] = Field(min_length=1, max_length=64)
-    coverage_indexes: list[StrictInt] = Field(min_length=1, max_length=20)
-    basis: Literal["contradiction", "content_gap"]
+    coverage_indexes: list[StrictInt] = Field(
+        min_length=1, max_length=20,
+        description="Posiciones desde cero de las afirmaciones afectadas por esta incertidumbre. "
+                    "Cada una debe tener application.status='unresolved'. Vincula solo las "
+                    "afectadas y enlázalas también a los incisos del control.",
+    )
+    basis: Literal["contradiction", "content_gap"] = Field(
+        description="contradiction exige dos pasajes literales distintos en la cobertura "
+                    "enlazada, uno por cada afirmación incompatible. Si falta corroborar "
+                    "la premisa de la petición frente a un único pasaje, usa content_gap "
+                    "y conserva el control de identidad o aplicabilidad."
+    )
     affected_claim: str = Field(min_length=1, max_length=2000)
     why_unresolved: str = Field(min_length=1, max_length=2000)
     required_check: str = Field(min_length=1, max_length=2000)
+
+
+def link_declared_uncertainties(selection):
+    """Invert only the reader's explicit control edges before normal validation.
+
+    Never infer applicability or add a control. Explicit nonempty reverse links
+    are checked as supplied, even when they conflict with the forward links.
+    """
+    if not selection.uncertainties:
+        return selection
+    by_aspect: dict[int, list[int]] = {}
+    by_requirement: dict[str, list[int]] = {}
+    for index, control in enumerate(selection.uncertainties):
+        for aspect in set(control.coverage_indexes):
+            by_aspect.setdefault(aspect, []).append(index)
+        for rid in set(control.requirement_ids):
+            by_requirement.setdefault(rid, []).append(index)
+
+    coverage = []
+    for i, row in enumerate(selection.coverage):
+        app = row.application
+        if app.status == "unresolved" and not app.uncertainty_indexes and i in by_aspect:
+            app = app.model_copy(update={"uncertainty_indexes": by_aspect[i]})
+            row = row.model_copy(update={"application": app})
+        coverage.append(row)
+    checks = []
+    for check in selection.requirement_checks:
+        indexes = by_requirement.get(check.requirement_id)
+        if check.status == "pending" and not check.uncertainty_indexes and indexes:
+            check = check.model_copy(update={"uncertainty_indexes": indexes})
+        checks.append(check)
+    return selection.model_copy(update={"coverage": coverage, "requirement_checks": checks})
+
+
+def uncertainty_passages(covered, coverage, index):
+    """Proyectar los pasajes únicos en el orden de las afirmaciones vinculadas."""
+    passages = dict.fromkeys(
+        (citation["chunk_id"], citation["quote"])
+        for i in covered for citation in coverage[i]["citations"]
+    )
+    return [{"chunk_id": cid, "quote": quote,
+             "source_id": index[cid]["source_id"], "role": index[cid]["role"]}
+            for cid, quote in passages]
 
 
 def validated_uncertainties(selection, request, coverage, supports, requirement_checks):
@@ -84,18 +137,10 @@ def validated_uncertainties(selection, request, coverage, supports, requirement_
                                                for i in checks[rid]["coverage_indexes"]}):
             raise DomainError(
                 "La incertidumbre incorpora cobertura de otros incisos no vinculados.")
-        passages = list(dict.fromkeys(
-            (citation["chunk_id"], citation["quote"])
-            for i in covered for citation in coverage[i]["citations"]
-        ))
+        passages = uncertainty_passages(covered, coverage, index)
         if row["basis"] == "contradiction" and len(passages) < 2:
             raise DomainError("Una contradicción necesita al menos dos pasajes contrastados.")
-        validated.append({
-            **row,
-            "passages": [{"chunk_id": cid, "quote": quote,
-                          "source_id": index[cid]["source_id"], "role": index[cid]["role"]}
-                         for cid, quote in passages],
-        })
+        validated.append({**row, "passages": passages})
     return validated
 
 

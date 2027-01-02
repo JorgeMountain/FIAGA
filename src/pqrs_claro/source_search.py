@@ -219,6 +219,7 @@ class UnifiedSearchSession:
         input_sha: str | None = None,
         titles=None,
         local_session=None,
+        evidence_refinement: bool = False,
         use_ai_planner: bool = False,
         use_ai_reranker: bool = False,
     ):
@@ -228,6 +229,11 @@ class UnifiedSearchSession:
         self.input_sha = input_sha
         self.titles = titles or {}
         self._local_session = local_session
+        self.evidence_options = frozenset()
+        if evidence_refinement:
+            from .evidence_refinement import OPTIONS
+
+            self.evidence_options = OPTIONS
         self.use_ai_planner = bool(use_ai_planner)
         self.use_ai_reranker = bool(use_ai_reranker)
         if not requests:
@@ -323,6 +329,12 @@ class UnifiedSearchSession:
                     unified_candidates = inherited + unified_candidates
                 else:
                     unified_candidates.extend(inherited)
+            if self.evidence_options and not followup:
+                from .evidence_refinement import refine
+
+                unified_candidates = refine(
+                    self, request, text, unified_candidates, limit, vector,
+                )
 
         local_candidates = []
         if self._local_session is not None:

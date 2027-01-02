@@ -6,6 +6,7 @@ from typing import Literal
 from pydantic import Field, StrictInt
 
 from .models import DomainError, StrictModel
+from .request_parts import numbered_blocks
 
 PROCEDURE_SCOPE_CHECK_GUIDANCE = """
 Comprueba también la unidad del procedimiento: relaciona para CADA regla su objeto,
@@ -48,9 +49,10 @@ _BOUNDARY = re.compile(
 def build_requirements(request):
     """Preserve every character apart from separators/whitespace; no paraphrase."""
     text = str(request.get("description") or request.get("title") or "").strip()
+    pieces = (p.strip() for block in numbered_blocks(text) for p in _BOUNDARY.split(block))
     return [
-        {"id": f"R{i}", "text": part.strip()}
-        for i, part in enumerate((p for p in _BOUNDARY.split(text) if p.strip()), 1)
+        {"id": f"R{i}", "text": part}
+        for i, part in enumerate((p for p in pieces if p), 1)
     ]
 
 

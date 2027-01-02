@@ -5,6 +5,14 @@ Aplica este criterio a cualquier expediente, tema y documento. Decide según lo
 efectivamente solicitado y las afirmaciones que se pretenden sostener, nunca por
 el nombre del archivo, la identidad del caso o que se trate de una demostración.
 
+El alcance lo fija la solicitud original. Distingue cada sujeto, periodo, acción y
+supuesto que delimita la pregunta. Una regla vecina, otra modalidad o un supuesto
+independiente del mismo documento no amplían ese alcance. Comprueba si omitirlos
+cambiaría la respuesta para los sujetos y condiciones solicitados. Si no la cambia,
+son contexto opcional. No los exijas como parte de un listado ni abras pendientes
+por ellos. Si se pide el catálogo completo, si afectan la respuesta o si son una
+excepción o condición aplicable, sí deben quedar cubiertos o con pendiente concreto.
+
 Una consulta de reglas, requisitos, plazos, horarios, costos o instrucciones
 generales puede contestarse con fuentes pertinentes que cubran ese alcance. No
 exige comprobar que el solicitante ya realizó el trámite, aportar su expediente
@@ -27,3 +35,18 @@ necesarias para aplicar una regla. Una regla general no acredita un hecho person
 Este criterio no autoriza cerrar comprobaciones guardadas ni aprobar respuestas.
 
 """
+
+
+def scope_crosscheck(request, units):
+    """Mostrar el vínculo entre cada inciso y lo planeado sin recortar sus fuentes."""
+    return [
+        {
+            "requirement_id": item["id"],
+            "requested": item["text"],
+            "required_units": [u["id"] for u in units
+                               if u["requirement_id"] == item["id"] and u["required"]],
+            "optional_units": [u["id"] for u in units
+                               if u["requirement_id"] == item["id"] and not u["required"]],
+        }
+        for item in request.get("request_requirements") or []
+    ]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
@@ -129,6 +130,7 @@ def test_ocr_vision_verifier_clears_verified_and_preserves_mismatched_with_cache
             return SimpleNamespace(output_parsed=self.verdict)
 
     good_verdict = _VisionOcrVerdict(
+        visual_anchors="92",
         status="verified",
         confidence=0.96,
         mismatches=[],
@@ -143,7 +145,7 @@ def test_ocr_vision_verifier_clears_verified_and_preserves_mismatched_with_cache
     )
     candidate = {
         "source_id": "doc_ocr_1",
-        "sha256": "abc123",
+        "sha256": hashlib.sha256(pdf_path.read_bytes()).hexdigest(),
         "title": "Estatuto Financiero",
         "location_kind": "page",
         "page": 1,
@@ -178,6 +180,18 @@ def test_ocr_vision_verifier_clears_verified_and_preserves_mismatched_with_cache
     assert checked[0]["needs_review"] is True
     assert checked[0]["ocr_verification"]["verified"] is False
     assert checked[0]["ocr_verification"]["mismatches"]
+
+    # Un cambio de esfuerzo requiere otra lectura aun con el mismo modelo y documento.
+    alternate = OcrVisionVerifier(
+        api_key="test", model=verifier.model, reasoning_effort="low",
+        data_dir=tmp_path / "data", library=library,
+        client=SimpleNamespace(responses=FakeResponses(bad_verdict)),
+    )
+    item, = alternate.verify_candidates("case-1", [candidate])
+    assert item["needs_review"] and item["ocr_verification"]["reasoning_effort"] == "low"
+    assert len(calls) == 3
+    assert verifier.verify_candidates("case-1", [candidate])[0]["ocr_vision_verified"]
+    assert len(calls) == 3
 
 
 def test_draft_ready_respects_strict_vs_advisory_checks_policy():
@@ -468,6 +482,7 @@ def test_ocr_vision_verifier_checks_full_quote_beyond_4000_chars(tmp_path: Path)
                         confidence=0.98,
                         mismatches=[],
                         summary="Prefijo correcto.",
+                        visual_anchors="1 " * prompt_text.count("Artículo 1."),
                     )
                 )
 
@@ -491,7 +506,7 @@ def test_ocr_vision_verifier_checks_full_quote_beyond_4000_chars(tmp_path: Path)
         [
             {
                 "source_id": "doc_long",
-                "sha256": "b" * 64,
+                "sha256": hashlib.sha256(pdf_path.read_bytes()).hexdigest(),
                 "page": 1,
                 "location_kind": "page",
                 "title": "Norma larga",

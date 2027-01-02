@@ -40,6 +40,70 @@ def verdict(sid="T1", ids=None, status="supported"):
                 status=status, explanation="Cotejo de prueba.")
 
 
+def _numeric_review(statement, evidence):
+    row = record(True, statement)
+    row["available_supports"][0]["quote"] = evidence + "\r\n" + OUTSIDE
+    row["sufficiency"]["coverage"][0]["citations"][0]["quote"] = evidence + "\r\n"
+    return grounding(row, row["paragraphs"])
+
+
+@pytest.mark.parametrize("statement, evidence", [
+    ("El descuento es del 8 %.", "El descuento es del (8%)."),
+    ("La tasa es 2,5%.", "La tasa es 2,5\u00a0%."),
+    ("El valor es $1.350.000 COP.", "El valor es $ 1.350.000,00."),
+    ("El valor es $1.350.000.", "El valor es $1.350.000.00."),
+    ("El valor es $7.500,15.", "El valor es COP 7500,15."),
+    ("Es el 9 de mayo de 2023.", "Es el 2023-05-09."),
+    ("Es el 2024-02-29.", "Es el 29 de febrero del 2024."),
+])
+def test_format_equivalence_is_bidirectional_and_still_needs_semantic_support(
+    statement, evidence,
+):
+    for text, passage in ((statement, evidence), (evidence, statement)):
+        audit = _numeric_review(text, passage)
+        assert not audit.validate([verdict()])[1]
+        assert audit.validate([verdict(status="contradicted")])[1]
+
+
+@pytest.mark.parametrize("statement, evidence", [
+    ("8 %", "8"),
+    ("8", "8 %"),
+    ("8 %", "18 %"),
+    ("-8 %", "8 %"),
+    ("$400", "$400,01"),
+    ("$400", "-$400"),
+    ("$400", "400"),
+    ("$400", "$400 USD"),
+    ("$400 COP", "US$400"),
+    ("$400.000", "$400,000"),
+    ("$400.000", "$400.00.0"),
+    ("$400.000", "Contrato 400.000"),
+    ("Acto 400000", "Acto 400.000"),
+    ("2023-02-29", "29 de febrero de 2023"),
+    ("5 de junio de 2024", "2024-05-06"),
+    ("27 de enero de 2025", "27 de febrero de 2025 y 2 de enero de 2025"),
+    ("Artículo 12", "12 de octubre de 2026"),
+    ("Artículo 2026", "2026-07-10"),
+])
+def test_values_keep_their_type_sign_precision_and_date_parts(statement, evidence):
+    audit = _numeric_review(statement, evidence)
+    assert audit.validate([verdict()])[1][0]["code"] == "number_outside_lines"
+
+
+def test_equivalent_value_still_requires_literal_quotes_and_selected_lines():
+    audit = _numeric_review("«8 %»", "8%")
+    assert audit.validate([verdict()])[1][0]["code"] == "quote_outside_lines"
+    audit = _numeric_review("Se pagaron $ 3.000,00.", "Se pagaron $10.000.")
+    assert audit.validate([verdict()])[1][0]["code"] == "number_outside_lines"
+    row = record(True, "Tasa del 8 %.")
+    row["available_supports"].append(reviews.support(
+        origin_selection="candidate", chunk_id="rate", quote="Tasa del 8%"))
+    row["paragraphs"][0]["cited_chunk_ids"].append("rate")
+    audit = grounding(row, row["paragraphs"])
+    assert audit.validate([verdict(ids=["L1"])])[1][0]["code"] == "number_outside_lines"
+    assert not audit.validate([verdict(ids=["L2"])])[1]
+
+
 def test_only_lines_in_this_paragraph_and_in_the_original_order():
     original = record(True)
     for text in ["«La matrícula […] para 2025».", "“aval del comité”", '"La matrícula"']:
@@ -139,6 +203,9 @@ def test_local_ranges_do_not_expand_when_a_draft_quotes_nearby_text():
     assert checks["status"] == "needs_changes"
     assert "quote_outside_lines" in {i["code"] for i in checks["issues"]}
     assert len(calls) == 3
+    planner = json.loads(calls[0]["input"])["finding"]["supports"][0]
+    assert planner["authorized_ranges"] == [[1, 1]]
+    assert len(planner["numbered_lines"]) == 2
     assert json.loads(calls[1]["input"])["authorized_passages"]["L1"]["text"] == LINE + "\r\n"
     assert json.loads(calls[2]["input"])["statement_review"]["statements"][0][
         "allowed_passage_ids"] == ["L1"]

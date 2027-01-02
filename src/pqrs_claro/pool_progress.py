@@ -15,8 +15,10 @@ class JobProgress:
         self.requests = {}
         self.stage = "preanalysis" if stage == "preparing" else "integration"
 
-    def persist(self, *, begin=False, output=None):
+    def persist(self, *, begin=False, output=None, discard_search=False):
         kwargs = {"output": output} if output is not None else {}
+        if discard_search:
+            kwargs["discard_search"] = True
         self.save(dict(stage=self.stage, status="running", steps=self.steps,
                        requests=list(self.requests.values())), begin=begin, **kwargs)
 
@@ -43,6 +45,19 @@ def report_requests(requests):
             for r in requests
         }
         progress.persist()
+
+
+def discard_search_progress():
+    """Conservar el escrito identificado sin mostrar pasajes de un intento descartado."""
+    progress = _observer.get()
+    if progress is None:
+        return
+    with progress.lock:
+        progress.steps["library"] = "pending"
+        for row in progress.requests.values():
+            row.update(sources="pending", drafting="pending")
+            row.pop("secop_pending", None)
+        progress.persist(discard_search=True)
 
 
 def report_step(name, status, request_id=None, *, result=None):

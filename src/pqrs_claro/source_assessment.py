@@ -12,7 +12,9 @@ from typing import Any, Literal
 
 from openai import OpenAI, OpenAIError
 from pydantic import Field, StrictInt, ValidationError
+from pydantic.json_schema import SkipJsonSchema
 
+from .citation_binding import bind_reader_citations
 from .config import DEFAULT_SOURCE_SERVICE_TIER
 from .evidence_contract import apply_evidence_contract, requested_delivery_task
 from .evidence_selection import ambiguous_copy, order_candidates, order_selection, reader_fields
@@ -22,6 +24,7 @@ from .performance_metrics import metrics_http_client, operation, provider_call
 from .request_intent import PENDING_TASK_GUIDANCE
 from .request_requirements import RequirementLinks, SourceRequirementCheck
 from .response_scope import RESPONSE_SCOPE_GUIDANCE
+from .review_pairs import reader_pairs
 from .source_context import request_for_assessment
 from .source_documents import (
     delivery_document_target,
@@ -49,7 +52,12 @@ from .source_sufficiency import (
     document_delivery_states,
     validated_coverage,
 )
-from .source_uncertainties import ApplicationAssessment, SourceUncertainty, uncertainty_pending
+from .source_uncertainties import (
+    ApplicationAssessment,
+    SourceUncertainty,
+    link_declared_uncertainties,
+    uncertainty_pending,
+)
 from .source_validity import validity_check_outcome
 
 
@@ -125,7 +133,21 @@ class _SourceSelection(StrictModel):
     uncertainties: list[SourceUncertainty] = Field(default_factory=list, max_length=20)
 
 
+# The reader declares each relation once, on the uncertainty. Local adapters
+# can still supply explicit reverse links, which remain subject to validation.
+_ReverseLinks = SkipJsonSchema[list[StrictInt]]
+
+
+class _LocatedApplication(ApplicationAssessment):
+    uncertainty_indexes: _ReverseLinks = Field(default_factory=list, max_length=20)
+
+
+class _LocatedRequirement(SourceRequirementCheck):
+    uncertainty_indexes: _ReverseLinks = Field(default_factory=list, max_length=20)
+
+
 class _LocatedCoverage(_Coverage):
+    application: _LocatedApplication
     citations: list[PassageRange] = Field(min_length=1, max_length=8)
 
 
@@ -136,7 +158,18 @@ class _LocatedDeclaredCheck(PassageRange):
 
 class _LocatedSourceSelection(_SourceSelection):
     coverage: list[_LocatedCoverage] = Field(default_factory=list, max_length=20)
+    requirement_checks: list[_LocatedRequirement] = Field(default_factory=list, max_length=64)
     declared_checks: list[_LocatedDeclaredCheck] = Field(default_factory=list, max_length=8)
+
+
+class _ContentCoverage(_LocatedCoverage):
+    use: Literal["attributed_content", "verified_fact", "official_status", "rule"]
+
+
+class _ContentSelection(_LocatedSourceSelection):
+    """Mantener citas, verificaciones e incisos cuando ningún rol permite entrega."""
+
+    coverage: list[_ContentCoverage] = Field(default_factory=list, max_length=20)
 
 
 class _HypothesisVerification(StrictModel):
@@ -154,7 +187,7 @@ class _IndependentLocatedSourceSelection(_LocatedSourceSelection):
 
 
 class _LinkedCheck(RequirementLinks):
-    uncertainty_indexes: list[StrictInt] = Field(default_factory=list, max_length=20)
+    uncertainty_indexes: _ReverseLinks = Field(default_factory=list, max_length=20)
 
 
 class _CompactLocatedSelection(_LocatedSourceSelection):
@@ -273,6 +306,10 @@ request.context contiene contexto del MISMO escrito: padres, hijos y numerales r
 Úsalo para resolver pronombres, listas y referencias; evalúa solamente la solicitud actual.
 Ese contexto no es evidencia institucional ni convierte cada pregunta relacionada en
 un requisito adicional. No pidas de nuevo un dato ya explícito en ese contexto.
+Para los cortes temporales distingue la fecha del escrito (context.document_date) de la
+recepción registrada (recorded_receipt_date). La fecha del escrito y el corte de consulta
+(reference_date) por sí solos no acreditan la radicación. En pendientes conserva la
+condición «a la fecha de radicación» sin asignarle una fecha inferida.
 
 request.context.document_context.excerpts conserva párrafos literales del PDF original:
 delimitan población, nivel, norma, período, condiciones y propósito. No son evidencia
@@ -302,15 +339,17 @@ concluir, contrasta todos los elementos y condiciones de cada inciso con TODOS l
 pasajes pertinentes, incluidas continuaciones y excepciones. Una lista parcial no
 cubre una petición de enumerar requisitos o pasos; el título del artículo no basta.
 status=supported necesita coverage_indexes (posiciones 0-based de coverage) que
-respalden íntegramente ese inciso, y missing_indexes y uncertainty_indexes vacíos.
+respalden íntegramente ese inciso y missing_indexes vacío.
 status=pending necesita missing_indexes (posiciones 0-based de missing) o
-uncertainty_indexes (posiciones 0-based de uncertainties) con una brecha concreta del inciso;
+una entrada de uncertainties que identifique ese inciso y su cobertura;
 puede conservar coverage_indexes para lo que sí se sabe. Una advertencia genérica
 de metadatos no sustituye una brecha de contenido. explanation razona la suficiencia
 o lo que falta. coverage_complete es true si y solo si todos los incisos están
 supported; evalúa CONTENIDO, no si una fuente tiene revisión pendiente en el catálogo.
-Para una consulta informativa sobre lo que dice una norma identificada, puedes usar
-attributed_content y conservar atribución, sin afirmar vigencia actual. Para decidir
+Para una consulta informativa sobre lo que dice una norma identificada, prefiere
+attributed_content (con application=not_requested) y conserva atribución, sin afirmar
+vigencia actual; reserva rule para cuando la solicitud requiera aplicar o determinar
+una norma vigente o aplicable (application=supported o unresolved). Para decidir
 derechos actuales, aplicar una regla a un caso o certificar, conserva los controles
 necesarios. Un año de trámite y otro de convocatoria no son por sí solos contradictorios.
 
@@ -322,16 +361,16 @@ una regla por número, novedad aparente o conveniencia. No conviertas una compar
 histórica bien atribuida ni una diferencia de procedimientos en conflicto aplicable.
 Una explicación de que no se puede decidir cuál regla rige puede responder íntegramente
 un inciso informativo, pero NO resuelve la incertidumbre de aplicación que describe.
-Para cada application unresolved registra uncertainty_indexes (posiciones 0-based en
-uncertainties). Las demás decisiones llevan lista vacía. Cada uncertainty contiene
-requirement_ids, coverage_indexes con vínculo recíproco, basis contradiction o content_gap,
+Por cada application unresolved incluye en uncertainties un control que señale esa
+posición de coverage (desde 0). Un control puede enlazar varios pasajes en conflicto.
+Cada control contiene requirement_ids, coverage_indexes, basis contradiction o content_gap,
 affected_claim, why_unresolved y required_check concreto para decidir la aplicación.
 Contradiction exige pasajes de ambas afirmaciones sobre el MISMO ámbito; content_gap
 identifica la condición necesaria no acreditada. Cada cobertura debe conservar citas
 pertinentes a esa incertidumbre, no un párrafo incidental del mismo archivo. Python
 materializa estos controles aunque missing esté vacío. Si la decisión solicitada no
-puede responderse y el inciso es pending, enlaza esa uncertainty desde requirement_checks
-mediante uncertainty_indexes y conserva los coverage_indexes correspondientes; no exijas
+puede responderse y el inciso es pending, conserva en requirement_checks los coverage_indexes
+correspondientes. Python calcula los enlaces inversos a partir del control. No exijas
 un duplicado en missing. missing_indexes conserva su lista original independiente para
 otras brechas. Un inciso descriptivo íntegramente respondido puede ser supported aunque
 explique una incertidumbre de aplicación: ésta conserva sus requirement_ids y coverage_indexes,
@@ -532,6 +571,17 @@ original identificado por su encabezado, número, fecha y ámbito sobre una menc
 Conserva las citas complementarias y los desacuerdos aunque ya tengas una coincidencia.
 Para artículos y actos cita las líneas de identificación y el enunciado íntegro hasta
 su cierre, incluidas condiciones, fechas, excepciones y continuaciones pertinentes.
+Cuando cites un inciso, parágrafo o texto dentro de un artículo, incluye desde la línea
+del encabezado «Artículo N» si es contigua, o añade una cita separada de esa línea de
+encabezado en el mismo fragmento para que el número de artículo quede acreditado en las
+líneas citadas.
+Si eliges un literal de una enumeración, comprueba quién es el sujeto de la lista.
+Usa article_starts solo como índice local de posibles encabezados. Lee el texto de
+numbered_lines y selecciona además las líneas que vinculan autoridad, función y artículo.
+Si hay otros literales intermedios, usa dos citas del mismo fragmento. No infieras
+esa relación de la posición del encabezado. Si falta, limita la atribución en claim.
+Para búsquedas o entregas previas, conserva qué se buscó, dónde y con qué resultado.
+Separa una petición de certificación, la respuesta previa y el comprobante de ejecución.
 Distingue artículos sucesivos. Si los pasajes no son contiguos usa citas separadas.
 Si el texto se interrumpe, conserva lo respaldado y señala la limitación concreta.
 coverage describe cada componente respaldado de lo solicitado: aspect precisa ese
@@ -547,7 +597,9 @@ Una cobertura parcial conserva los componentes respaldados y sus brechas especí
 use distingue attributed_content (qué consta en el archivo, incluidos hechos históricos
 que se responden conservando esa atribución), verified_fact (hecho acreditado directamente
 con evidencia pertinente), document_delivery (archivo concreto solicitado), official_status
-(autenticidad, expedición, firma o entrega ya ocurridas) y rule (norma aplicable).
+(autenticidad, expedición, firma o entrega ya ocurridas) y rule (norma aplicable; si
+solo describes el texto de una norma con application=not_requested, prefiere
+attributed_content).
 No conviertas preguntas sobre hechos actuales, certificación, autenticidad o entrega en
 consultas sobre el contenido de un archivo para declararlas cubiertas.
 
@@ -668,6 +720,9 @@ def _compact_json(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
+_ARTICLE_START = re.compile(r"^\s*art(?:[íi]culo|\.)\s+\d+\b", re.I)
+
+
 def _reader_candidates(api_candidates):
     """Factor equal metadata within one source version and scope. Keep every passage intact."""
     rows = []
@@ -675,6 +730,9 @@ def _reader_candidates(api_candidates):
     for candidate in api_candidates:
         row = {key: value for key, value in candidate.items() if key != "quote"}
         row["numbered_lines"] = numbered_lines(candidate["quote"])
+        starts = [n for n, text in row["numbered_lines"] if _ARTICLE_START.match(text)]
+        if starts:
+            row["article_starts"] = starts
         rows.append(row)
         if row.get("source_id"):
             identity = _compact_json([row.get(key) for key in (
@@ -685,7 +743,7 @@ def _reader_candidates(api_candidates):
     shared_fields = []
     inline = {"chunk_id", "allowed_roles", "numbered_lines", "page", "line_start", "line_end",
               "method", "location_kind", "needs_review", "retrieval_channel", "semantic_score",
-              "document_identity_rank"}
+              "document_identity_rank", "article_starts"}
     for group in groups.values():
         if len(group) < 2:
             continue
@@ -739,10 +797,14 @@ class OpenAISourceAssessor:
         self, api_key: str, model: str, *, service_tier: str = DEFAULT_SOURCE_SERVICE_TIER,
         provenance_checker=None, compact_assessment=False,
         low_reasoning: bool = False, adaptive_assessment=False,
+        fast_model: str | None = None,
+        auxiliary_reasoning_effort: str | None = None,
     ) -> None:
         assessment_profile(compact_assessment=compact_assessment, low_reasoning=low_reasoning,
                            adaptive_assessment=adaptive_assessment)
         self.model = model
+        self.fast_model = (fast_model or "").strip() or model
+        self.auxiliary_reasoning_effort = auxiliary_reasoning_effort
         self.service_tier = service_tier
         self.provenance_checker = provenance_checker
         self.compact_assessment = compact_assessment
@@ -862,6 +924,25 @@ class OpenAISourceAssessor:
             "coverage_uses_by_role": COVERAGE_USES_BY_ROLE,
         }
         instructions = INSTRUCTIONS
+        if pairs := reader_pairs(request, candidates_by_alias):
+            payload["review_pairs"] = pairs
+            instructions += (
+                "\nreview_pairs propone pares de rangos internos de candidatos ya incluidos. "
+                "Coteja en las líneas la identidad del instrumento y de sus anexos. Si procede, "
+                "conserva ambas versiones con citas propias y atribuidas. Distingue ofrecer "
+                "una copia, tenerla en archivo y probar su entrega. Mantén pendiente toda "
+                "diferencia sin aclarar. La pista no acredita una contradicción ni es citable."
+            )
+        if any((c.get("retrieval_metadata") or {}).get("related_role") for c in candidates):
+            instructions += (
+                "\nrelated_role y related_key solo orientan la lectura. Coteja en las líneas "
+                "el identificador contractual y la concordancia de las partes, objeto o fechas "
+                "antes de relacionar los documentos. Separa el objeto inicial, el cambio "
+                "pactado, lo planeado y lo informado sobre ejecución. Cita cada dato en el "
+                "documento correspondiente. Si la identidad es ambigua limita el contenido "
+                "a lo atribuido a cada pieza y mantén pendiente el vínculo con lo solicitado. "
+                "Un informe no acredita por sí mismo un giro, la entrega o la autenticidad."
+            )
         if any((c.get("retrieval_metadata") or {}).get("row_example") for c in candidates):
             instructions += (
                 "\nLas filas marcadas row_example son ejemplos individuales. Verifica el valor "
@@ -929,6 +1010,16 @@ class OpenAISourceAssessor:
         response_format = (
             _IndependentLocatedSourceSelection if hypotheses else _LocatedSourceSelection
         )
+        if document_kind and payload["document_states"] and not any(
+            "document_delivery" in uses
+            for row in api_candidates for uses in row["allowed_coverage_uses"].values()
+        ):
+            instructions += (
+                "\nNingún pasaje autoriza document_delivery. Conserva la solicitud de copia "
+                "en missing y verifica por separado el contenido que sí consta en las líneas."
+            )
+            if not hypotheses and not compact:
+                response_format = _ContentSelection
         if low:
             api_options["reasoning"] = {"effort": "low"}
         if compact:
@@ -1005,7 +1096,13 @@ class OpenAISourceAssessor:
                 pending[key] = parsed.model_copy(deep=True)
             if isinstance(parsed, _LocatedSourceSelection):
                 parsed = order_selection(parsed, request, candidates_by_alias)
-            remote_selection = parsed.model_dump()
+                remote_selection = parsed.model_dump(exclude={
+                    "coverage": {"__all__": {"application": {"uncertainty_indexes"}}},
+                    "requirement_checks": {"__all__": {"uncertainty_indexes"}},
+                })
+                parsed = link_declared_uncertainties(parsed)
+            else:
+                remote_selection = parsed.model_dump()
             locations, location_errors = [], []
             verifications = None
             if isinstance(parsed, _CompactLocatedSelection):
@@ -1013,7 +1110,12 @@ class OpenAISourceAssessor:
                     parsed = _expand_checks(parsed)
                 except DomainError as exc:
                     location_errors = [{"reason": "missing_requirement_basis", "message": str(exc)}]
+            located = None
+            bindings = []
             if isinstance(parsed, _LocatedSourceSelection) and not location_errors:
+                if not hypotheses:
+                    parsed, bindings = bind_reader_citations(parsed, candidates_by_alias)
+                located = parsed
                 values, locations, location_errors = resolve_passages(parsed, candidates_by_alias)
                 if hypotheses:
                     verifications = values.pop("hypothesis_verifications", [])
@@ -1077,6 +1179,15 @@ class OpenAISourceAssessor:
                     parsed, request, candidates, candidates_by_alias
                 )
             except DomainError as exc:
+                if not errors:
+                    errors = [
+                        {"reason": "missing_application_control", "aspect_index": i,
+                         "message": "Falta en uncertainties el control de esta cobertura "
+                                    "unresolved. Incluye su índice, incisos, motivo y cotejo."}
+                        for i, row in enumerate(parsed.coverage)
+                        if row.application.status == "unresolved"
+                        and not row.application.uncertainty_indexes
+                    ]
                 current_errors = errors or [
                     {"reason": "invalid_evidence_contract", "message": str(exc)}
                 ]
@@ -1117,6 +1228,12 @@ class OpenAISourceAssessor:
                     },
                 }
                 continue
+            if (located is not None and not errors and not hypotheses
+                    and result.get("missing") and not result["sufficiency"]["coverage_complete"]):
+                result, locations = self._check_act_field(
+                    located, request, candidates, candidates_by_alias, api_candidates,
+                    result, locations,
+                )
             if repair_errors:
                 result["citation_validation"] = {
                     "repair_attempts": 1,
@@ -1134,9 +1251,45 @@ class OpenAISourceAssessor:
             )
             if locations:
                 result["citation_locations"] = locations
+            if bindings:
+                result["citation_bindings"] = bindings
             if verifications is not None:
                 result["independent_verifications"] = verifications
             return result
+
+    def _check_act_field(self, located, request, candidates, aliases, api_candidates,
+                         result, locations):
+        """Solo después de validar la lectura original. Una abstención nunca genera reintentos."""
+        from .act_citations import omitted_act_field, preserves_reading
+
+        try:
+            proposal = omitted_act_field(request, result, aliases)
+            if not proposal:
+                return result, locations
+            index, passage = proposal
+            trial = located.model_copy(deep=True)
+            trial.supports.append(_SupportSelection(
+                chunk_id=passage.chunk_id, role="historical_evidence",
+                reason="Cotejo local del campo de fecha de suscripción en el acta citada.",
+            ))
+            trial.coverage[index].citations.append(passage)
+            values, revised_locations, errors = resolve_passages(trial, aliases)
+            if errors:
+                return result, locations
+            parsed = _SourceSelection.model_validate(values)
+            if (coverage_citation_errors(parsed, api_candidates)
+                    or declaration_citation_errors(parsed, api_candidates)):
+                return result, locations
+            revised = self._materialize_response(parsed, request, candidates, aliases)
+            if preserves_reading(result, revised, index):
+                cid = aliases[passage.chunk_id]["chunk_id"]
+                for location in revised_locations:
+                    if location["chunk_id"] == cid:
+                        location["selection"] = "local_act_date_field"
+                return revised, revised_locations
+        except (DomainError, ValueError, TypeError, KeyError, IndexError, StopIteration):
+            pass
+        return result, locations
 
     def _materialize_response(self, parsed, request, candidates, candidates_by_alias):
         try:
@@ -1460,6 +1613,12 @@ class OpenAISourceAssessor:
                 )
                 add_warning(message)
                 add_missing("clarification", message, reason_code="transcription")
+            elif source.get("document_needs_review"):
+                location = "sección" if source.get("location_kind") == "section" else "página"
+                add_warning(
+                    f"Otras páginas de «{title}» conservan alertas de revisión; "
+                    f"la {location} {source['page']} citada proviene de texto nativo verificado."
+                )
             if source.get("extraction_status") == "partial" and document_kind:
                 message = (
                     f"Completar la lectura de «{title}»: la extracción es parcial y puede "

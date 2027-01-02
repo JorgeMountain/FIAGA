@@ -275,6 +275,102 @@ def reference_counts(report):
     )
 
 
+_EMPTY = {"", "s d", "s n", "n d", "n a", "na", "sin dato", "sin numero", "no aplica",
+          "no registra", "no informado", "por confirmar", "pendiente"}
+
+
+def _scoped_rows(book, plan, cols, links, start, end):
+    """No trasladar al informe ni al anexo filas fuera del universo solicitado."""
+    mode = plan["mode"]
+    source = book["rows"]
+    unit = norm(plan["unit"])
+    if not unit or "unit" not in cols or plan.get("inventory_sha256"):
+        raise ValueError("No se acreditó el alcance de la matriz.")
+    if mode == "records":
+        from .matrix_records import select_records
+
+        source, date_field, skipped = select_records(plan, source, cols)
+        if date_field == cols["date"] or date_field not in book["columns"]:
+            raise ValueError("Falta una columna de inicio distinta de la firma.")
+        cols["date"] = date_field
+        exclusions = Counter(skipped)
+    elif mode == "grouped":
+        exclusions = Counter()
+    else:
+        raise ValueError("Consulta de matriz desconocida.")
+
+    selected = []
+    for item in source:
+        if norm(item["data"].get(cols["unit"])) != unit:
+            exclusions["outside_unit"] += 1
+            continue
+        selected.append(item)
+    # Contrastar las claves antes de filtrar por fecha. Una copia sin fecha
+    # o con una fecha discrepante tampoco permite sumar la otra con seguridad.
+    keys = Counter()
+    candidates = []
+    for item in selected:
+        num, data = item["excel_row_num"], item["data"]
+        key = norm(data.get(cols["id"])), norm(data.get(cols["party"]))
+        keys[key] += 1
+        ids = set(_ID.findall(" ".join(str(v or "") for v in (
+            data.get(cols.get("official")), data.get(cols["id"]), links.get(num)
+        )).upper()))
+        candidates.append((item, key, ids))
+    frequencies = Counter(cid for _, _, ids in candidates for cid in ids)
+    kept = []
+    for item, key, ids in candidates:
+        observed = parse_date(item["data"].get(cols["date"]))
+        if not observed:
+            exclusions["undated"] += 1
+        elif observed < start:
+            exclusions["earlier"] += 1
+        elif observed > end:
+            exclusions["later"] += 1
+        elif key[0] in _EMPTY or key[1] in _EMPTY:
+            exclusions["unidentified"] += 1
+        elif len(ids) > 1:
+            exclusions["conflict"] += 1
+        elif keys[key] > 1 or any(frequencies[cid] > 1 for cid in ids):
+            exclusions["duplicate"] += 1
+        else:
+            kept.append(dict(excel_row_num=item["excel_row_num"], data=item["data"],
+                             year=str(observed.year), reason="", match="",
+                             official_id=next(iter(ids), "")))
+    if len(kept) + sum(exclusions.values()) != len(book["rows"]):
+        raise ValueError("No se pudo reproducir el reparto de filas de la matriz.")
+    return kept, dict(exclusions)
+
+
+def _scoped_report(book, plan, cols, links, start, end):
+    rows, excluded = _scoped_rows(book, plan, cols, links, start, end)
+    keys = ["id", "party", "date", "value"]
+    if plan["mode"] == "records":
+        keys.extend(["object", "status"])
+    fields = [cols[k] for k in keys]
+    by_year, by_party = defaultdict(list), defaultdict(list)
+    for row in rows:
+        party = str(row["data"][cols["party"]]).strip()
+        by_year[row["year"]].append(row)
+        by_party[row["year"], party].append(row)
+    totals = _stats(rows, cols)
+    return dict(
+        **{k: book[k] for k in ("filename", "sheet_name", "sha256", "sheet_index",
+                                 "doc_id", "sheet_id")},
+        start=plan["start"], end=plan["end"], provisional=plan["provisional"],
+        mode=plan["mode"], unit=rows[0]["data"][cols["unit"]] if rows else "",
+        columns=cols, fields=fields, rows=rows, exclusions=excluded,
+        years=[_stats(rs, cols, y) for y, rs in sorted(by_year.items())],
+        groups=[{**_stats(rs, cols, y, p), "excel_rows": [r["excel_row_num"] for r in rs]}
+                for (y, p), rs in sorted(by_party.items())],
+        totals=totals, all_rows={"count": len(book["rows"])},
+        earlier=excluded.get("earlier", 0), later=excluded.get("later", 0),
+        undated=excluded.get("undated", 0), unknown=excluded.get("unidentified", 0),
+        reconciliation=_reconcile(rows, cols, {}), process_count=0,
+        only_zero_payments=False, warnings=[],
+    )
+
+
 def build_report(engine, plan, scope, payload=None):
     book = engine.query_tabular_sheet(plan["sheet_id"], limit=30000, **scope)
     if book["truncated"] or book["rows_limited"] or not book["complete"] or not book["rows"]:
@@ -287,6 +383,8 @@ def build_report(engine, plan, scope, payload=None):
     if end < start:
         raise ValueError("Periodo de consulta inválido.")
     links = _links(engine, book, cols, scope)
+    if plan.get("mode"):
+        return _scoped_report(book, plan, cols, links, start, end)
     inventory = _inventory(payload, plan.get("inventory_sha256"))
     rows = []
     instruments = Counter()
