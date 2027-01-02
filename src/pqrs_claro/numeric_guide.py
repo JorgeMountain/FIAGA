@@ -12,7 +12,7 @@ from .claim_counts import aligned_count, count_frame, matching_indices, number_a
 from .claim_origins import resolution_spans
 from .claim_values import _VALUE, _value
 
-NUMERIC_GUIDE_VERSION = "numeric-guide-v4"
+NUMERIC_GUIDE_VERSION = "numeric-guide-v5"
 _MAX_CHARS = 6000
 _GUIDE = (
     "Cada ubicación indica [pasaje, fuente, primera línea interna, última línea interna]. "

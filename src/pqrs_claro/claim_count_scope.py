@@ -6,16 +6,22 @@ import re
 from dataclasses import dataclass
 
 from .citation_identity import _fold
-from .claim_counts import _QUOTES, _unit, count_phrases
+from .claim_counts import _QUOTES, _unit, count_phrases, same_count_unit
 
 # Distinguir nombres expresos de unidades y de frases como «el mínimo de alumnos».
 _TITLE = r"[A-ZÁÉÍÓÚÜÑ][a-záéíóúüñ]+"
 _NAME = rf"{_TITLE}(?: (?:(?:de la|del|de) )?{_TITLE}){{0,4}}"
 _SUBJECT = re.compile(
-    r"\b(?:(?:[Mm]ínimo|[Mm]áximo|[Ee]l|[Ll]a|[Cc]upo) de |[Ee]n |[Pp]ara )"
-    rf"(?P<name>{_NAME})(?=,? (?:es|era|será|se|son|requiere|exige|tiene|admite)\b)"
+    r"\b(?:(?:[Mm]ínimo|[Mm]áximo|[Ee]l|[Ll]a|[Cc]upo) de |[Ee]n |[Pp]ara )(?:la )?"
+    rf"(?P<name>{_NAME})(?=, | (?:es|era|será|se|son|requiere|exige|tiene|admite)\b)"
     rf"|\b(?!Se |El |La )(?P<actor>{_NAME})(?= (?:exige|requiere|tiene|admite)\b)"
 )
+_GENERIC = re.compile(
+    r"(?:resolucion(?: rectoral)?|acuerdo(?: superior| academico)?|estatuto(?: general|"
+    r" financiero)?|articulo|universidad(?: de antioquia)?|rectoria|"
+    r"consejo(?: de facultad| superior| academico)?|comite(?: academico| de curriculo)?)"
+)
+_PREFIX = re.compile(r"^(?:sede (?:de )?|facultad de )")
 _LIST = re.compile(
     rf"\b({_NAME}) y ({_NAME}) (?:exigen|requieren|admiten|tienen) "
     r"([0-9]+)(?: y ([0-9]+))? ([a-záéíóúñ]+)(,? respectivamente)?\b"
@@ -32,9 +38,16 @@ _CONTINUES = re.compile(
     r"|(?:la condicion )?se mantiene este semestre)[.]?"
 )
 _LIMIT = re.compile(
-    r"\b(?P<lower>minimo|al menos|por lo menos|no menos de|no inferior a)\b"
+    r"\b(?P<lower>minimo|al menos|por lo menos|no menos de|no inferior a|"
+    r"(?:desde|a partir de)(?=\s*$))\b"
     r"|\b(?P<upper>maximo|hasta|a lo sumo|no mas de|no superior a)\b"
 )
+_AFTER_LIMIT = re.compile(
+    r"\s+(?:(?:como |y ese es el (?:numero )?)?(minimo|maximo)"
+    r"|o (mas|menos)(?=\s*(?:$|[.,;!?]|\b(?:para|por|en)\b)))\b"
+)
+_RANGE_START = re.compile(r"\b(?:entre ([0-9]+) y|de ([0-9]+) a) $")
+_CHANGE = re.compile(r"\b(?:paso|cambio|subio|bajo|aumento|disminuyo|se redujo|se amplio) $")
 _NEUTRAL = re.compile(
     r"\b(?:se (?:admiten|admitieron|matricularon|inscribieron|registraron)|"
     r"hay|hubo|asistieron|participaron|ingresaron|el grupo tiene)\b"
@@ -59,6 +72,22 @@ def _last(pattern, text):
     return matches[-1].lastgroup if matches else ""
 
 
+def _subject(text):
+    # En «Para Física, la Universidad exige…» el emisor no sustituye al grupo.
+    for match in reversed(list(_SUBJECT.finditer(text))):
+        name = _fold(match[match.lastgroup])
+        if not _GENERIC.fullmatch(name):
+            return name
+    return ""
+
+
+def _same_subject(a, b):
+    if not a or not b or a == b:
+        return True
+    # Solo omitir el calificativo de un lado. Sede X y Facultad de X son distintas.
+    return _PREFIX.sub("", a) == b or _PREFIX.sub("", b) == a
+
+
 def _counts(text):
     # Las listas con dos valores solo fijan el orden si se indica «respectivamente».
     text = " ".join(text.split())
@@ -75,15 +104,28 @@ def _counts(text):
     for match, value, unit, conflict in count_phrases(folded):
         if any(a <= match.start() < b for a, b in lists):
             continue
-        before = _CLAUSE.split(text[:match.start()])[-1]
+        # En «entre 8 y 12 alumnos» los dos extremos comparten unidad y contexto.
+        interval = _RANGE_START.search(folded[:match.start()]) if match["digits"] else None
+        start = interval.start() if interval else match.start()
+        before = _CLAUSE.split(text[:start])[-1]
         after = _CLAUSE.split(folded[match.end():], 1)[0]
-        names = list(_SUBJECT.finditer(before))
-        subject = _fold(names[-1][names[-1].lastgroup]) if names else ""
+        subject = _subject(before)
         left = _fold(before)
         period = _last(_PERIOD, left) or _last(_PERIOD, after)
+        if interval:
+            first = (interval[1] or interval[2]).lstrip("0") or "0"
+            if interval[2] and _CHANGE.search(left):
+                # «Pasó de 8 a 12» describe un cambio, no dos límites autorizados.
+                for number in (first, value):
+                    yield _Count(number, unit, subject, period, "neutral")
+                continue
+            low, high = sorted((first, value), key=lambda n: (len(n), n))
+            yield _Count(low, unit, subject, period, "lower")
+            yield _Count(high, unit, subject, period, "upper")
+            continue
         limit = _last(_LIMIT, left)
-        if suffix := re.match(r"\s+(?:como )?(minimo|maximo)\b", after):
-            limit = "lower" if suffix[1] == "minimo" else "upper"
+        if suffix := _AFTER_LIMIT.match(folded, match.end()):
+            limit = "lower" if (suffix[1] or suffix[2]) in {"minimo", "mas"} else "upper"
         if re.match(r"\s+no es (?:un )?(?:minimo|maximo)\b", after):
             limit = "neutral"
         if not limit and _NEUTRAL.search(left):
@@ -108,7 +150,7 @@ def count_scope_issue(text, evidence):
         return None
     counts = [n for item in evidence for n in _counts(item["text"])]
     for claim in claims:
-        same_unit = [n for n in counts if n.unit == claim.unit]
+        same_unit = [n for n in counts if same_count_unit(n.unit, claim.unit)]
         if not same_unit:
             continue
         possible = [n for n in same_unit if n.value == claim.value and not n.conflict]
@@ -119,7 +161,7 @@ def count_scope_issue(text, evidence):
                 return "number_word_mismatch"
             continue
         if claim.subject:
-            possible = [n for n in possible if not n.subject or n.subject == claim.subject]
+            possible = [n for n in possible if _same_subject(n.subject, claim.subject)]
             if not possible:
                 return "count_subject_mismatch"
         if claim.period:

@@ -26,7 +26,7 @@ from .claim_values import claim_values
 from .models import StrictModel
 from .source_sufficiency import coverage_uses
 
-LINE_POLICY = 13
+LINE_POLICY = 14
 
 WRITE_LINES = """
 Cuando haya authorized_passages, usa exclusivamente esos pasajes para afirmar hechos
@@ -94,9 +94,11 @@ y montos en pesos con formato equivalente. Exige igual valor, signo, moneda y se
 Para cada cifra comprueba la unidad y la función en los pasajes elegidos, incluso si
 el valor se repite. Un identificador no acredita una cantidad. Si letras y cifras
 difieren, admite la transcripción atribuida y exige cotejo antes de elegir un valor.
-Vincula cada cantidad a su sujeto y período. No traslades un dato anterior al presente
-sin continuidad acreditada ni deduzcas mínimos o máximos de un simple conteo. Una
-advertencia posterior no acredita una afirmación incorrecta.
+Vincula cada cantidad a su sujeto y período. Distingue al emisor del grupo al que se
+refiere la cifra. No infieras género ni pertenencia a un grupo por coincidir el número.
+No traslades un dato anterior al presente sin continuidad acreditada ni deduzcas mínimos
+o máximos de un simple conteo. Una advertencia posterior no acredita una afirmación
+incorrecta.
 Contrasta quién solicita, quién tiene una función y quién efectivamente la ejerció.
 Una atribución de funciones en presente no acredita por sí sola la actuación pasada.
 Si existe contract_sum, la suma se reprodujo en centavos con las líneas indicadas.
