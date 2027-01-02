@@ -27,8 +27,8 @@ from .source_documents import document_matches, requested_document
 from .source_library import digest
 from .storage import Conflict, now
 
-REVIEW_VERSION = 29
-PROCEDURE_SCOPE_REVIEW_VERSION = 30
+REVIEW_VERSION = 31
+PROCEDURE_SCOPE_REVIEW_VERSION = 32
 
 
 def pending_id(item):

@@ -37,11 +37,11 @@ _ID_END = re.compile(
 _UNIT = re.compile(
     r"\b(?:estudiantes?|alumn[oa]s?|participantes?|personas?|cupos?|aspirantes?|"
     r"salarios?|smmlv|smlmv|creditos?|semestres?|mes(?:es)?|dias?|anos?|horas?|"
-    r"semanas?|puntos?|unidades?|miembros?|integrantes?|sedes?|programas?|"
-    r"cursos?|grupos?|plazas?|becas?|cohortes?|ejemplares?|copias?|veces|"
-    r"equipos?|docentes?|profesores?|funcionarios?|proyectos?|informes?|"
-    r"sesiones?|requisitos?|criterios?|opciones?|etapas?|fases?|pasos?|"
-    r"niveles?|cargos?|votos?|solicitud(?:es)?|por\s+ciento)\b"
+    r"semanas?|puntos?|unidad(?:es)?|miembros?|integrantes?|sedes?|programas?|"
+    r"cursos?|grupos?|plazas?|becas?|cohortes?|ejemplar(?:es)?|copias?|vez|veces|"
+    r"equipos?|docentes?|profesor(?:es|as?)?|funcionarios?|proyectos?|informes?|"
+    r"sesion(?:es)?|requisitos?|criterios?|opcion(?:es)?|etapas?|fases?|pasos?|"
+    r"nivel(?:es)?|cargos?|votos?|solicitud(?:es)?|por\s+ciento)\b"
 )
 _PREDICATE = re.compile(
     r"\b(?:minimo|maximo|cantidad|total|plazo|duracion|al\s+menos|"
@@ -50,9 +50,10 @@ _PREDICATE = re.compile(
 _BOUND = re.compile(r"\b(minimo|maximo)(?:\s+(?:es|sera|de|del|debe|ser)){0,3}\s*$")
 _DAYS = re.compile(r"^\s*dias?\s+(habil(?:es)?|calendario|naturales?)\b")
 _EQUIVALENT = {
-    "alumno": "estudiante", "smmlv": "salario", "smlmv": "salario",
+    "alumno": "estudiante", "alumna": "estudiante", "smmlv": "salario", "smlmv": "salario",
     "meses": "mes", "mes": "mes", "solicitudes": "solicitud",
-    "profesor": "docente", "profesores": "docente", "niveles": "nivel",
+    "profesor": "docente", "profesora": "docente", "profesores": "docente", "niveles": "nivel",
+    "unidades": "unidad", "ejemplares": "ejemplar", "opciones": "opcion",
     "veces": "vez", "sesiones": "sesion", "plaza": "cupo",
 }
 _QUOTES = re.compile(r'«[^«»]*»|“[^“”]*”|"[^"]*"')
@@ -65,6 +66,11 @@ _REPORT = re.compile(
 def _unit(word):
     singular = word.removesuffix("s")
     return _EQUIVALENT.get(word, _EQUIVALENT.get(singular, singular))
+
+
+def same_count_unit(left, right):
+    """Unidades comparables para el cotejo local, sin decidir la paráfrasis."""
+    return left == right or {left, right} == {"participante", "persona"}
 
 
 _WRITTEN = (
@@ -255,9 +261,9 @@ def _compatible(wanted, found):
     if wanted.days and found.days and wanted.days != found.days:
         return False
     # Una paráfrasis de participantes como personas queda a cargo del lector.
-    if {wanted.unit, found.unit} == {"participante", "persona"}:
-        return wanted.digits == found.digits
     if wanted.unit != found.unit:
+        if same_count_unit(wanted.unit, found.unit):
+            return wanted.digits == found.digits
         if "id" in (wanted.unit, found.unit) or "cantidad" not in (wanted.unit, found.unit):
             return False
     if wanted.digits == found.digits:
