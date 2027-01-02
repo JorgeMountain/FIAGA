@@ -681,30 +681,72 @@ def _word_quote(text, start, end):
 
 def _detail_evidence_quote(text, span, detail, member_index):
     quote, _, _ = _word_quote(text, span["word_start"], span["word_end"])
-    if detail["kind"] != "authority" or span["word_start"] <= 1:
+    if detail["kind"] != "authority":
         return quote
-    identity = _identity_tokens(detail["members"][member_index - 1]["quote"])
-    if (len(identity) <= 1 or identity[0] not in {"el", "la", "los", "las"}
-            or not _identity_tokens_match(identity[1:], _identity_tokens(quote))):
+    member_quote = detail["members"][member_index - 1]["quote"]
+    if _contains_identity(member_quote, quote):
         return quote
+    identity = _identity_tokens(member_quote)
     # A reviewer may select the complete name except its leading article. Read
     # only the immediately preceding token; do not remove articles from names,
     # search another clause or substitute evidence from a different citation.
-    article, _, _ = _word_quote(text, span["word_start"] - 1, span["word_start"] - 1)
-    folded = article.casefold()
-    if folded != identity[0] and not (identity[0] == "el" and folded in {"al", "del"}):
-        return quote  # Punctuation after the article is not contiguous identity.
-    expanded, _, _ = _word_quote(text, span["word_start"] - 1, span["word_end"])
-    expanded_tokens = _identity_tokens(expanded)
-    if folded in {"al", "del"}:
-        member_quote = detail["members"][member_index - 1]["quote"]
-        return expanded if _contains_identity(member_quote, expanded) else quote
-    return expanded if _identity_tokens_match(identity, expanded_tokens) else quote
+    if (
+        span["word_start"] > 1
+        and len(identity) > 1
+        and identity[0] in {"el", "la", "los", "las"}
+        and _identity_tokens_match(identity[1:], _identity_tokens(quote))
+    ):
+        article, _, _ = _word_quote(text, span["word_start"] - 1, span["word_start"] - 1)
+        folded = article.casefold()
+        if folded == identity[0] or (identity[0] == "el" and folded in {"al", "del"}):
+            expanded, _, _ = _word_quote(text, span["word_start"] - 1, span["word_end"])
+            expanded_tokens = _identity_tokens(expanded)
+            if folded in {"al", "del"}:
+                if _contains_identity(member_quote, expanded):
+                    return expanded
+            elif _identity_tokens_match(identity, expanded_tokens):
+                return expanded
+    # A reviewer may select a contiguous subspan (prefix, suffix or interior)
+    # of a multi-word authority phrase that appears verbatim around the span in
+    # the same clause. Expand only the exact missing tokens without crossing
+    # sentence or clause punctuation breaks.
+    quote_tokens = _identity_tokens(quote)
+    if quote_tokens:
+        words = list(re.finditer(r"\S+", text))
+        qlen = len(quote_tokens)
+        for target in (identity, _strip_leading_preposition(identity)):
+            if qlen >= len(target):
+                continue
+            for pos in range(len(target) - qlen + 1):
+                if target[pos : pos + qlen] != quote_tokens:
+                    continue
+                new_start = span["word_start"] - pos
+                new_end = span["word_end"] + (len(target) - pos - qlen)
+                if 1 <= new_start <= new_end <= len(words):
+                    expanded, _, _ = _word_quote(text, new_start, new_end)
+                    if not re.search(r"[.;!?]", expanded[:-1]) and _contains_identity(
+                        member_quote, expanded
+                    ):
+                        return expanded
+    return quote
 
 
-def materialize_planner_units(proposals, request, index, aliases):
+def materialize_planner_units(proposals, request, index, aliases, *, authorized_ranges=None):
     rows = _list(proposals, PlannerUnitProposal)
     for row in rows:
+        if authorized_ranges is not None:
+            # Verificar las posiciones antes de materializar. Una frase idéntica
+            # puede aparecer fuera de las líneas seleccionadas por el lector.
+            for ref in [*row["citations"], *(d["citation"] for d in row["details"])]:
+                alias = ref["chunk_id"]
+                start, end = ref["line_start"], ref["line_end"]
+                if not any(
+                    a <= start <= end <= b for a, b in authorized_ranges.get(alias, ())
+                ):
+                    raise DomainError(
+                        f"Las líneas {start}-{end} de {alias} deben quedar dentro de "
+                        "un único rango autorizado de esa fuente (authorized_ranges)."
+                    )
         priority, kind = row.pop("role").split("_", 1)
         row.update(kind=kind, required=priority == "required")
     return materialize_detailed_units(rows, request, index, aliases)

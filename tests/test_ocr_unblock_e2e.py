@@ -614,6 +614,16 @@ def test_apply_visual_verdict_clears_legacy_document_review_only_row(tmp_path: P
     assert cleared["ocr_vision_verified"] is True
     assert cleared["retrieval_metadata"]["passage_confidence"]["status"] == "document_review_only"
     assert diagnostic_eligible(cleared)
+    from pqrs_claro.literal_ranges import materialize_with_trace, seal_ranges
+
+    sealed = seal_ranges({1: cleared})
+    answer = {
+        "respuesta": "Regla [1].",
+        "estado": "completa",
+        "evidencia": [{"n": 1, "inicio": 1, "fin": 1}],
+    }
+    _, issues, _ = materialize_with_trace(answer, sealed)
+    assert not issues
 
 
 def test_prepare_for_reader_verifies_institutional_case_evidence_and_respects_max_pages(
