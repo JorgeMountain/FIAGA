@@ -11,6 +11,7 @@ from pydantic import Field
 
 from .citation_identity import _ACT, _fold, _same, attribution_issue
 from .claim_attribution import Attribution, identified_copy_passages, local_attributions
+from .claim_count_scope import count_scope_issue
 from .claim_execution import execution_shift
 from .claim_origins import (
     check_document_values,
@@ -25,7 +26,7 @@ from .claim_values import claim_values
 from .models import StrictModel
 from .source_sufficiency import coverage_uses
 
-LINE_POLICY = 12
+LINE_POLICY = 13
 
 WRITE_LINES = """
 Cuando haya authorized_passages, usa exclusivamente esos pasajes para afirmar hechos
@@ -39,6 +40,10 @@ las líneas vecinas. Si falta el final o una condición esencial, deja la cuesti
 Si una cifra difiere de su expresión en letras, cita la discrepancia literalmente y
 deja pendiente solo la conclusión afectada. Si el error es de redacción o de selección
 de líneas, corrige ese dato o su cita y conserva lo demás.
+Conserva la expresión documental de cada cantidad con su unidad, letras y ceros.
+Respeta a quién corresponde, el período y si indica un límite o una cantidad observada.
+Si solo consta un dato anterior o sin límite expreso, atribuye ese dato a la fuente.
+Retira la inferencia sin respaldo antes de precisar en otra oración qué falta verificar.
 Conserva las denominaciones, los verbos y las condiciones del pasaje al explicar
 reglas, beneficios y obligaciones. No añadas acciones a un requisito, no sustituyas
 el beneficio por su plazo ni amplíes el nombre de una entidad con datos de contexto.
@@ -89,6 +94,9 @@ y montos en pesos con formato equivalente. Exige igual valor, signo, moneda y se
 Para cada cifra comprueba la unidad y la función en los pasajes elegidos, incluso si
 el valor se repite. Un identificador no acredita una cantidad. Si letras y cifras
 difieren, admite la transcripción atribuida y exige cotejo antes de elegir un valor.
+Vincula cada cantidad a su sujeto y período. No traslades un dato anterior al presente
+sin continuidad acreditada ni deduzcas mínimos o máximos de un simple conteo. Una
+advertencia posterior no acredita una afirmación incorrecta.
 Contrasta quién solicita, quién tiene una función y quién efectivamente la ejerció.
 Una atribución de funciones en presente no acredita por sí sola la actuación pasada.
 Si existe contract_sum, la suma se reprodujo en centavos con las líneas indicadas.
@@ -333,6 +341,8 @@ def _problem(text, evidence, calculation=None, *, references=None, scope=None):
         return "number_outside_lines"
     if issue:
         return issue
+    if issue := count_scope_issue(text, evidence):
+        return issue
     if execution_shift(text, evidence):
         return "execution_not_established"
     return None
@@ -406,6 +416,18 @@ _MESSAGES = {
     "missing_passage": "No hay un pasaje autorizado para la referencia del párrafo.",
     "incomplete_quotation": "Cierra o revisa las comillas de la transcripción.",
     "quote_outside_lines": "La transcripción excede las líneas citadas o altera su orden.",
+    "count_subject_mismatch": (
+        "La cantidad corresponde a otro sujeto. Cita el dato del grupo solicitado "
+        "o deja pendiente únicamente esa atribución."
+    ),
+    "count_period_mismatch": (
+        "La cantidad corresponde a otro período. Conserva el dato en su período y "
+        "verifica por separado si sigue aplicando."
+    ),
+    "count_bound_mismatch": (
+        "El pasaje no respalda ese límite. Conserva la cantidad documentada y "
+        "precisa qué límite queda por verificar."
+    ),
     "number_role_mismatch": (
         "La cifra citada corresponde a otro dato. Comprueba la unidad y distingue códigos "
         "de cantidades. Corrige el dato o selecciona las líneas que lo respaldan."

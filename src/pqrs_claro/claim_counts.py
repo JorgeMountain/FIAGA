@@ -7,7 +7,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 
 from .citation_identity import _fold
-from .claim_values import _VALUE, _value
+from .claim_values import _VALUE, _value, claim_values
 
 _WORDS = (
     "cero uno dos tres cuatro cinco seis siete ocho nueve diez once doce trece catorce quince "
@@ -35,7 +35,7 @@ _ID_END = re.compile(
     r"es|el|numero|no\.?|n\.?\s*[°ºo])){0,6}\s*[:#-]?\s*$"
 )
 _UNIT = re.compile(
-    r"\b(?:estudiantes?|alumnos?|participantes?|personas?|cupos?|aspirantes?|"
+    r"\b(?:estudiantes?|alumn[oa]s?|participantes?|personas?|cupos?|aspirantes?|"
     r"salarios?|smmlv|smlmv|creditos?|semestres?|mes(?:es)?|dias?|anos?|horas?|"
     r"semanas?|puntos?|unidades?|miembros?|integrantes?|sedes?|programas?|"
     r"cursos?|grupos?|plazas?|becas?|cohortes?|ejemplares?|copias?|veces|"
@@ -65,6 +65,81 @@ _REPORT = re.compile(
 def _unit(word):
     singular = word.removesuffix("s")
     return _EQUIVALENT.get(word, _EQUIVALENT.get(singular, singular))
+
+
+_WRITTEN = (
+    r"(?:(?:" + "|".join(_TENS) + r")\s+y\s+(?:" + "|".join(_WORDS[1:10]) + r")"
+    r"|" + "|".join(_CARDINAL) + r")"
+)
+_COUNT = re.compile(
+    r"(?<![\w.,:/+−$€(-])(?:(?P<word>" + _WRITTEN + r")"
+    r"(?:\s*\(\s*(?P<pair>[0-9]+)\s*\))?|(?P<digits>[0-9]+))"
+    r"\s+(?P<unit>" + _UNIT.pattern + r")"
+)
+
+
+def count_phrases(folded):
+    """Enteros con unidad contigua. Nunca tomar la cola de un número compuesto."""
+    for match in _COUNT.finditer(folded):
+        left = folded[:match.start()]
+        if _COMPOUND.search(left) or re.search(r"\b\d+\s*$", left):
+            continue
+        word = match["word"]
+        if word in {"un", "una"} and not match["pair"]:
+            continue
+        if word:
+            parts = re.split(r"\s+y\s+", word)
+            value = str(sum(int(_CARDINAL[p]) for p in parts))
+        else:
+            value = match["digits"].lstrip("0") or "0"
+        conflict = bool(match["pair"] and value != (match["pair"].lstrip("0") or "0"))
+        yield match, value, _unit(match["unit"]), conflict
+
+
+@dataclass(frozen=True)
+class CountFrame:
+    left: str
+    value: str
+    unit: str
+    right: str
+    digits: str | None
+    written: bool
+
+    @property
+    def meaning(self):
+        return self.left, self.value, self.unit, self.right
+
+
+def count_frame(text) -> CountFrame | None:
+    """Una sola cantidad en la misma frase, sin otras cifras ni identificadores."""
+    if len(text) > 300 or re.search(r'[«»“”"]', text):
+        return None
+    folded = " ".join(_fold(text).split())
+    if _IDENTIFIER.search(folded):
+        return None
+    phrases = list(count_phrases(folded))
+    if len(phrases) != 1:
+        return None
+    match, value, unit, conflict = phrases[0]
+    if conflict or value == "0" or len(value) > 2:
+        return None
+    left, right = folded[:match.start()], folded[match.end():]
+    if re.search(r"[\d()]", left + right) or unit == "por ciento":
+        return None
+    return CountFrame(
+        left, value, unit, right, match["pair"] or match["digits"], written=bool(match["word"])
+    )
+
+
+def aligned_count(frame: CountFrame, source: str) -> bool:
+    """Solo de una expresión documental a su valor entero, nunca a otro formato."""
+    if frame.written or frame.digits != frame.value:
+        return False
+    original = count_frame(source)
+    if not original or frame.meaning != original.meaning:
+        return False
+    digits = original.digits
+    return not digits or (len(digits) <= 3 and digits.startswith("0"))
 
 
 # Solo para contrastar una afirmación en letras con la misma frase de la fuente.
@@ -222,6 +297,10 @@ def checked_values(text, evidence):
     if not re.search(r"\d", text):
         issue = _spelling_issue(text, evidence[0]["text"]) if len(evidence) == 1 else None
         return values, issue
+    if frame := count_frame(text):
+        for passage in evidence:
+            if aligned_count(frame, passage["text"]):
+                return claim_values(passage["text"]), None
     # Las comillas ya debieron pasar el cotejo literal de _problem. Una cita
     # no exime ninguna conclusión escrita fuera de ella ni un número suelto.
     reported = [

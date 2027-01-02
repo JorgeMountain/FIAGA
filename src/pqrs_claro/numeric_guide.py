@@ -8,11 +8,11 @@ from bisect import bisect_right
 from collections import defaultdict
 from itertools import accumulate
 
-from .claim_counts import matching_indices, number_at
+from .claim_counts import aligned_count, count_frame, matching_indices, number_at
 from .claim_origins import resolution_spans
 from .claim_values import _VALUE, _value
 
-NUMERIC_GUIDE_VERSION = "numeric-guide-v3"
+NUMERIC_GUIDE_VERSION = "numeric-guide-v4"
 _MAX_CHARS = 6000
 _GUIDE = (
     "Cada ubicación indica [pasaje, fuente, primera línea interna, última línea interna]. "
@@ -119,6 +119,7 @@ def with_numeric_guide(context: dict) -> dict:
             continue
 
         values = {}
+        frame = count_frame(text)
         for match, key, count in _values(text, references):
             identity = key, count
             if identity in values:
@@ -128,6 +129,15 @@ def with_numeric_guide(context: dict) -> dict:
                 selected, _ = matching_indices(count, [c for c, _ in hits])
                 hits = [hits[i] for i in selected]
             locations = dict.fromkeys(loc for _, loc in hits)
+            if count and frame:
+                # La frase equivalente abarca el pasaje completo ya conciliado.
+                for k in refs:
+                    passage = passages[k]
+                    if not any(loc[0] == k for loc in locations) and aligned_count(
+                        frame, passage["text"]
+                    ):
+                        location = (k, passage["source"], passage["start"], passage["end"])
+                        locations.setdefault(location)
             item = {"literal": match[0], "locations": [list(loc) for loc in locations]}
             if count and count.unit:
                 item["unit"] = count.unit
