@@ -17,8 +17,9 @@ _SUBJECT = re.compile(
     rf"|\b(?!Se |El |La )(?P<actor>{_NAME})(?= (?:exige|requiere|tiene|admite)\b)"
 )
 _GENERIC = re.compile(
-    r"(?:resolucion(?: rectoral)?|acuerdo(?: superior| academico)?|estatuto(?: general)?|"
-    r"articulo|universidad|consejo(?: de facultad| superior| academico)?|comite(?: academico)?)"
+    r"(?:resolucion(?: rectoral)?|acuerdo(?: superior| academico)?|estatuto(?: general|"
+    r" financiero)?|articulo|universidad(?: de antioquia)?|rectoria|"
+    r"consejo(?: de facultad| superior| academico)?|comite(?: academico| de curriculo)?)"
 )
 _PREFIX = re.compile(r"^(?:sede (?:de )?|facultad de )")
 _LIST = re.compile(
@@ -45,7 +46,8 @@ _AFTER_LIMIT = re.compile(
     r"\s+(?:(?:como |y ese es el (?:numero )?)?(minimo|maximo)"
     r"|o (mas|menos)(?=\s*(?:$|[.,;!?]|\b(?:para|por|en)\b)))\b"
 )
-_RANGE_START = re.compile(r"\bentre ([0-9]+) y $")
+_RANGE_START = re.compile(r"\b(?:entre ([0-9]+) y|de ([0-9]+) a) $")
+_CHANGE = re.compile(r"\b(?:paso|cambio|subio|bajo|aumento|disminuyo|se redujo|se amplio) $")
 _NEUTRAL = re.compile(
     r"\b(?:se (?:admiten|admitieron|matricularon|inscribieron|registraron)|"
     r"hay|hubo|asistieron|participaron|ingresaron|el grupo tiene)\b"
@@ -111,7 +113,12 @@ def _counts(text):
         left = _fold(before)
         period = _last(_PERIOD, left) or _last(_PERIOD, after)
         if interval:
-            first = interval[1].lstrip("0") or "0"
+            first = (interval[1] or interval[2]).lstrip("0") or "0"
+            if interval[2] and _CHANGE.search(left):
+                # «Pasó de 8 a 12» describe un cambio, no dos límites autorizados.
+                for number in (first, value):
+                    yield _Count(number, unit, subject, period, "neutral")
+                continue
             low, high = sorted((first, value), key=lambda n: (len(n), n))
             yield _Count(low, unit, subject, period, "lower")
             yield _Count(high, unit, subject, period, "upper")

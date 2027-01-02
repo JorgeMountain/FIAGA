@@ -15,6 +15,8 @@ def check(source, claim):
 @pytest.mark.parametrize("authority", [
     "la Resolución Rectoral", "el Acuerdo Superior", "el Estatuto General",
     "el Artículo", "la Universidad", "el Consejo de Facultad", "el Comité",
+    "la Universidad de Antioquia", "la Rectoría", "el Estatuto Financiero",
+    "el Comité de Currículo",
 ])
 def test_issuer_does_not_replace_the_subject(authority):
     claim = "Física exige 8 alumnos."
@@ -93,14 +95,22 @@ def test_paraphrases_keep_all_scope_checks(original, alternative):
     assert audit.validate([verdict(status="unsupported")])[1]
 
 
+@pytest.mark.parametrize("interval", ["entre 8 y 12", "de 8 a 12"])
 @pytest.mark.parametrize("limit,correct,opposite", [("mínimo", 8, 12), ("máximo", 12, 8)])
-def test_interval_preserves_both_bounds_and_their_scope(limit, correct, opposite):
-    source = "En Física se admiten entre 8 y 12 alumnos."
+def test_interval_preserves_both_bounds_and_their_scope(interval, limit, correct, opposite):
+    source = f"En Física se admiten {interval} alumnos."
     assert check(source, f"El {limit} de Física es {correct} alumnos.") is None
     assert check(source, f"El {limit} es {opposite} alumnos.") == "count_bound_mismatch"
     assert check(source, f"El {limit} de Química es {correct} alumnos.") == "count_subject_mismatch"
-    past = "El semestre pasado se admitían entre 8 y 12 alumnos."
+    past = f"El semestre pasado se admitían {interval} alumnos."
     assert check(past, f"Este semestre se admiten {correct} alumnos.") == "count_period_mismatch"
+
+
+def test_change_of_capacity_does_not_establish_bounds():
+    source = "El cupo pasó de 8 a 12 alumnos."
+    assert check(source, "El mínimo es de 8 alumnos.") == "count_bound_mismatch"
+    assert check(source, "El máximo es de 12 alumnos.") == "count_bound_mismatch"
+    assert check(source, source) is None
 
 
 def test_people_paraphrase_preserves_exact_digit_requirement():
