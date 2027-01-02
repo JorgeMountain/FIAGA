@@ -13,6 +13,8 @@ from .citation_identity import _ACT, _HEADING, _fold, _same, attribution_issue
 from .claim_attribution import Attribution, identified_copy_passages, local_attributions
 from .claim_execution import execution_shift
 from .claim_origins import (
+    _ASSERTION,
+    _SCOPE_FACTUAL_VERB,
     document_values,
     factual_values,
     full_resolutions,
@@ -25,7 +27,7 @@ from .claim_values import claim_values
 from .models import StrictModel
 from .source_sufficiency import coverage_uses
 
-LINE_POLICY = 9
+LINE_POLICY = 10
 
 WRITE_LINES = """
 Cuando haya authorized_passages, usa exclusivamente esos pasajes para afirmar hechos
@@ -50,7 +52,10 @@ de un documento, un nombre entre comillas o una cifra solo procede de la solicit
 remite a «el documento solicitado» y conserva la identificación en el pendiente. No la
 atribuyas a la fuente.
 Conserva literalmente los nombres completos de autoridades tal como aparecen en las
-líneas autorizadas. No deduzcas una autoridad ni un artículo del título o del plan.
+líneas autorizadas. No abrevies ni sustituyas parte del nombre de una autoridad, cargo
+o dependencia con pronombres o demostrativos («esas unidades», «esas dependencias»,
+«dicho comité»); repite la denominación literal completa. No deduzcas una autoridad ni
+un artículo del título o del plan.
 Separa enunciados de petición, función, antecedente y ejecución. Si el antecedente
 describe quién realiza una tarea, conserva ese alcance y el tiempo verbal. Para
 afirmar que ya la realizó exige constancia de la actuación y su objeto en las líneas.
@@ -199,11 +204,57 @@ _SCOPE_CAUTION = re.compile(
     r"la entrega (?:ya )?(?:haya ocurrido|se haya realizado|haya tenido lugar))\.?$",
     re.I,
 )
+_DOC_OBJECT = (
+    r"(?:el\s+pasaje|los\s+pasajes|el\s+fragmento|los\s+fragmentos|"
+    r"el\s+art[ií]culo|los\s+art[ií]culos|la\s+norma|las\s+normas|"
+    r"la\s+regla|las\s+reglas|la\s+disposici[óo]n|las\s+disposiciones|"
+    r"el\s+texto|los\s+textos|la\s+fuente|las\s+fuentes|"
+    r"el\s+documento|los\s+documentos|el\s+soporte|los\s+soportes)"
+    r"(?:\s+(?:citad[oa]s?|consultad[oa]s?|disponibles?))?"
+)
+_DESCRIPTIVE_SCOPE_CAUTION = re.compile(
+    r"^(?:"
+    r"(?:esta\s+respuesta|este\s+(?:borrador|resumen)|la\s+respuesta)\s+"
+    r"(?:(?:solo|únicamente)\s+)?"
+    r"(?:describe|expone|informa|resume)\s+el\s+contenido\s+"
+    rf"(?:de\s+{_DOC_OBJECT}|del\s+(?:pasaje|fragmento|art[ií]culo|texto|documento|soporte)"
+    r"(?:\s+(?:citado|consultado|disponible))?)"
+    r"(?:,\s*sin\s+determinar\s+(?:(?:la|su)\s+)?(?:vigencia|aplicaci[óo]n)"
+    r"(?:\s+actual)?(?:\s*(?:,|o|ni)\s*(?:su\s+)?(?:vigencia|aplicaci[óo]n)"
+    r"(?:\s+(?:actual|a\s+(?:un|el|este)\s+caso(?:\s+(?:particular|concreto))?))?)*)?"
+    r"|(?:(?:pero|y)\s+)?"
+    r"(?:(?:esta\s+respuesta|este\s+(?:borrador|resumen)|la\s+respuesta|esto|ello)\s+)?"
+    r"no\s+(?:determina|establece|confirma|acredita|verifica|certifica)\s+"
+    r"(?:(?:la|su)\s+)?(?:vigencia(?:\s+actual)?|aplicaci[óo]n(?:\s+actual)?)"
+    r"(?:\s+de\s+(?:la|esta|esa|las|estas|esas|los|estos|esos)\s+"
+    r"(?:reglas?|normas?|disposici(?:ón|ones)|art[ií]culos?))?"
+    r"(?:\s*(?:,|ni|o)\s*(?:su\s+)?(?:vigencia(?:\s+actual)?|aplicaci[óo]n"
+    r"(?:\s+(?:actual|a\s+(?:un|el|este)\s+caso(?:\s+(?:particular|concreto))?))?))*"
+    r")\.?$",
+    re.I,
+)
+_QUERY_SCOPE_FRAMING = re.compile(
+    r"^(?:"
+    r"el\s+(?:per[ií]odo|alcance|supuesto|escenario|caso)"
+    r"(?:\s+(?:normativ[oa]|acad[ée]mic[oa]))?\s+consultad[oa]\s+"
+    r"(?:es|corresponde\s+al?)"
+    r"|(?:la\s+(?:consulta|pregunta|petici[óo]n|solicitud)|el\s+inciso)\s+"
+    r"(?:se\s+refiere\s+al?|versa\s+sobre|corresponde\s+al?)"
+    r")\s+[^.;:!?«»“”\"]{1,120}\.?$",
+    re.I,
+)
 
 
 def _limitation(text, *, continuation=False):
     prose = " ".join(text.split()).removesuffix(";")
-    if _SCOPE_CAUTION.fullmatch(prose):
+    if _SCOPE_CAUTION.fullmatch(prose) or _DESCRIPTIVE_SCOPE_CAUTION.fullmatch(prose):
+        return True
+    if (
+        _QUERY_SCOPE_FRAMING.fullmatch(prose)
+        and not claim_values(prose)
+        and not _ASSERTION.search(prose)
+        and not _SCOPE_FACTUAL_VERB.search(prose)
+    ):
         return True
     if _REPORT_LIMIT.match(prose) or _CONTINUATION.match(prose):
         return _report_limit(prose, continuation)
@@ -258,7 +309,9 @@ def _problem(text, evidence, calculation=None, *, references=None, scope=None):
         literal = next(v for v in match.groups() if v is not None)
         if not any(_contains(item["text"], literal) for item in evidence):
             return "quote_outside_lines"
-    if issue := attribution_issue(text, [(p.get("locator"), p["text"]) for p in evidence]):
+    if issue := attribution_issue(
+        text, [(p.get("locator"), p["text"], p.get("_enclosing_article")) for p in evidence]
+    ):
         return issue
     # Whole values only. A year or an amount cannot be assembled from other numbers.
     values = {n for item in evidence for n in factual_values(item["text"])}

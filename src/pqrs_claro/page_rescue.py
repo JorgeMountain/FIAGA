@@ -209,9 +209,20 @@ def recover_pages(retriever, parts, rows, limit, *, gaps=False, **auth):
         if not diagnostic_eligible(extra):
             continue
         if len(out) < limit:
-            out.append(extra)
+            if gaps:
+                out.append(extra)
+            else:
+                anchor = leaders.get(extra["source_id"])
+                pos = next((i for i, r in enumerate(out) if r is anchor), len(out) - 1)
+                out.insert(pos + 1, extra)
         elif slots:
-            out[slots.pop()] = extra
+            # Colocar la página rescatada junto a su ancla, igual que evidence_windows,
+            # para que el cupo de lectura del lector no la recorte al final de la lista.
+            out.pop(slots.pop())
+            anchor = leaders.get(extra["source_id"])
+            pos = next((i for i, r in enumerate(out) if r is anchor), len(out) - 1)
+            out.insert(pos + 1, extra)
+            slots = [s + 1 if s >= pos + 1 else s for s in slots]
         else:
             break
         added += 1

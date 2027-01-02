@@ -484,9 +484,12 @@ una unidad que sí puede contestarse con las fuentes disponibles.
 Los identificadores U son internos: no los escribas en el texto para el destinatario.
 Los details de cada unidad preservan identidades de autoridades y todas las opciones
 de una alternativa. No los sustituyas por «órgano correspondiente» ni conviertas
-alternativas en requisitos acumulativos. Conserva cada denominación pertinente y
-su función; puedes parafrasear opciones genéricas sin perder ninguna ni cambiar
-la relación entre ellas. Sus identificadores también son internos.
+alternativas en requisitos acumulativos. No abrevies ni sustituyas parte de una
+denominación con demostrativos o pronombres («esas unidades», «esas dependencias»,
+«dicho comité»); repite el nombre literal completo de cada autoridad o dependencia.
+Conserva cada denominación pertinente y su función; puedes parafrasear opciones
+genéricas sin perder ninguna ni cambiar la relación entre ellas. Sus identificadores
+también son internos.
 Devuelve paragraphs con text y cited_chunk_ids. Python conserva automáticamente TODOS
 los existing_pending y sus claves, alcance, etapa y resolución: no los vuelvas a redactar.
 Devuelve pending vacío cuando no haya una diferencia nueva y concreta sin cubrir.

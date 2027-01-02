@@ -22,9 +22,10 @@ _INSTRUMENT = re.compile(
 def _compatible(text, row):
     """No completar un acto numerado con páginas de un acto distinto."""
     query = _plain_lexical_text(text)
-    named = set(_INSTRUMENT.findall(query))
+    named = {(kind, num.lstrip("0") or "0") for kind, num in _INSTRUMENT.findall(query)}
     title = _plain_lexical_text(row.get("title") or "")
-    if named and not named.intersection(_INSTRUMENT.findall(title)):
+    title_named = {(kind, num.lstrip("0") or "0") for kind, num in _INSTRUMENT.findall(title)}
+    if named and not named.intersection(title_named):
         return False
     periods = set(re.findall(r"\b20\d\d-[12]\b", query))
     return not periods or any(period in title for period in periods)
@@ -127,10 +128,19 @@ def supplement(retriever, query, parts, rows, limit, auth, lookup, trace):
     contexts = tuple(f"{prefix} {p}".strip() for p in parts) or (query,)
 
     def add(row, via, component):
+        nonlocal slots
         if len(trace["added"]) >= budget or not _usable(row) or not _new(out, row):
             return
         if len(out) < limit:
             out.append(row)
+        elif via == "page":
+            out.pop(slots.pop())
+            pos = next(
+                (i for i, r in enumerate(out) if r.get("source_id") == row.get("source_id")),
+                len(out) - 1,
+            )
+            out.insert(pos + 1, row)
+            slots = [s + 1 if s >= pos + 1 else s for s in slots]
         else:
             out[slots.pop()] = row
         eligible.append(row)

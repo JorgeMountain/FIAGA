@@ -92,8 +92,10 @@ def attribution_issue(text, passages):
         return None
     act = next(iter(acts), None)
     article_num = next(iter(articles), None)
-    available, conflicting = [], False
-    for title, quote in passages:
+    available, enclosing_headings, conflicting = [], set(), False
+    for entry in passages:
+        title, quote = entry[0], entry[1]
+        enclosing = entry[2] if len(entry) > 2 else None
         literal = _fold(quote)
         header = _title_act(title)
         if act and header and not _same(act, header.groups()):
@@ -108,9 +110,15 @@ def attribution_issue(text, passages):
                 conflicting = True
                 continue
         available.append(literal)
+        # Solo heredar el encabezado envolvente del propio documento citado
+        # cuando el enunciado no atribuye el artículo a un acto distinto.
+        if enclosing and (not act or (header and _same(act, header.groups()))):
+            enclosing_headings.add(str(enclosing))
     if not available and conflicting:
         return "wrong_act"
-    headings = {n for literal in available for n in _HEADING.findall(literal)}
+    headings = enclosing_headings | {
+        n for literal in available for n in _HEADING.findall(literal)
+    }
     if articles and headings and not articles & headings and not any(
         articles & set(_ARTICLE.findall(literal)) for literal in available
     ):

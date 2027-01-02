@@ -53,8 +53,29 @@ _TYPED_BUDGET_YEAR = re.compile(
 )
 _PERIOD = re.compile(r"(?<![\w/-])(?:19|20)\d{2}[-/]0?[12](?!\w|[.,:/-]\d|\s*%)")
 _ANNUAL_SCOPE_DECL = re.compile(
-    r"^el (?:per[ií]odo|a[ñn]o|presupuesto|vigencia) consultad[oa] "
-    r"(?:es|corresponde a)\s+[^.;:!?«»“”\"]{1,120}\b(?P<year>(?:19|20)\d{2})\.?$",
+    r"^(?:"
+    r"el (?:per[ií]odo|a[ñn]o|presupuesto|vigencia)"
+    r"(?:\s+(?:normativ[oa]|acad[ée]mic[oa]|fiscal))?\s+consultad[oa]\s+"
+    r"(?:es|corresponde\s+al?)"
+    r"|(?:la\s+(?:consulta|pregunta|petici[óo]n|solicitud)|el\s+inciso)\s+"
+    r"(?:se\s+refiere\s+al?|versa\s+sobre|corresponde\s+al?)"
+    r")\s+[^.;:!?«»“”\"]{1,120}\b(?P<year>(?:19|20)\d{2})\.?$",
+    re.I,
+)
+_SCOPE_FACTUAL_VERB = re.compile(
+    r"\b(?:confirma\w*|certifica\w*|acredita\w*|demuestra\w*|prueba\w*|"
+    r"vigente|derogad\w*|aplicabl\w*|establece\w*|dispone\w*|ordena\w*|"
+    r"fija\w*|proh[ií]be\w*|otorga\w*|autoriza\w*|exige\w*|aprueba\w*|"
+    r"paga\w*|entrega\w*)\b",
+    re.I,
+)
+_SPANISH_SMALL = {
+    "un": "1", "uno": "1", "una": "1", "dos": "2", "tres": "3", "cuatro": "4",
+    "cinco": "5", "seis": "6", "siete": "7", "ocho": "8", "nueve": "9",
+}
+_SPANISH_DIGIT_PAREN = re.compile(
+    r"\b(?P<word>un|uno|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve)"
+    r"\s*\(\s*0(?P<digit>[1-9])\s*\)",
     re.I,
 )
 # Se admite exclusivamente un límite de conocimiento sobre el objeto consultado.
@@ -94,7 +115,11 @@ def period_scope(text, request):
     prose = " ".join(text.split())
     if annual := _ANNUAL_SCOPE_DECL.fullmatch(prose):
         year = annual["year"]
-        if _ASSERTION.search(prose) or claim_values(prose) != {("number", year)}:
+        if (
+            _ASSERTION.search(prose)
+            or _SCOPE_FACTUAL_VERB.search(prose)
+            or claim_values(prose) != {("number", year)}
+        ):
             return None
         refs = _original_refs(request, periods=True)
         if len(refs) != 1:
@@ -208,7 +233,11 @@ def factual_values(text):
     text = _RESOLUTION.sub(
         lambda m: "el acto" if _rectoral(m) and m["year"] else m[0], text,
     )
-    return claim_values(text)
+    values = claim_values(text)
+    for match in _SPANISH_DIGIT_PAREN.finditer(text):
+        if _SPANISH_SMALL[match["word"].casefold()] == match["digit"]:
+            values.add(("number", match["digit"]))
+    return values
 
 
 def _act_matches_passage(wanted, passage):

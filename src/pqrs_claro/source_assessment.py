@@ -571,6 +571,10 @@ original identificado por su encabezado, número, fecha y ámbito sobre una menc
 Conserva las citas complementarias y los desacuerdos aunque ya tengas una coincidencia.
 Para artículos y actos cita las líneas de identificación y el enunciado íntegro hasta
 su cierre, incluidas condiciones, fechas, excepciones y continuaciones pertinentes.
+Cuando cites un inciso, parágrafo o texto dentro de un artículo, incluye desde la línea
+del encabezado «Artículo N» si es contigua, o añade una cita separada de esa línea de
+encabezado en el mismo fragmento para que el número de artículo quede acreditado en las
+líneas citadas.
 Si eliges un literal de una enumeración, comprueba quién es el sujeto de la lista.
 Usa article_starts solo como índice local de posibles encabezados. Lee el texto de
 numbered_lines y selecciona además las líneas que vinculan autoridad, función y artículo.
