@@ -7,8 +7,108 @@ from dataclasses import dataclass
 
 from .evidence_partial import COPY_CONDITION, COPY_PENDING, IDENTITY_CAUTIONS, _contract
 from .information_requests import _POSITIVE, _open, conditional_copy
+from .request_intent import classify_request_intent
 from .source_context import period_scope_digest
+from .source_documents import available_copy_matches
 from .source_scope import _plain_lexical_text, source_in_scope
+
+_COPY_AVAILABILITY = re.compile(
+    r"^(?:el archivo(?: conservado)?|la copia conservada|este archivo) "
+    r"permite preparar (?:su consulta(?: o copia)?|la copia)"
+    r"(?: digital)?(?: simple)?(?: solicitada)?[.;]?$",
+    re.I,
+)
+_COPY_FORBIDDEN = re.compile(
+    r"\b(?:entregad[ao]|remitid[ao]|enviad[ao]|adjunt[ao]|certificad[ao]|autentic[ao]|"
+    r"firmad[ao]|oficial|expedid[ao]|cotejad[ao]|verificad[ao])\b",
+    re.I,
+)
+
+
+def identified_copy_passages(
+    request, record, keys, sources, passage_ids, passages, *, by_source=None
+):
+    """Map authorized passages whose stored file availability was verified by FIAGA.
+
+    Only availability=identified_copy is surfaced. Authenticity and delivery
+    remain uncertified and pending. Each passage is bound strictly to its own
+    owning chunk/source so citing multiple documents never cross-attributes copy
+    availability.
+    """
+    sufficiency = record.get("sufficiency")
+    states = sufficiency.get("document_states") if isinstance(sufficiency, dict) else None
+    if not isinstance(states, dict) or not states or not passage_ids:
+        return {}
+    matched = bool(
+        request
+        and request.get("id")
+        and request["id"] == record.get("request_id")
+        and request.get("case_id") == record.get("case_id", request.get("case_id"))
+    )
+    if request and not matched:
+        return {}
+    if matched and not classify_request_intent(request)["document_delivery_requested"]:
+        return {}
+    allowed_pids = set(passage_ids)
+    # Resolve each chunk_id strictly to its own passage_ids; never cross-join
+    # keys with passages belonging to another cited document.
+    if by_source is not None:
+        chunk_pids = {key: [p for p in by_source.get(key, ()) if p in allowed_pids] for key in keys}
+    else:
+        chunk_keys = [k for k in keys if k in sources]
+        if len(chunk_keys) == 1:
+            chunk_pids = {chunk_keys[0]: list(passage_ids)}
+        else:
+            # Without by_source on a multi-source paragraph, match only by exact
+            # unique locator; fail closed if ambiguous.
+            from .claim_grounding import source_label
+
+            by_loc: dict[str, list[str]] = {}
+            for k in chunk_keys:
+                by_loc.setdefault(source_label(sources[k]), []).append(k)
+            chunk_pids = {k: [] for k in chunk_keys}
+            for pid in passage_ids:
+                item = passages.get(pid)
+                loc = item.get("locator") if isinstance(item, dict) else None
+                owners = by_loc.get(loc, ()) if loc else ()
+                if len(owners) == 1:
+                    chunk_pids[owners[0]].append(pid)
+    result = {}
+    for key in keys:
+        source = sources.get(key)
+        if not isinstance(source, dict):
+            continue
+        sid = source.get("source_id")
+        state = states.get(sid) if sid else None
+        if (
+            not isinstance(state, dict)
+            or state.get("availability") != "identified_copy"
+            or source.get("role") != "document"
+            or source.get("is_latest") is False
+            or source.get("validity") == "superseded"
+            or source.get("origin_selection") == "candidate"
+        ):
+            continue
+        if matched and (
+            not source_in_scope(request, source) or not available_copy_matches(request, source)
+        ):
+            continue
+        for pid in chunk_pids.get(key, ()):
+            item = passages.get(pid)
+            if (
+                not isinstance(item, dict)
+                or not item.get("source")
+                or item.get("use") != "document_delivery"
+            ):
+                continue
+            result[pid] = {
+                "source": item["source"],
+                "availability": "identified_copy",
+                "authenticity": "not_inferred_from_availability",
+                "delivery": "pending",
+                "authentication_requested": bool(state.get("authentication_requested")),
+            }
+    return result
 
 
 @dataclass(frozen=True)
@@ -143,7 +243,9 @@ def _located_header(request, source, paragraph, passage_ids, passages):
     return None
 
 
-def local_attributions(request, record, parts, keys, sources, passage_ids, passages):
+def local_attributions(
+    request, record, parts, keys, sources, passage_ids, passages, *, by_source=None
+):
     """Derivar la procedencia de nuevo tras una edición. Los índices son del párrafo."""
     if not parts:
         return {}
@@ -178,4 +280,28 @@ def local_attributions(request, record, parts, keys, sources, passage_ids, passa
             result[0] = Attribution("located_quote", "Encabezado localizado literalmente.", pid)
             for i in (1, 2):
                 result[i] = Attribution("procedural_caution", "Cautela de identificación de FIAGA.")
+    copy_passages = identified_copy_passages(
+        request, record, keys, sources, passage_ids, passages, by_source=by_source
+    )
+    cited_sids = {
+        sources[k].get("source_id") for k in keys if isinstance(sources.get(k), dict)
+    }
+    has_facts = any(k not in sources for k in keys)
+    # Only clear anaphoric «El archivo permite preparar...» locally when the
+    # paragraph cites unambiguously ONE verified identified_copy document.
+    if copy_passages and len(cited_sids) == 1 and not has_facts:
+        for i, part in enumerate(parts):
+            if i in result:
+                continue
+            prose = " ".join(part.split())
+            if (
+                not re.search(r'[«»“”"\d]', prose)
+                and not _COPY_FORBIDDEN.search(prose)
+                and _COPY_AVAILABILITY.fullmatch(prose)
+            ):
+                result[i] = Attribution(
+                    "identified_copy_availability",
+                    "Disponibilidad del archivo conservado verificada por FIAGA "
+                    "(sin acreditar autenticidad ni entrega).",
+                )
     return result

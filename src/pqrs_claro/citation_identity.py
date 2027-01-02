@@ -32,6 +32,46 @@ def _same(wanted, found):
             and (not year or not other_year or year == other_year))
 
 
+def _title_act(title):
+    folded = _fold(title or "").lstrip(" «")
+    match = _ACT.match(folded)
+    if not match and "·" in folded:
+        _, _, after = folded.partition("·")
+        match = _ACT.match(after.lstrip())
+    return match
+
+
+def _body_links_act_and_article(literal, act, article_num):
+    """Require an inline mention linking `article_num` to `act`, not the doc's own heading."""
+    body = _HEADING.sub(" ", literal)
+    for clause in re.split(r"[.;!?]+", body):
+        act_matches = [m for m in _ACT.finditer(clause) if _same(act, m.groups())]
+        if not act_matches:
+            continue
+        art_matches = [m for m in _ARTICLE.finditer(clause) if m.group(1) == article_num]
+        if not art_matches:
+            continue
+        # Ensure at least one (article, act) pair in this clause is directly linked
+        # without an intervening reference to another act or «este/dicho acuerdo».
+        other_ref = re.compile(
+            r"\b(?:este|dicho|presente|mismo)\s+(?:acuerdo|decreto|reglamento|estatuto|"
+            r"resolucion|ley|circular)\b"
+        )
+        for am in art_matches:
+            for cm in act_matches:
+                lo, hi = (
+                    (am.end(), cm.start()) if am.end() <= cm.start() else (cm.end(), am.start())
+                )
+                between = clause[lo:hi]
+                if (
+                    len(between) <= 60
+                    and not other_ref.search(between)
+                    and not _ACT.search(between)
+                ):
+                    return True
+    return False
+
+
 def attribution_issue(text, passages):
     """Solo objetar incoherencias. El catálogo no acredita una afirmación.
 
@@ -47,14 +87,20 @@ def attribution_issue(text, passages):
     if not (acts or articles) or not passages:
         return None
     act = next(iter(acts), None)
+    article_num = next(iter(articles), None)
     available, conflicting = [], False
     for title, quote in passages:
         literal = _fold(quote)
-        header = _ACT.match(_fold(title or "").lstrip(" «"))
+        header = _title_act(title)
         if act and header and not _same(act, header.groups()):
             # Una referencia expresa a la disposición citada en las propias
             # líneas sigue sujeta al control semántico de la modificación.
+            # Si además se atribuye un artículo a ese otro acto, el encabezado
+            # propio del documento citado no basta: debe constar el vínculo en el cuerpo.
             if not any(_same(act, m) for m in _ACT.findall(literal)):
+                conflicting = True
+                continue
+            if article_num and not _body_links_act_and_article(literal, act, article_num):
                 conflicting = True
                 continue
         available.append(literal)

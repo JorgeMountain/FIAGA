@@ -17,7 +17,7 @@ from .source_context import _scope_quotes
 from .source_documents import available_copy_matches
 from .source_uncertainties import validated_uncertainties
 
-POLICY_VERSION = 10
+POLICY_VERSION = 11
 
 DOCUMENT_STATE_GUIDANCE = """
 document_states separa tres dimensiones locales: availability=identified_copy
@@ -205,10 +205,12 @@ def _requests_current_application(request):
     text = _positive_copy_requirements([text])
     text = _application_request_text(text)
     return bool(re.search(
-        r"\b(?:actualmente|hoy|en la actualidad|este semestre|autenticidad|"
-        r"version (?:oficial|expedida|firmada)|copia (?:oficial|autentica|certificada)|"
+        r"\b(?:actualmente|hoy|en la actualidad|este (?:semestre|ano|periodo|ciclo)|"
+        r"autenticidad|version (?:oficial|expedida|firmada)|"
+        r"copia (?:oficial|autentica|certificada)|"
         r"vigentes?|para mi caso|tengo derecho|"
-        r"puedo|podemos|debo|debemos|me corresponde|me aplica)\b",
+        r"puedo|podemos|debo|debemos|(?:tengo|tenemos) que|"
+        r"me corresponde|me aplica)\b",
         text,
     ))
 
@@ -298,17 +300,169 @@ def _copy_without_legal_application(request):
 
 
 def _legal_application_language(text):
+    """Broad legal-effect cues for copy-only requests (where any rule/right demand matters)."""
     return bool(re.search(
         r"\b(?:vigencia|vigentes?|vigor|aplic\w*|derog\w*|rige[n]?|regia[n]?|rigio|rigieron|"
         r"regir\w*|regul(?:a[n]?|aba[n]?|o|aron|ara[n]?|aria[n]?)|"
         r"obligatori\w*|exigib\w*|puedo|podemos|debo|debemos|"
-        r"corresponde|derechos?|suspendid[ao]s?|suspension)\b|\bpara\s+mi\s+caso\b|"
-        r"\b(?:efectos?|validez|fuerza)\s+(?:juridic\w*|normativ\w*|legal\w*|vinculante)\b|"
+        r"corresponde|derechos?|suspendid[ao]s?|suspension|"
+        r"sustituid[ao]s?|reemplazad[ao]s?|subrogad[ao]s?|revocad[ao]s?|abrogad[ao]s?|"
+        r"anulad[ao]s?|inexequib\w*|sin\s+vigencia|"
+        r"matricularme|inscribirme|presentarme|acogerme|postularme|graduarme|beneficiarme)\b|"
+        r"\bpara\s+mi\s+caso\b|\ba\s+la\s+fecha\b|\bal\s+amparo\b|"
+        r"\bproximo\s+(?:semestre|periodo|ano|ciclo)\b|"
+        r"\b(?:sigue|continua|esta|se\s+mantiene|permanece)\s+en\s+pie\b|"
+        r"\bse\s+(?:puede|podra|podria)\s+(?:exigir|aplicar|cobrar|imponer|requerir|"
+        r"invocar|reclamar)\b|"
+        r"\bse\s+(?:me|nos)\s+(?:permite|puede|exige|aplica|otorga|concede|autoriza)\b|"
+        r"\b(?:me|nos)\s+(?:cubre[n]?|ampara[n]?|beneficia[n]?|permite[n]?|obliga[n]?|"
+        r"exige[n]?|habilita[n]?|impide[n]?|cobija[n]?|alcanza[n]?)\b|"
+        r"\b(?:efectos?|validez|fuerza)\s+"
+        r"(?:juridic\w*|normativ\w*|legal\w*|vinculante|ejecutori\w*)\b|"
+        r"\bperd(?:io|ieron|era|eria|ido)\s+(?:su\s+)?(?:vigencia|validez|fuerza|eficacia)\b|"
         r"\b(?:surt\w*|produc\w*|tiene|conserva|sin)\s+efectos?\b|"
-        r"\b(?:sigue|continua)\s+(?:siendo\s+)?valid[ao]\b|"
-        r"\b(?:norma|regla|disposicion)\b[^.;]{0,100}\bvalid[ao]\b|"
-        r"\bvalidez\b[^.;]{0,100}\b(?:norma|regla|disposicion|resolucion|circular|acuerdo)\b",
+        r"\b(?:(?:aun|todavia)\s+)?(?:sigue|continua)\s+(?:siendo\s+)?valid[ao]\b|"
+        r"\b(?:aun|todavia)\s+(?:es|esta|resulta)\s+valid[ao]\b|"
+        r"\bdeclarad[ao]s?\s+nul[ao]s?\b|"
+        r"\b(?:norma|regla|disposicion|acuerdo|resolucion|decreto|ley|circular|"
+        r"estatuto|reglamento)\b[^.;!?¿,]{0,100}\b(?:valid[ao]|(?:ya\s+)?caduc\w*)\b|"
+        r"\b(?:validez|nulidad)\b[^.;!?]{0,100}\b(?:norma|regla|disposicion|"
+        r"acuerdo|resolucion|decreto|ley|circular|estatuto|reglamento)\b",
         text))
+
+
+_FISCAL_VIGENCIA_RE = re.compile(
+    r"\b(?:vigencia\s+(?:fiscal|presupuestal|actual\s+del\s+presupuesto|(?:19|20)\d{2})|"
+    r"proxima\s+vigencia|vigencias\s+futuras)\b"
+)
+_VALIDITY_CLAUSE_TEXT_RE = re.compile(
+    r"\b(?:clausula|articulo|disposicion|paragrafo|aparte|texto)\s+"
+    r"(?:de|sobre)\s+(?:la\s+)?(?:entrada\s+en\s+)?vigencia(?:\s+y\s+derogatorias?)?\b"
+)
+_QUOTE_CLAUSE_REQUEST_RE = re.compile(
+    r"\b(?:transcrib\w*|copi[ae]\w*\s+(?:literal|textual)\w*|"
+    r"copia\s+literal|cita\s+literal|texto\s+(?:literal|exacto)|"
+    r"(?:cual\s+es\s+el\s+)?texto\s+de\s+(?:la\s+clausula|el\s+articulo|la\s+disposicion)|"
+    r"que\s+(?:dice|decia|establece|senala|dispone|contiene|indica)"
+    r"(?:\s+textualmente|\s+literalmente)?\s+"
+    r"(?:la\s+clausula|el\s+articulo|la\s+disposicion|el\s+paragrafo|el\s+texto))\b"
+)
+_NORM_SUBJECT = (
+    r"(?:norma|regla|disposicion|acuerdo|resolucion|decreto|ley|circular|"
+    r"estatuto|reglamento|articulo|paragrafo|numeral|requisito)"
+)
+_NORM_STATUS_CHANGE = (
+    r"(?:anulad[ao]s?|revocad[ao]s?|sustituid[ao]s?|reemplazad[ao]s?|subrogad[ao]s?|"
+    r"abrogad[ao]s?|suspendid[ao]s?|invalidad[ao]s?)"
+)
+_NORM_STATUS_VERB = (
+    r"(?:(?:se\s+)?(?:anul(?:o|aron|a|an)|revoc(?:o|aron|a|an)|"
+    r"sustituy(?:o|eron|e|en)|reemplaz(?:o|aron|a|an)|"
+    r"subrog(?:o|aron|a|an)|abrog(?:o|aron|a|an)|"
+    r"suspend(?:io|ieron|e|en)|invalid(?:o|aron|a|an)|"
+    r"dej(?:o|aron)\s+sin\s+(?:efecto|efectos|vigencia|validez))|"
+    r"(?:ha|han)\s+(?:anulad|revocad|sustituid|reemplazad|subrogad|abrogad|"
+    r"suspendid|invalidad)o)"
+)
+_EXCLUDED_VALIDITY_RE = re.compile(
+    r"\b(?:no\s+(?:(?:pido|solicito|requiero)\s+)?certificar\s+"
+    r"(?:(?:la|su)\s+)?|sin\s+certificacion\s+de\s+(?:la\s+)?)"
+    r"vigencia\b(?:\s+(?:actual|hoy))?"
+)
+_NORM_ACT = (
+    r"(?:acuerdos?|resolucion(?:es)?|decretos?|ley(?:es)?|"
+    r"circular(?:es)?|estatutos?|reglamentos?)"
+)
+_NORM_MOD = (
+    r"(?:superior(?:es)?|academic[ao]s?|rectoral(?:es)?|administrativ[ao]s?|"
+    r"nacional(?:es)?|general(?:es)?|estudiantil(?:es)?|profesoral(?:es)?|"
+    r"docente(?:s)?|financiero(?:s)?)"
+)
+_NORM_PROVISION = (
+    r"(?:articulos?|paragrafos?|numerales?|literales?|incisos?)\s+"
+    r"(?:\d+|unic[oa]|primer[oa]s?|segund[oa]s?|tercer[oa]s?|cuart[oa]s?|"
+    r"quint[oa]s?|sext[oa]s?|septim[oa]s?|octav[oa]s?|noven[oa]s?|decim[oa]s?)"
+)
+_NAMED_NORM_RE = re.compile(
+    rf"(?P<det>\b(?:que|cual(?:es)?|algun[oa]?s?|ningun[oa]?|cualquier)\s+)?"
+    rf"\b{_NORM_ACT}\s+(?:{_NORM_MOD}\s+)*"
+    rf"(?:(?:n[°ºo.]?\s*)?\d+\b|del?\s+(?:19|20)\d{{2}}\b)"
+    rf"|\b{_NORM_PROVISION}\b[^.;!?]{{0,100}}\b{_NORM_ACT}\b"
+    rf"|\b{_NORM_ACT}\b[^.;!?]{{0,100}}\b{_NORM_PROVISION}\b"
+)
+_NORM_CONFLICT_RE = re.compile(
+    r"\b(?:prevalec\w*|prelacion|contradic\w*|antinomia\w*|"
+    r"prima\s+sobre|se\s+impone\s+sobre|tiene\s+prioridad\s+sobre)\b|"
+    r"\bincompatib\w*\s+(?:entre\s+(?:(?:dos|amb[ao]s|est[ao]s|dich[ao]s|los|las|el|la)\s+)?"
+    rf"(?:normas?|reglas?|disposiciones|{_NORM_ACT})|"
+    rf"con\s+(?:(?:el|la|otr[ao])\s+)?(?:norma|regla|disposicion|{_NORM_ACT}))\b|"
+    rf"\b(?:normas?|reglas?|disposiciones|{_NORM_ACT})"
+    r"(?:\s+(?:[a-z]+\s+){0,2}\d+(?:\s+de\s+\d{4})?)?"
+    r"\s+(?:(?:es|son|resulta[n]?|parece[n]?)\s+)?incompatib\w*\b"
+)
+_NORM_DESCRIPTION_EFFECT_RE = re.compile(
+    r"\b(?:vigencia|vigentes?|vigor|derog\w*|abrog\w*|subrog\w*|inexequib\w*|"
+    r"rige[n]?|regia[n]?|rigio|rigieron|regir\w*|"
+    r"sin\s+(?:vigencia|validez|efecto|efectos|fuerza)|"
+    r"puedo|podemos|debo|debemos|deberia|deberiamos|(?:tengo|tenemos)\s+que|"
+    r"matricularme|inscribirme|presentarme|acogerme|postularme|graduarme|beneficiarme)\b|"
+    r"\b(?:para|en|a)\s+mi\s+(?:caso|solicitud|reclamacion|situacion)\b|"
+    r"\ba\s+la\s+fecha\b|\bal\s+dia\s+de\s+hoy\b|\bal\s+amparo\b|"
+    r"\b(?:tengo|tenemos|me\s+asiste|nos\s+asiste)\s+derechos?\b|"
+    r"\b(?:este|proximo)\s+(?:semestre|periodo|ano|ciclo)\b|"
+    r"\b(?:sigue|continua|esta|se\s+mantiene|permanece)\s+en\s+pie\b|"
+    r"\b(?:sigue|continua)\s+(?:aplicando\w*|rigiendo|surtiendo\s+efectos|"
+    r"siendo\s+(?:valid[ao]|obligatori[ao]|exigible|vinculante))\b|"
+    r"\bdej[o]\s+de\s+(?:regir|aplicar\w*|estar\s+vigente|tener\s+efectos?)\b|"
+    r"\bse\s+(?:puede|podra|podria)\s+(?:exigir|aplicar|cobrar|imponer|requerir|"
+    r"invocar|reclamar)\b|"
+    r"\bse\s+(?:me|nos)\s+(?:permite|puede|exige|aplica|otorga|concede|autoriza)\b|"
+    r"\b(?:me|nos)\s+(?:corresponde|aplica[n]?|cubre[n]?|ampara[n]?|beneficia[n]?|"
+    r"permite[n]?|obliga[n]?|exige[n]?|habilita[n]?|impide[n]?|cobija[n]?|alcanza[n]?|toca)\b|"
+    r"\b(?:efectos?|validez|fuerza)\s+"
+    r"(?:juridic\w*|normativ\w*|legal\w*|vinculante|ejecutori\w*)\b|"
+    r"\bperd(?:io|ieron|era|eria|ido)\s+(?:su\s+)?(?:vigencia|validez|fuerza|eficacia)\b|"
+    r"\b(?:surt\w*|produc\w*|tiene|conserva|quedo\s+sin|ha\s+quedado\s+sin)\s+efectos?\b|"
+    r"\b(?:(?:aun|todavia)\s+)?(?:sigue|continua)\s+(?:siendo\s+)?valid[ao]\b|"
+    r"\b(?:aun|todavia)\s+(?:es|esta|resulta)\s+valid[ao]\b|"
+    r"\bdeclarad[ao]s?\s+nul[ao]s?\b|"
+    r"\b(?:de\s+obligad[oa]\s+cumplimiento|de\s+obligatori[oa]\s+cumplimiento|"
+    r"cumplimiento\s+obligatori[oa])\b|"
+    rf"\b{_NORM_SUBJECT}\b[^.;!?¿,]{{0,90}}\b(?:valid[ao]|(?:ya\s+)?caduc\w*|"
+    rf"(?:fue|ha\s+sido|esta|quedo|ha\s+quedado|resulto)\s+{_NORM_STATUS_CHANGE}|"
+    rf"{_NORM_STATUS_VERB}|"
+    r"(?:ha\s+sido\s+(?:modificad[ao]|reformad[ao])|"
+    r"(?:fue|ha\s+sido)\s+(?:modificad[ao]|reformad[ao])\s+"
+    r"(?:posteriormente|despues|luego|por\s+otr[ao])))\b|"
+    rf"\b(?:(?:fue|ha\s+sido|esta|quedo|ha\s+quedado|resulto)\s+{_NORM_STATUS_CHANGE}|"
+    rf"{_NORM_STATUS_VERB})[^.;!?¿,]{{0,80}}\b{_NORM_SUBJECT}\b|"
+    rf"\b(?:validez|nulidad|suspension)\b[^.;!?]{{0,80}}\b{_NORM_SUBJECT}\b|"
+    rf"\b(?:{_SCOPE_DECISION})\s+(?:si\b|cual\b|que\s+norma\b|mi\b|nuestr[ao]\b|"
+    r"la\s+(?:vigencia|aplicacion|validez)\b)"
+)
+_UNATTRIBUTED_PRESENT_RULE_RE = re.compile(
+    r"\b(?:(?:es|son|resulta[n]?)\s+(?:obligatori[ao]s?|exigibles?|vinculantes?|"
+    r"de\s+obligad[oa]\s+cumplimiento)|"
+    r"aplica[n]?\s+(?:a\s+(?:mi|nuestr[ao]|una?|el|la|los|las)|para\s+(?:mi|el|la|los|las)))\b"
+)
+
+
+def _named_normative_reference(text):
+    """Identifica una norma o disposición nombrada, no una pregunta abierta sobre cuál norma hay."""
+    return any(not match.group("det") for match in _NAMED_NORM_RE.finditer(text))
+
+
+def _has_norm_validity_or_conflict(raw_scope, *, attributed: bool):
+    cleaned = _FISCAL_VIGENCIA_RE.sub(
+        "periodo presupuestal",
+        _EXCLUDED_VALIDITY_RE.sub("", raw_scope),
+    )
+    if _QUOTE_CLAUSE_REQUEST_RE.search(cleaned):
+        cleaned = _VALIDITY_CLAUSE_TEXT_RE.sub("clausula consultada", cleaned)
+    scope = _application_request_text(cleaned)
+    if _NORM_DESCRIPTION_EFFECT_RE.search(scope) or _NORM_CONFLICT_RE.search(scope):
+        return True
+    return (not attributed) and bool(_UNATTRIBUTED_PRESENT_RULE_RE.search(scope))
 
 
 def _normative_description_only(request):
@@ -316,17 +470,39 @@ def _normative_description_only(request):
     if _requires_more_than_attribution(request):
         return False
     text = _plain(request.get("description") or request.get("title") or "")
-    if re.search(
+    context = request.get("context") or {}
+    document = context.get("document_context") or {}
+    parent = ". ".join(_plain(a.get("description", "")) for a in context.get("ancestors", []))
+    shared_parts = []
+    if (document and not context.get("truncated") and not document.get("truncated")
+            and not document.get("omitted_ranges")):
+        try:
+            shared_parts = [_plain(". ".join(_scope_quotes(document)))]
+        except (KeyError, TypeError, AttributeError):
+            shared_parts = None
+    raw_scope = ". ".join(part for part in (text, *(shared_parts or ()), parent) if part)
+    attributed = bool(re.search(
         r"\b(?:segun|contenido|texto|transcrib\w*|describe|describio|describia|"
         r"dice|decia|establece|establecio|establecia|fija|fijo|fijado|"
         r"preve|preveia|senala|senalo|senalaba|indicaba|indica|indico|"
-        r"consta|constaba|dispone|disponia|dispuesto|definio|definido)\b", text):
+        r"consta|constaba|dispone|disponia|dispuesto|definio|definido)\b",
+        text,
+    ))
+    if _has_norm_validity_or_conflict(raw_scope, attributed=attributed):
+        return False
+    if attributed:
+        return True
+    # A question that explicitly names a norm/article and asks only about its
+    # content (without legal effect, conflict resolution, or case-decision
+    # language in the question, parent, or shared petition scope) is descriptive.
+    if (_named_normative_reference(text)
+            and not context.get("truncated") and not document.get("truncated")
+            and not document.get("omitted_ranges")
+            and shared_parts is not None):
         return True
     # Some writers specify once that every question asks about a document's
     # contents. Only inherit that purpose from explicit wording in an aligned,
     # complete original.
-    context = request.get("context") or {}
-    document = context.get("document_context") or {}
     if (context.get("origin") != "same_petition" or context.get("truncated")
             or context.get("target_request_id") != request.get("id")
             or document.get("origin") != "original_petition"
@@ -349,14 +525,9 @@ def _normative_description_only(request):
         r"\b(?:descrit[ao]s?|publicad[ao]s?|previst[ao]s?|consignad[ao]s?)\s+en\b)", common)
     if not documentary:
         return False
-    excluded_validity = re.compile(
-        r"\b(?:no\s+(?:(?:pido|solicito|requiero)\s+)?certificar\s+"
-        r"(?:(?:la|su)\s+)?|sin\s+certificacion\s+de\s+(?:la\s+)?)"
-        r"vigencia\b(?:\s+(?:actual|hoy))?")
     # A separate positive mandate in the request, common scope or a parent
     # always prevails. Remove only the actual exclusion, never the whole clause.
-    parent = ". ".join(_plain(a.get("description", "")) for a in context.get("ancestors", []))
-    scope = excluded_validity.sub("", ". ".join([text, shared, parent]))
+    scope = _EXCLUDED_VALIDITY_RE.sub("", ". ".join([text, shared, parent]))
     return (not _legal_application_language(scope)
             and not re.search(r"\b(?:prevalec\w*|prelacion|comparar|compare[n]?|"
                               r"contradiccion\w*|incompatib\w*)\b", scope)

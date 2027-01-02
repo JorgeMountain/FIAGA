@@ -18,6 +18,7 @@ from .retrieval_query import (
     _extract_requested_articles,
     sanitize_fts_query,
 )
+from .text_trust import localized_clean_pages
 
 
 def _normalize_norm_category(raw_category: str | None, title: str, logical_path: str = "") -> str:
@@ -267,6 +268,14 @@ class NormativeLane:
         if not authorized_master:
             return []
 
+        clean_pages: set[tuple[str, int]] = set()
+        flagged_master = {
+            did: auth for did, auth in authorized_master.items() if auth.get("needs_review")
+        }
+        if flagged_master and getattr(self, "text_db", None) and self.text_db.is_file():
+            with closing(self._open_text()) as text_conn:
+                clean_pages = localized_clean_pages(text_conn, flagged_master)
+
         candidates: list[dict[str, Any]] = []
         for uid, uinfo in unit_rows.items():
             auth = authorized_master.get(uinfo["doc_id"])
@@ -326,13 +335,25 @@ class NormativeLane:
                     score *= 0.45
 
             method_val = first["method"] if first["method"] in {"native", "ocr"} else "native"
-            needs_rev = bool(
-                uinfo["any_segment_needs_review"] or first["needs_review"] or auth["needs_review"]
+            segment_review = bool(
+                uinfo["any_segment_needs_review"]
+                or any(s["needs_review"] or s["method"] != method_val for s in contiguous)
+            )
+            src_id = str(auth["doc_id"])
+            page_no = int(first["page"])
+            page_clean = (
+                (src_id, page_no) in clean_pages
+                and method_val == "native"
+                and not segment_review
+            )
+            needs_rev = (
+                False
+                if page_clean
+                else bool(segment_review or first["needs_review"] or auth["needs_review"])
             )
             # Prefiere copias digitales nativas sobre copias OCR cuando existan ambas.
             score *= 0.80 if (method_val == "ocr" or needs_rev) else 1.25
 
-            src_id = str(auth["doc_id"])
             real_fname = str(auth.get("original_filename") or f"{uinfo['title']}.pdf")
             real_ext = str(auth.get("ext") or ".pdf").lower()
             candidates.append(
@@ -342,7 +363,7 @@ class NormativeLane:
                     "document_id": src_id,
                     "version": int(uinfo["version"] or 1),
                     "sha256": auth["sha256"],
-                    "chunk_id": f"{src_id}:{first['page']}:{l_start}:{l_end}",
+                    "chunk_id": f"{src_id}:{page_no}:{l_start}:{l_end}",
                     "title": uinfo["title"],
                     "filename": real_fname,
                     "category": _normalize_norm_category(uinfo["category"], uinfo["title"]),
@@ -356,12 +377,17 @@ class NormativeLane:
                     ),
                     "extraction_revision": uinfo["extraction_revision"] or "norm_v2",
                     "location_kind": "page" if real_ext == ".pdf" else "section",
-                    "page": int(first["page"]),
+                    "page": page_no,
                     "line_start": l_start,
                     "line_end": l_end,
                     "quote": literal_quote,
                     "method": method_val,
                     "needs_review": needs_rev,
+                    **(
+                        {"document_needs_review": True}
+                        if bool(auth["needs_review"]) and not needs_rev
+                        else {}
+                    ),
                     "retrieval_channel": "N_v2",
                     "retrieval_score": round(score, 5),
                     "retrieval_metadata": {

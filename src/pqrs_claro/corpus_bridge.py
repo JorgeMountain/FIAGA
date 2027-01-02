@@ -30,6 +30,7 @@ from .corpus_tabular import open_tabular_store
 from .corpus_text import open_corpus_text
 from .generation_cache import Versions
 from .models import DomainError
+from .text_trust import attach_review_metadata, localized_clean_pages
 from .unified_retriever import _map_doc_to_fiaga_category, _stable_files
 
 _RE_TEXT_CHUNK = re.compile(r"^(doc_[0-9a-f]+):(\d+):(\d+):(\d+)$")
@@ -64,7 +65,7 @@ def _relative_original(base: Path, relative: str) -> Path:
     return path
 
 
-def _check_library_version(root: Path, rec: dict) -> None:
+def _check_library_version(root: Path, rec: dict) -> dict[str, Any]:
     """Reconciliar el identificador inmutable doc_* con la edición de la biblioteca."""
     relative = Path(rec["storage_path"])
     parts = relative.parts
@@ -103,6 +104,7 @@ def _check_library_version(root: Path, rec: dict) -> None:
         or body.get("is_latest") is False
     ):
         raise DomainError("Fuente, permisos o edición distintos en la biblioteca de originales.")
+    return body
 
 
 class UnifiedCorpusBridge:
@@ -426,7 +428,12 @@ class UnifiedCorpusBridge:
         ).fetchone()
         from .financial_access import in_scope
 
-        return dict(row) if row and in_scope(m_conn, row) else None
+        if not (row and in_scope(m_conn, row)):
+            return None
+        rec = dict(row)
+        if rec.get("needs_review"):
+            attach_review_metadata(m_conn, {rec["doc_id"]: rec})
+        return rec
 
     @staticmethod
     def _to_source_body(
@@ -569,6 +576,7 @@ class UnifiedCorpusBridge:
         elif self.text_db.is_file():
             tx_conn = open_corpus_text(self.text_db, readonly=True)
             try:
+                clean_pages = localized_clean_pages(tx_conn, {source_id: rec})
                 p_rows = tx_conn.execute(
                     """
                     SELECT page_no, method, needs_review, literal_text
@@ -579,12 +587,19 @@ class UnifiedCorpusBridge:
                     (source_id,),
                 ).fetchall()
                 for p in p_rows:
+                    p_method = p["method"] if p["method"] in {"native", "ocr"} else "native"
+                    page_no = int(p["page_no"])
+                    page_clean = (source_id, page_no) in clean_pages and p_method == "native"
                     pages.append(
                         {
-                            "number": int(p["page_no"]),
+                            "number": page_no,
                             "text": p["literal_text"],
-                            "method": p["method"] if p["method"] in {"native", "ocr"} else "native",
-                            "needs_review": bool(p["needs_review"] or source["needs_review"]),
+                            "method": p_method,
+                            "needs_review": (
+                                False
+                                if page_clean
+                                else bool(p["needs_review"] or source["needs_review"])
+                            ),
                         }
                     )
             finally:
@@ -720,6 +735,9 @@ class UnifiedCorpusBridge:
         if text_docs and self.text_db.is_file():
             tx_conn = open_corpus_text(self.text_db, readonly=True)
             try:
+                clean_pages = localized_clean_pages(
+                    tx_conn, {sid: records[sid] for sid in text_docs}
+                )
                 for sid in text_docs:
                     src = source_by_id[sid]
                     explicit = wanted_chunks_by_doc.get(sid)
@@ -744,10 +762,13 @@ class UnifiedCorpusBridge:
                                     if prow["method"] in {"native", "ocr"}
                                     else "native"
                                 )
+                                page_clean = (sid, page_no) in clean_pages and p_method == "native"
                                 page_cache[page_no] = (
                                     prow["literal_text"].splitlines(),
                                     p_method,
-                                    bool(prow["needs_review"]),
+                                    False
+                                    if page_clean
+                                    else bool(prow["needs_review"] or src["needs_review"]),
                                 )
                             lines, method, needs_rev = page_cache[page_no]
                             if not (1 <= l_start <= l_end <= len(lines)):
@@ -766,7 +787,12 @@ class UnifiedCorpusBridge:
                                     "line_end": l_end,
                                     "quote": quote,
                                     "method": method,
-                                    "needs_review": bool(needs_rev or src["needs_review"]),
+                                    "needs_review": needs_rev,
+                                    **(
+                                        {"document_needs_review": True}
+                                        if src["needs_review"] and not needs_rev
+                                        else {}
+                                    ),
                                 }
                             )
                     else:
@@ -788,24 +814,36 @@ class UnifiedCorpusBridge:
                             if not (1 <= l_start <= l_end <= len(lines)):
                                 continue
                             quote = "\n".join(lines[l_start - 1 : l_end])
-                            cid = f"{sid}:{r['page_no']}:{l_start}:{l_end}"
+                            page_no = int(r["page_no"])
+                            cid = f"{sid}:{page_no}:{l_start}:{l_end}"
                             if not quote.strip() or cid in seen_chunk_ids:
                                 continue
                             seen_chunk_ids.add(cid)
                             r_method = (
                                 r["method"] if r["method"] in {"native", "ocr"} else "native"
                             )
+                            page_clean = (sid, page_no) in clean_pages and r_method == "native"
+                            needs_rev = (
+                                False
+                                if page_clean
+                                else bool(r["needs_review"] or src["needs_review"])
+                            )
                             chunks_out.append(
                                 {
                                     **src,
                                     "source_id": sid,
                                     "chunk_id": cid,
-                                    "page": int(r["page_no"]),
+                                    "page": page_no,
                                     "line_start": l_start,
                                     "line_end": l_end,
                                     "quote": quote,
                                     "method": r_method,
-                                    "needs_review": bool(r["needs_review"] or src["needs_review"]),
+                                    "needs_review": needs_rev,
+                                    **(
+                                        {"document_needs_review": True}
+                                        if src["needs_review"] and not needs_rev
+                                        else {}
+                                    ),
                                 }
                             )
             finally:

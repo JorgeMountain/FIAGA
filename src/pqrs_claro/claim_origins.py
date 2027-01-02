@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from .citation_identity import _ACT, _fold, _same
 from .claim_attribution import _original_refs
 from .claim_values import claim_values
 
@@ -18,7 +19,44 @@ _IDENTITY = re.compile(
     r"\b(ley|oficio)\s+(?:(?:no\.?|n[º°])\s*)?(\d+(?:[-/]\d+)*)"
     r"(?:\s+de\s+((?:19|20)\d{2}))?(?!\w|[.,:/-]\d|\s*%)", re.I,
 )
+_TYPED_ARTICLE = re.compile(
+    r"\bart(?:[íi]culo|\.)\s+(?P<num>\d+)(?!\w|[.,:/-]\d|\s*%)", re.I,
+)
+# Only plural «artículos / arts.» can introduce a coordinated list of numbers
+# (e.g. «artículos 7 y 8»), and never swallow a trailing quantity/unit like «18 días».
+_PLURAL_UNIT_FOLLOW = (
+    r"(?!\w|[.,:/-]\d|\s*%|\s+(?:d[ií]as?|mes(?:es)?|a[ñn]os?|horas?|semanas?|"
+    r"semestres?|pesos?|cop|usd|smmlv|salarios?|cr[eé]ditos?|estudiantes?|"
+    r"personas?|equipos?|cursos?|puntos?|cupos?|millones?|mil|por\s+ciento)\b)"
+)
+_TYPED_ARTICLE_LIST = re.compile(
+    r"\b(?:"
+    r"art(?:[íi]culos|s\.)\s+(?P<plural>\d+(?:\s*(?:,|y|e)\s*\d+)+)"
+    + _PLURAL_UNIT_FOLLOW
+    + r"|"
+    r"art(?:[íi]culo|\.)\s+(?P<single>\d+)(?!\w|[.,:/-]\d|\s*%)"
+    r")",
+    re.I,
+)
+_TYPED_ACT_REF = re.compile(
+    r"\b(acuerdo|resoluci[óo]n|decreto|ley|circular)"
+    r"(?:\s+(acad[ée]mic[oa]|superior|rectoral|administrativ[ao]|de facultad))?"
+    r"\s+(?:n(?:o\.?|[°º])?\s*)?(\d{1,8})"
+    r"(?:(?:\s+de\s+|\s*·\s*|/)((?:19|20)\d{2}))?(?!\w|[.,:/-]\d|\s*%)",
+    re.I,
+)
+_TYPED_BUDGET_YEAR = re.compile(
+    r"\b(?:presupuesto|vigencia)(?:\s+(?:general|anual|de\s+la\s+\w+))?"
+    r"\s+(?:de|del|para(?:\s+la\s+vigencia)?)\s+(?P<year>(?:19|20)\d{2})"
+    r"(?:\s+consultad[oa])?(?!\w|[.,:/-]\d|\s*%)",
+    re.I,
+)
 _PERIOD = re.compile(r"(?<![\w/-])(?:19|20)\d{2}[-/]0?[12](?!\w|[.,:/-]\d|\s*%)")
+_ANNUAL_SCOPE_DECL = re.compile(
+    r"^el (?:per[ií]odo|a[ñn]o|presupuesto|vigencia) consultad[oa] "
+    r"(?:es|corresponde a)\s+[^.;:!?«»“”\"]{1,120}\b(?P<year>(?:19|20)\d{2})\.?$",
+    re.I,
+)
 # Se admite exclusivamente un límite de conocimiento sobre el objeto consultado.
 # Un período alegado en la petición jamás se incorpora a los valores de la fuente.
 _LIMIT_START = re.compile(
@@ -51,9 +89,24 @@ _ASSERTION = re.compile(
 
 def period_scope(text, request):
     """Identificar una cautela, sin omitir su dictamen semántico ni sus referencias."""
-    if not request or not request.get("case_id") or not _PERIOD.search(text):
+    if not request or not request.get("case_id"):
         return None
     prose = " ".join(text.split())
+    if annual := _ANNUAL_SCOPE_DECL.fullmatch(prose):
+        year = annual["year"]
+        if _ASSERTION.search(prose) or claim_values(prose) != {("number", year)}:
+            return None
+        refs = _original_refs(request, periods=True)
+        if len(refs) != 1:
+            return None
+        ref = refs[0]
+        original = " ".join(ref["quote"].replace("\u00ad", "-").split())
+        if not re.search(rf"(?<!\d){re.escape(year)}(?!\d)", original):
+            return None
+        return dict(page=ref["page"], line_start=ref["line_start"], line_end=ref["line_end"],
+                    periods=[year])
+    if not _PERIOD.search(text):
+        return None
     prefix = _LIMIT_START.match(prose)
     if not prefix or _ASSERTION.search(prose[prefix.end():]):
         return None
@@ -140,17 +193,118 @@ def _identities(text):
             for m in _IDENTITY.finditer(text.replace("\u00ad", "-"))}
 
 
+def _article_numbers(text):
+    return {
+        num
+        for m in _TYPED_ARTICLE_LIST.finditer(text.replace("\u00ad", "-"))
+        for num in re.findall(r"\d+", m["plural"] or m["single"])
+    }
+
+
 def factual_values(text):
-    """Un identificador documental por sí solo no respalda cantidades ni plazos."""
+    """Un identificador documental o número de artículo no respalda cantidades ni plazos."""
     text = _IDENTITY.sub("el documento", text.replace("\u00ad", "-"))
+    text = _TYPED_ARTICLE_LIST.sub("el artículo", text)
     text = _RESOLUTION.sub(
         lambda m: "el acto" if _rectoral(m) and m["year"] else m[0], text,
     )
     return claim_values(text)
 
 
+def _act_matches_passage(wanted, passage):
+    found = passage.get("_norm_act")
+    if not found:
+        return False
+    if wanted[3] and wanted[3] != found[3]:
+        return False
+    return _same(wanted, found)
+
+
+def _strip_verified_norm_refs(text, evidence):
+    """Strip typed article/act/budget-year refs verified on the cited norm passage.
+
+    Never converts act/article/title numbers into bare factual quantities, and
+    never attaches a passage's enclosing article to a different norm mentioned in
+    the text or in another cited passage.
+    """
+    enclosing_passages = [p for p in evidence if p.get("_enclosing_article")]
+    norm_acts = [p["_norm_act"] for p in evidence if p.get("_norm_act")]
+    scope_years = {y for p in evidence for y in (p.get("_norm_scope_years") or ())}
+    if not (enclosing_passages or norm_acts or scope_years):
+        return text
+    if enclosing_passages:
+        mentioned_acts = []
+        for am in _TYPED_ACT_REF.finditer(text):
+            if folded := _ACT.match(_fold(am[0])):
+                mentioned_acts.append((am.start(), am.end(), folded.groups()))
+
+        def _replace_article(match):
+            num = match["num"]
+            owners = [p for p in enclosing_passages if str(p["_enclosing_article"]) == num]
+            if not owners:
+                return match[0]
+            # If the article is immediately coupled to an explicit act
+            # (e.g. «artículo 21 del Decreto 111»), require THAT exact act to
+            # match the SAME passage that owns the enclosing article.
+            after = text[match.end() :]
+            coupled = re.match(
+                r"^\s*(?:del|de\s+la|de\s+el)\s+(?:[^.;:!?]{0,60}\bdel\s+)?",
+                after,
+                re.I,
+            )
+            if coupled:
+                act_start = match.end() + coupled.end()
+                for s, _, wanted in mentioned_acts:
+                    if s == act_start:
+                        return (
+                            "el artículo citado"
+                            if any(_act_matches_passage(wanted, p) for p in owners)
+                            else match[0]
+                        )
+            # If any other act is named in the same statement without matching an
+            # owner of this enclosing article, do not guess which norm owns it.
+            if mentioned_acts and not all(
+                any(_act_matches_passage(wanted, p) for p in owners)
+                for _, _, wanted in mentioned_acts
+            ):
+                return match[0]
+            return "el artículo citado"
+
+        text = _TYPED_ARTICLE.sub(_replace_article, text)
+    if norm_acts:
+        def _replace_act(match):
+            folded = _ACT.match(_fold(match[0]))
+            if not folded:
+                return match[0]
+            wanted = folded.groups()
+            for found in norm_acts:
+                # If the claim states a year, the verified norm header must carry
+                # that exact year (never invent a year from a yearless header).
+                if wanted[3] and wanted[3] != found[3]:
+                    continue
+                if _same(wanted, found):
+                    return "el acto citado"
+            return match[0]
+
+        text = _TYPED_ACT_REF.sub(_replace_act, text)
+    if scope_years:
+        text = _TYPED_BUDGET_YEAR.sub(
+            lambda m: "el presupuesto consultado" if m["year"] in scope_years else m[0],
+            text,
+        )
+    return text
+
+
 def document_values(text, evidence, references):
     """Comprobar cada par en un pasaje autorizado y dejar intactos los demás valores."""
+    text = _strip_verified_norm_refs(text, evidence)
+    if articles := _article_numbers(text):
+        # Un número de artículo nunca se satisface con una cantidad o plazo
+        # (p. ej. «12 días» no respalda «artículo 12»).
+        available_articles = set().union(*(_article_numbers(p["text"]) for p in evidence))
+        if not articles <= available_articles:
+            return None
+        text = _TYPED_ARTICLE_LIST.sub("el artículo", text.replace("\u00ad", "-"))
     if identities := _identities(text):
         # No basta con ver el mismo número en un artículo o en el nombre del PDF.
         available = set().union(*(_identities(p["text"]) for p in evidence))

@@ -1153,7 +1153,7 @@ class OpenAIDraftEngine:
                     (p["start"], p["end"]) for p in audit.passages.values()
                     if p["source"] == source["chunk_id"] and "start" in p
                 })
-        for attempt in range(2):
+        for attempt in range(3):
             result = self._call(_PLAN_INSTRUCTIONS, context, _PlanSelection)
             try:
                 units = materialize_planner_units(
@@ -1172,7 +1172,16 @@ class OpenAIDraftEngine:
                         "El plan debe inventariar las unidades del contenido respaldado.")
                 break
             except DomainError as exc:
-                if attempt:
+                is_detail_boundary = any(
+                    marker in str(exc)
+                    for marker in (
+                        "fuera del pasaje seleccionado para el detalle",
+                        "fragmento incompleto o conector",
+                        "fuera de su texto actual",
+                    )
+                )
+                max_attempts = 3 if is_detail_boundary else 2
+                if attempt + 1 >= max_attempts:
                     raise
                 context["plan_contract_repair"] = {
                     "error": str(exc),

@@ -23,6 +23,7 @@ from .source_scope import _plain_lexical_text as plain
 from .source_scope import source_in_scope, tokenize
 from .source_sufficiency import coverage_uses
 from .source_validity import extract_date_intervals, parse_date_text
+from .text_trust import has_trusted_text, is_verified_ocr
 
 # Texto controlado, compartido con la comprobación de atribución. Nunca se acepta
 # un indicador del cliente como prueba del origen de una frase.
@@ -392,10 +393,15 @@ def evidence_partial(request, finding, pending):
             and not s.get("origin_case_id")
             and s.get("origin_selection") != "candidate"
             and s.get("validity") not in ("superseded", "repealed")
-            and not s.get("needs_review")
+            and has_trusted_text(s)
             and s.get("is_latest")
-            and s.get("method") == "native"
-            and s.get("extraction_status") in (None, "ready")
+            and (
+                s.get("extraction_status") in (None, "ready")
+                or (
+                    s.get("extraction_status") == "partial"
+                    and (s.get("document_needs_review") is True or is_verified_ocr(s))
+                )
+            )
             and source_in_scope(request, s)
             and s.get("category") not in ("historical_response", "historical_petition")
             and not s.get("secop_inventory")

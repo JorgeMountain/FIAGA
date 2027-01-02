@@ -1605,6 +1605,12 @@ class OpenAISourceAssessor:
                 )
                 add_warning(message)
                 add_missing("clarification", message, reason_code="transcription")
+            elif source.get("document_needs_review"):
+                location = "sección" if source.get("location_kind") == "section" else "página"
+                add_warning(
+                    f"Otras páginas de «{title}» conservan alertas de revisión; "
+                    f"la {location} {source['page']} citada proviene de texto nativo verificado."
+                )
             if source.get("extraction_status") == "partial" and document_kind:
                 message = (
                     f"Completar la lectura de «{title}»: la extracción es parcial y puede "

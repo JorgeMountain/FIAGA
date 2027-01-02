@@ -43,6 +43,7 @@ from .source_service import (
     _library_sector_labels_snapshot,
 )
 from .source_validity import effective_case_reference_date
+from .visual_review import prepare_for_reader, reader_verifier
 from .workflow import build_graph
 
 
@@ -329,6 +330,7 @@ class PoolDrafts:
                     fast_model=self.settings.resolved_fast_model,
                     auxiliary_reasoning_effort=self.settings.auxiliary_reasoning_effort,
                     **assessment_options(self.sources.settings))
+                verifier = stack.enter_context(reader_verifier(self.sources))
                 writer = self.drafts.engine
                 if writer is None and self.settings.api_key:
                     writer = _provider(stack, writer, self.settings, OpenAIDraftEngine,
@@ -376,9 +378,15 @@ class PoolDrafts:
                 # Las constancias históricas del caso pueden pertenecer a otro punto.
                 # Solo la consulta de esta preparación puede aportar una ficha al lector.
                 selected = [row for row in selected if not is_constancia(row)]
-                if not local_only:
-                    secop.discover(request, selected, followup)
-                return selected
+                if local_only:
+                    return selected
+                secop.discover(request, selected, followup)
+                return prepare_for_reader(
+                    search, request, selected, verifier, check_scope,
+                    case_id=case_id, followup=bool(followup),
+                    budget=False,
+                    expand_context=getattr(self.settings, "ocr_vision_expand_context", False),
+                )
 
             def enriched(request, selected):
                 check_scope()

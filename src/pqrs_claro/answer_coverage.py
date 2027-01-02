@@ -485,15 +485,66 @@ def _identity_tokens_match(needle, window):
     )
 
 
+_LEADING_PREP = frozenset({
+    "a", "al", "ante", "con", "de", "del", "en", "hacia", "para", "por", "según", "sobre",
+})
+_LEADING_ARTICLE = frozenset({"el", "la", "los", "las"})
+_AUTHORITY_STOPWORDS = frozenset({
+    "y", "e", "o", "u", "ni", "que", "de", "del", "a", "al", "en", "con", "por", "para",
+    "sin", "sobre", "ante", "bajo", "entre", "hacia", "hasta", "desde", "el", "la", "los",
+    "las", "un", "una", "unos", "unas", "su", "sus", "este", "esta", "estos", "estas",
+    "ese", "esa", "esos", "esas",
+})
+_AUTHORITY_BAD_START = frozenset({"y", "e", "o", "u", "ni", "que"})
+_AUTHORITY_TRAILING_VERB = re.compile(
+    r"^[a-záéíóúüñ]{4,}(?:ar[aá]n|er[aá]n|ir[aá]n|aron|ieron)$"
+)
+
+
+def _strip_leading_preposition(tokens):
+    """Strip grammatical preposition (+ article) captured before a named authority."""
+    if not tokens or tokens[0] not in _LEADING_PREP:
+        return tokens
+    idx = 0
+    while idx < len(tokens) and tokens[idx] in (_LEADING_PREP | _LEADING_ARTICLE):
+        idx += 1
+    core = tokens[idx:]
+    return core if core else tokens
+
+
+def _expand_el_contractions(tokens):
+    expanded = []
+    for tok in tokens:
+        if tok == "al":
+            expanded.extend(("a", "el"))
+        elif tok == "del":
+            expanded.extend(("de", "el"))
+        else:
+            expanded.append(tok)
+    return tuple(expanded)
+
+
 def _contains_identity(name, text):
     needle, haystack = _identity_tokens(name), _identity_tokens(text)
     if not needle:
         return False
-    size = len(needle)
-    return any(
-        _identity_tokens_match(needle, haystack[i : i + size])
-        for i in range(len(haystack) - size + 1)
-    )
+
+    def _has(target, tokens):
+        size = len(target)
+        return any(
+            _identity_tokens_match(target, tokens[i : i + size])
+            for i in range(len(tokens) - size + 1)
+        )
+
+    if _has(needle, haystack):
+        return True
+    if needle[0] in _LEADING_PREP:
+        core = _strip_leading_preposition(needle)
+        if core != needle and _has(core, haystack):
+            return True
+    if needle[0] == "el" and len(needle) >= 2 and ("al" in haystack or "del" in haystack):
+        return _has(needle, _expand_el_contractions(haystack))
+    return False
 
 
 def _validate_details(unit):
@@ -529,6 +580,16 @@ def _validate_details(unit):
             ):
                 raise DomainError(
                     "Un miembro no es literal, es repetido o queda fuera del detalle."
+                )
+            if detail["kind"] == "authority" and (
+                all(tok in _AUTHORITY_STOPWORDS for tok in key)
+                or key[-1] in _AUTHORITY_STOPWORDS
+                or key[0] in _AUTHORITY_BAD_START
+                or bool(_AUTHORITY_TRAILING_VERB.fullmatch(key[-1]))
+            ):
+                raise DomainError(
+                    f"Un miembro de autoridad es un fragmento incompleto o conector: "
+                    f"«{member['quote']}». Selecciona la denominación completa de la autoridad."
                 )
             identities.add(key)
         signature = (detail["kind"], citation["chunk_id"], tuple(sorted(identities)))
@@ -588,7 +649,7 @@ def authority_hints(paragraphs, units):
         for detail in unit.get("details", []):
             if detail["kind"] != "authority" or not unit["required"]:
                 continue
-            name = _identity_tokens(detail["members"][0]["quote"])
+            name = _strip_leading_preposition(_identity_tokens(detail["members"][0]["quote"]))
             if not name:
                 continue
             for pi, paragraph in enumerate(paragraphs):
@@ -630,10 +691,15 @@ def _detail_evidence_quote(text, span, detail, member_index):
     # only the immediately preceding token; do not remove articles from names,
     # search another clause or substitute evidence from a different citation.
     article, _, _ = _word_quote(text, span["word_start"] - 1, span["word_start"] - 1)
-    if article.casefold() != identity[0]:
+    folded = article.casefold()
+    if folded != identity[0] and not (identity[0] == "el" and folded in {"al", "del"}):
         return quote  # Punctuation after the article is not contiguous identity.
     expanded, _, _ = _word_quote(text, span["word_start"] - 1, span["word_end"])
-    return expanded if _identity_tokens_match(identity, _identity_tokens(expanded)) else quote
+    expanded_tokens = _identity_tokens(expanded)
+    if folded in {"al", "del"}:
+        member_quote = detail["members"][member_index - 1]["quote"]
+        return expanded if _contains_identity(member_quote, expanded) else quote
+    return expanded if _identity_tokens_match(identity, expanded_tokens) else quote
 
 
 def materialize_planner_units(proposals, request, index, aliases):
@@ -679,8 +745,21 @@ def materialize_detailed_units(proposals, request, index, aliases):
                     text, member["word_start"], member["word_end"]
                 )
                 if word_left < left or word_right > right:
+                    words = list(re.finditer(r"\S+", text))
+                    valid_nums = [
+                        i + 1 for i, w in enumerate(words)
+                        if w.start() >= left and w.end() <= right
+                    ]
+                    bounds = (
+                        f" Las líneas {start}–{end} admiten las palabras "
+                        f"{valid_nums[0]}–{valid_nums[-1]} "
+                        f"(recibido {member['word_start']}–{member['word_end']})."
+                        if valid_nums
+                        else ""
+                    )
                     raise DomainError(
                         "Un miembro queda fuera del pasaje seleccionado para el detalle."
+                        + bounds
                     )
                 members.append({"chunk_id": chunk_id, "quote": quote})
             details.append(
