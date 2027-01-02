@@ -172,8 +172,11 @@ def test_named_norm_still_respects_parent_shared_mandate_truncation_and_rule_use
     truncated_req = _make_petition_request("Consulta general.", question, truncated=True)
     assert not _normative_description_only(truncated_req)
 
-    # Incluso con normative_description_only=True, usar la fuente como regla o
-    # con aplicación supported/unresolved conserva el pendiente de vigencia.
+    # Con normative_description_only=True y application=not_requested, el uso
+    # descriptivo (incluso si el lector eligió use="rule") degrada solo la
+    # vigencia de catálogo a advertencia, pero conserva bloqueo si hay
+    # aplicación supported/unresolved, ausencia de application, norma derogada
+    # o comprobación de procedencia.
     item = normative()
     coverage = {
         "source_uses": {item["source_id"]: ["rule"]},
@@ -181,7 +184,20 @@ def test_named_norm_still_respects_parent_shared_mandate_truncation_and_rule_use
         "normative_description_only": True,
         "attribution_only_allowed": True,
     }
-    assert metadata_check_required(item, coverage, "validity")
+    assert not metadata_check_required(item, coverage, "validity")
+    assert metadata_check_required(item, coverage, "provenance")
+    assert metadata_check_required(
+        {**item, "validity": "repealed"}, coverage, "validity"
+    )
+    assert metadata_check_required(
+        item,
+        {
+            "source_uses": {item["source_id"]: ["rule"]},
+            "normative_description_only": True,
+            "attribution_only_allowed": True,
+        },
+        "validity",
+    )
     coverage_app = {
         "source_uses": {item["source_id"]: ["attributed_content"]},
         "source_applications": {item["source_id"]: ["unresolved"]},

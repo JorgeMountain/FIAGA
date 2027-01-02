@@ -61,7 +61,9 @@ def test_synthetic_descriptive_norms_including_singular_circular_waive_only_cata
     assert result["missing"] == []
     assert result["warnings"]
     assert result["sufficiency"]["normative_description_only"] is True
-    # Brechas materiales y uso como regla siguen bloqueando.
+    # Brechas materiales y aplicación supported/unresolved siguen bloqueando;
+    # use="rule" con application="not_requested" en consulta descriptiva solo
+    # degrada vigencia de catálogo a advertencia, nunca procedencia ni normas derogadas.
     blocked = materialize(
         inquiry,
         [item],
@@ -69,13 +71,27 @@ def test_synthetic_descriptive_norms_including_singular_circular_waive_only_cata
     )
     assert blocked["status"] == "needs_evidence"
     assert any(m["reason_code"] == "transcription" for m in blocked["missing"])
+    descriptive_rule_cov = {
+        "source_uses": {item["source_id"]: ["rule"]},
+        "source_applications": {item["source_id"]: ["not_requested"]},
+        "normative_description_only": True,
+        "attribution_only_allowed": True,
+    }
+    assert not metadata_check_required(item, descriptive_rule_cov, "validity")
+    assert metadata_check_required(item, descriptive_rule_cov, "provenance")
     assert metadata_check_required(
         item,
         {
-            "source_uses": {item["source_id"]: ["rule"]},
-            "source_applications": {item["source_id"]: ["not_requested"]},
-            "normative_description_only": True,
-            "attribution_only_allowed": True,
+            **descriptive_rule_cov,
+            "source_applications": {item["source_id"]: ["supported"]},
+        },
+        "validity",
+    )
+    assert metadata_check_required(
+        item,
+        {
+            **descriptive_rule_cov,
+            "source_applications": {item["source_id"]: ["unresolved"]},
         },
         "validity",
     )

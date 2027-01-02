@@ -346,8 +346,10 @@ puede conservar coverage_indexes para lo que sí se sabe. Una advertencia genér
 de metadatos no sustituye una brecha de contenido. explanation razona la suficiencia
 o lo que falta. coverage_complete es true si y solo si todos los incisos están
 supported; evalúa CONTENIDO, no si una fuente tiene revisión pendiente en el catálogo.
-Para una consulta informativa sobre lo que dice una norma identificada, puedes usar
-attributed_content y conservar atribución, sin afirmar vigencia actual. Para decidir
+Para una consulta informativa sobre lo que dice una norma identificada, prefiere
+attributed_content (con application=not_requested) y conserva atribución, sin afirmar
+vigencia actual; reserva rule para cuando la solicitud requiera aplicar o determinar
+una norma vigente o aplicable (application=supported o unresolved). Para decidir
 derechos actuales, aplicar una regla a un caso o certificar, conserva los controles
 necesarios. Un año de trámite y otro de convocatoria no son por sí solos contradictorios.
 
@@ -591,7 +593,9 @@ Una cobertura parcial conserva los componentes respaldados y sus brechas especí
 use distingue attributed_content (qué consta en el archivo, incluidos hechos históricos
 que se responden conservando esa atribución), verified_fact (hecho acreditado directamente
 con evidencia pertinente), document_delivery (archivo concreto solicitado), official_status
-(autenticidad, expedición, firma o entrega ya ocurridas) y rule (norma aplicable).
+(autenticidad, expedición, firma o entrega ya ocurridas) y rule (norma aplicable; si
+solo describes el texto de una norma con application=not_requested, prefiere
+attributed_content).
 No conviertas preguntas sobre hechos actuales, certificación, autenticidad o entrega en
 consultas sobre el contenido de un archivo para declararlas cubiertas.
 

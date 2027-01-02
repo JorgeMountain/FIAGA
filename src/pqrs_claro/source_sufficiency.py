@@ -17,7 +17,7 @@ from .source_context import _scope_quotes
 from .source_documents import available_copy_matches
 from .source_uncertainties import validated_uncertainties
 
-POLICY_VERSION = 11
+POLICY_VERSION = 12
 
 DOCUMENT_STATE_GUIDANCE = """
 document_states separa tres dimensiones locales: availability=identified_copy
@@ -465,6 +465,124 @@ def _has_norm_validity_or_conflict(raw_scope, *, attributed: bool):
     return (not attributed) and bool(_UNATTRIBUTED_PRESENT_RULE_RE.search(scope))
 
 
+_LIST_ITEM_START_RE = re.compile(
+    r"^\s*(?:\d{1,3}[.)]|[a-z][.)]|[-•*]|"
+    r"(?:primer[oa]|segund[oa]|tercer[oa]|cuart[oa]|quint[oa])\b)",
+    re.I,
+)
+_INLINE_LIST_BREAK_RE = re.compile(
+    r"[.?!;]\s+(?:\d{1,2}[.)]|[a-z][.)])\s+",
+    re.I,
+)
+_BACK_REF_NORM_RE = re.compile(
+    r"\b(?:en\s+cada\s+un[ao]|en\s+(?:ella|ellas|el|ellos)|"
+    r"en\s+(?:dich[ao]s?|es[ao]s?|est[ao]s?|l[ao]s?\s+mism[ao]s?)\s+"
+    rf"(?:normas?|reglas?|disposiciones?|{_NORM_ACT})|"
+    r"(?:de\s+la\s+misma|del\s+mismo|de\s+las\s+mismas|de\s+los\s+mismos)|"
+    r"en\s+su\s+(?:articulo|paragrafo|numeral|literal|texto))\b"
+)
+
+
+def _has_aligned_original_petition(request):
+    context = request.get("context") or {}
+    document = context.get("document_context") or {}
+    req_id = request.get("id")
+    return bool(
+        req_id
+        and context.get("origin") == "same_petition"
+        and not context.get("truncated")
+        and context.get("target_request_id") == req_id
+        and document.get("origin") == "original_petition"
+        and document.get("original_fully_retained")
+        and not document.get("truncated")
+        and not document.get("unverified_request_reference_count")
+        and not document.get("omitted_ranges")
+        and any(
+            isinstance(ref, dict)
+            and ref.get("request_id") == req_id
+            and type(ref.get("page")) is int
+            and type(ref.get("line_start")) is int
+            and type(ref.get("line_end")) is int
+            for ref in document.get("question_ranges") or []
+        )
+    )
+
+
+def _linked_original_clause(request):
+    """Return verified lines of THIS split sub-request within the same compact paragraph.
+
+    Only uses aligned, non-truncated original lines: the request's own verified
+    range plus preceding lines that overlap its first line (wrapped-sentence split)
+    or immediately precede an anaphoric continuation in the same paragraph. Never
+    pulls in later siblings, separate list items, or multi-paragraph spans.
+    """
+    if not _has_aligned_original_petition(request):
+        return ""
+    req_id = request["id"]
+    document = request["context"]["document_context"]
+    ranges = [
+        ref for ref in document.get("question_ranges") or []
+        if isinstance(ref, dict)
+        and type(ref.get("page")) is int
+        and type(ref.get("line_start")) is int
+        and type(ref.get("line_end")) is int
+        and 1 <= ref["line_start"] <= ref["line_end"]
+    ]
+    own_ranges = [ref for ref in ranges if ref.get("request_id") == req_id]
+    pages = {ref["page"] for ref in own_ranges}
+    if len(pages) != 1:
+        return ""
+    page = next(iter(pages))
+    page_lines: dict[int, str] = {}
+    for excerpt in document.get("excerpts") or []:
+        if not isinstance(excerpt, dict) or excerpt.get("page") != page:
+            continue
+        start = excerpt.get("line_start")
+        quote = excerpt.get("quote")
+        if type(start) is not int or not isinstance(quote, str):
+            continue
+        for offset, line in enumerate(quote.splitlines()):
+            page_lines[start + offset] = line
+    own_start = min(ref["line_start"] for ref in own_ranges)
+    own_end = max(ref["line_end"] for ref in own_ranges)
+    if any(num not in page_lines for num in range(own_start, own_end + 1)):
+        return ""
+    own_text = _plain(" ".join(page_lines[num] for num in range(own_start, own_end + 1)))
+    has_back_ref = bool(_BACK_REF_NORM_RE.search(own_text))
+    own_is_item = bool(_LIST_ITEM_START_RE.match(page_lines[own_start]))
+    block_start = own_start
+    changed = True
+    while changed and (own_end - block_start + 1) <= 8:
+        changed = False
+        for ref in ranges:
+            if ref.get("request_id") == req_id or ref["page"] != page:
+                continue
+            overlaps_start = ref["line_start"] <= block_start <= ref["line_end"]
+            anaphoric_prev = (
+                block_start == own_start
+                and has_back_ref
+                and not own_is_item
+                and ref["line_end"] + 1 == block_start
+            )
+            if (overlaps_start or anaphoric_prev) and ref["line_start"] < block_start:
+                block_start = ref["line_start"]
+                changed = True
+    if (own_end - block_start + 1) > 8:
+        return ""
+    lines = []
+    for num in range(block_start, own_end + 1):
+        line = page_lines.get(num)
+        if line is None or not line.strip():
+            return ""
+        if num > block_start and _LIST_ITEM_START_RE.match(line):
+            return ""
+        lines.append(line)
+    joined = " ".join(lines)
+    if _INLINE_LIST_BREAK_RE.search(joined):
+        return ""
+    return _plain(joined)
+
+
 def _normative_description_only(request):
     """An attributed norm can explain its text, not silently establish applicable law."""
     if _requires_more_than_attribution(request):
@@ -501,16 +619,19 @@ def _normative_description_only(request):
             and shared_parts is not None):
         return True
     # Some writers specify once that every question asks about a document's
-    # contents. Only inherit that purpose from explicit wording in an aligned,
-    # complete original.
-    if (context.get("origin") != "same_petition" or context.get("truncated")
-            or context.get("target_request_id") != request.get("id")
-            or document.get("origin") != "original_petition"
-            or not document.get("original_fully_retained") or document.get("truncated")
-            or document.get("unverified_request_reference_count") or document.get("omitted_ranges")
-            or not any(isinstance(ref, dict) and ref.get("request_id") == request.get("id")
-                       for ref in document.get("question_ranges") or [])):
+    # contents, or split one prose question into sub-requests sharing a named
+    # norm. Only inherit that scope from an aligned, complete original.
+    if not _has_aligned_original_petition(request):
         return False
+    clause = _linked_original_clause(request)
+    if clause:
+        clause_scope = ". ".join(part for part in (raw_scope, clause) if part)
+        if _has_norm_validity_or_conflict(clause_scope, attributed=False):
+            return False
+        if _named_normative_reference(clause):
+            return True
+    if parent and _named_normative_reference(parent):
+        return True
     try:
         shared = _plain(". ".join(_scope_quotes(document)))
     except (KeyError, TypeError, AttributeError):
@@ -641,9 +762,23 @@ def metadata_check_required(source, coverage, reason):
             and coverage.get("copy_without_legal_application", True)
             and set(uses) <= {"attributed_content", "document_delivery"}):
         return False
-    if (reason == "validity" and source.get("category") in {"national_norm", "institutional_norm"}
-            and not coverage.get("normative_description_only", False)):
-        return True
+    if reason == "validity" and source.get("category") in {"national_norm", "institutional_norm"}:
+        if not coverage.get("normative_description_only", False):
+            return True
+        apps = coverage.get("source_applications", {}).get(source["source_id"], [])
+        if (
+            coverage.get("attribution_only_allowed")
+            and set(uses) <= {"attributed_content", "rule"}
+            and (
+                set(uses) == {"attributed_content"}
+                or (
+                    source.get("validity") not in {"repealed", "superseded"}
+                    and bool(apps)
+                    and set(apps) == {"not_requested"}
+                )
+            )
+        ):
+            return False
     return not coverage.get("attribution_only_allowed") or set(uses) != {"attributed_content"}
 
 
@@ -676,6 +811,16 @@ se descarta porque haya una cobertura afirmativa. La cobertura no anula brechas.
                     "sin acreditar autenticidad, certificación ni envío."
                     if any(coverage.get("document_states", {}).get(sid, {}).get(
                         "availability") == "identified_copy" for sid in ids)
+                    else
+                    "La consulta describe el contenido de la norma sin solicitar determinar "
+                    "su vigencia o aplicación actual; este metadato de catálogo se conserva "
+                    "como advertencia y no acredita vigencia, expedición ni autenticidad."
+                    if (
+                        reason == "validity"
+                        and coverage.get("normative_description_only")
+                        and any("rule" in coverage.get("source_uses", {}).get(sid, [])
+                                for sid in ids)
+                    )
                     else "La respuesta expone contenido atribuido; este metadato de catálogo "
                     "no identifica una afirmación sin respaldo ni acredita "
                     "expedición o autenticidad."
