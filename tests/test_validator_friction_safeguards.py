@@ -118,6 +118,22 @@ def _authority_case(source_text, member_text, draft_text, selected_text):
             "La destinataria es la Contraloría General de Antioquia.",
             "Contraloría General de Antioquia",
         ),
+        (
+            "Se presenta con la recomendación de los respectivos consejos de las\n"
+            "unidades académicas.\n",
+            "recomendación de los respectivos consejos de las\nunidades académicas.",
+            "Se presenta con la recomendación de los respectivos consejos de las "
+            "unidades académicas; luego decide el Comité.",
+            "recomendación de los respectivos consejos",
+        ),
+        (
+            "Se presenta con la recomendación de los respectivos consejos de las\n"
+            "unidades académicas.\n",
+            "recomendación de los respectivos consejos de las\nunidades académicas.",
+            "Se presenta con la recomendación de los respectivos consejos de las "
+            "unidades académicas; luego decide el Comité.",
+            "respectivos consejos de las unidades académicas;",
+        ),
     ],
 )
 def test_authority_tolerates_leading_preposition_and_el_contractions(
@@ -141,6 +157,50 @@ def test_authority_still_blocks_substituted_or_generic_organs(draft_text, select
     units, checks, draft = _authority_case(
         "La prórroga será autorizada por el Decano del programa.\n",
         "por el Decano",
+        draft_text,
+        selected_text,
+    )
+    issues = detail_issues(units, checks, draft)
+    assert any(i["code"] == "answer_detail_omitted" for i in issues)
+
+
+@pytest.mark.parametrize(
+    "draft_text,selected_text",
+    [
+        (
+            "Se presenta con la recomendación de los respectivos consejos; "
+            "luego decide el Comité.",
+            "recomendación de los respectivos consejos",
+        ),
+        (
+            "Se presenta con la recomendación de los respectivos consejos; "
+            "de las unidades académicas decide el Comité.",
+            "recomendación de los respectivos consejos",
+        ),
+        (
+            "Se presenta con la recomendación de los respectivos consejos "
+            "de la sede central.",
+            "recomendación de los respectivos consejos",
+        ),
+        (
+            "Se presenta con los respectivos consejos de las unidades académicas; "
+            "luego decide el Comité.",
+            "respectivos consejos de las unidades académicas;",
+        ),
+        (
+            "Se exige recomendación previa; los respectivos consejos de las "
+            "unidades académicas deciden el trámite.",
+            "respectivos consejos de las unidades académicas",
+        ),
+    ],
+)
+def test_authority_right_expansion_fails_closed_when_tail_missing_or_across_break(
+    draft_text, selected_text
+):
+    units, checks, draft = _authority_case(
+        "Se presenta con la recomendación de los respectivos consejos de las\n"
+        "unidades académicas.\n",
+        "recomendación de los respectivos consejos de las\nunidades académicas.",
         draft_text,
         selected_text,
     )

@@ -8,6 +8,7 @@ from typing import Any, Protocol, TypedDict
 from langgraph.graph import END, START, StateGraph
 
 from .draft_repair import CitationRepairRejected, has_repair_targets, repair_targets
+from .selective_repair import coverage_losses
 
 
 class DraftEngine(Protocol):
@@ -102,12 +103,37 @@ def build_draft_graph(engine: DraftEngine, checkpointer: Any):
             },
         }
 
+    def recomprobar(state: DraftState) -> dict:
+        result = comprobar(state)
+        if not getattr(engine, "numeric_review", False):
+            return result
+        repair = state["repair"]
+        before = repair["before_checks"]
+        lost = coverage_losses(before, result["checks"])
+        if not lost:
+            return result
+        # Volver al texto y al dictamen originales como una sola unidad.
+        # Un cotejo del candidato nunca puede aprobar el texto anterior.
+        return {
+            "draft": repair["before_draft"],
+            "checks": before,
+            "repair": {
+                **repair,
+                "status": "coverage_regression",
+                "reason": "El ajuste omitió contenido previamente contestado.",
+                "lost_ids": lost,
+                "changed": False,
+                "removed_request_scope_indices": [],
+                "added_unit_ids": [],
+            },
+        }
+
     graph = StateGraph(DraftState)
     graph.add_node("planificar", planificar)
     graph.add_node("redactar", redactar)
     graph.add_node("comprobar", comprobar)
     graph.add_node("ajustar_citas", ajustar_citas)
-    graph.add_node("recomprobar", comprobar)
+    graph.add_node("recomprobar", recomprobar)
     graph.add_edge(START, "planificar")
     graph.add_edge("planificar", "redactar")
     graph.add_edge("redactar", "comprobar")

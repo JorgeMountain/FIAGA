@@ -51,6 +51,7 @@ from .evidence_contract import (
 )
 from .independent_support import secondary_source_ids
 from .models import DomainError, StrictModel
+from .numeric_guide import with_numeric_guide
 from .performance_metrics import metrics_http_client, provider_call
 from .procedure_scope import (
     PROCEDURE_SCOPE_CHECK_INSTRUCTIONS,
@@ -68,6 +69,7 @@ from .request_requirements import (
 )
 from .request_trace import build_request_trace, trace_repair_issues
 from .response_scope import RESPONSE_SCOPE_GUIDANCE, scope_crosscheck
+from .selective_repair import REVIEW_POLICY, with_repair_guide
 from .source_assessment import _allowed_roles, _historical_document_status
 from .source_documents import requested_document
 from .source_scope import source_in_scope
@@ -1053,11 +1055,13 @@ class OpenAIDraftEngine:
         model: str,
         *,
         procedure_scope_pilot: bool = False,
+        numeric_review: bool = False,
         service_tier: str = DEFAULT_GENERAL_SERVICE_TIER,
     ) -> None:
         self.model = model
         self.service_tier = service_tier
         self.procedure_scope_pilot = procedure_scope_pilot
+        self.numeric_review = numeric_review
         self._write_instructions = (
             _PILOT_WRITE_INSTRUCTIONS if procedure_scope_pilot else _WRITE_INSTRUCTIONS
         )
@@ -1086,6 +1090,8 @@ class OpenAIDraftEngine:
                   _COMMON + self._repair_instructions, DETAIL_POLICY_HASH]
         if procedure_scope_pilot:
             policy.append(PROCEDURE_SCOPE_POLICY_HASH)
+        if numeric_review:
+            policy.append(REVIEW_POLICY)
         self.cache_key = hashlib.sha256("\0".join(policy).encode("utf-8")).hexdigest()
         self.client = OpenAI(api_key=api_key, timeout=80.0, max_retries=2,
                              http_client=metrics_http_client())
@@ -1153,11 +1159,18 @@ class OpenAIDraftEngine:
                     (p["start"], p["end"]) for p in audit.passages.values()
                     if p["source"] == source["chunk_id"] and "start" in p
                 })
+        authorized_ranges = None
+        if getattr(self, "numeric_review", False) and audit is not None:
+            authorized_ranges = {
+                source["chunk_id"]: source["authorized_ranges"]
+                for source in context["finding"]["supports"]
+            }
         for attempt in range(3):
             result = self._call(_PLAN_INSTRUCTIONS, context, _PlanSelection)
             try:
                 units = materialize_planner_units(
                     result.get("coverage_units", []), request, index, aliases,
+                    authorized_ranges=authorized_ranges,
                 )
                 content_coverage = [item for item in
                                     (finding.get("sufficiency") or {}).get("coverage", [])
@@ -1265,6 +1278,12 @@ class OpenAIDraftEngine:
         )
         return result
 
+    def write_public_answer(self, request, candidates, *, check_scope):
+        """Diagnóstico de normas públicas con la sesión vigente, sin persistencia."""
+        from .public_answer import write_public_answer
+
+        return write_public_answer(request, candidates, call=self._call, check_scope=check_scope)
+
     def check_partial(self, request, finding, draft):
         """Verify extracted paragraphs independently, without rewriting them."""
         _supports(request, finding)
@@ -1318,6 +1337,8 @@ class OpenAIDraftEngine:
             audit = grounding(finding, value["paragraphs"], aliases=aliases, request=request)
             if audit is not None:
                 context["statement_review"] = audit.prompt
+                if getattr(self, "numeric_review", False):
+                    context = with_numeric_guide(context)
             context["numbered_detail_paragraphs"] = numbered_detail_paragraphs(
                 value["paragraphs"], plan.get("coverage_units", []),
             )
@@ -1437,6 +1458,8 @@ class OpenAIDraftEngine:
             )
         }
         context["removable_request_scope_indices"] = sorted(removable)
+        if getattr(self, "numeric_review", False):
+            context = with_repair_guide(with_numeric_guide(context))
         result = self._call(_COMMON + self._repair_instructions, context, CitationRepair)
         # Only a received patch that violates this contract can be discarded.
         # Source/input validation and provider failures above remain resumable errors.

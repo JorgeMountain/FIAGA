@@ -20,6 +20,7 @@ from .models import DomainError
 from .performance_metrics import operation, submit_context, track_case
 from .procedure_scope import PROCEDURE_SCOPE_POLICY_HASH
 from .secop_partial import partial_answer
+from .selective_repair import REVIEW_POLICY
 from .service import user_error
 from .source_context import build_source_requests
 from .source_library import SourceScopeError, digest
@@ -175,6 +176,10 @@ class _GuardedEngine:
         return self._call("check", args)
 
     @property
+    def numeric_review(self):
+        return getattr(self.engine, "numeric_review", False)
+
+    @property
     def can_repair(self):
         return callable(getattr(self.engine, "repair", None))
 
@@ -265,6 +270,11 @@ class DraftService:
             case["corrected_reference_date"] = received
         return case
 
+    def _review_policy(self):
+        if getattr(self.settings, "numeric_review", False):
+            return {"numeric_review_policy": REVIEW_POLICY}
+        return {}
+
     def _fingerprint(self, case, source_run):
         intake = getattr(self, "initial_review", None)
         initial_inputs = {}
@@ -303,6 +313,7 @@ class DraftService:
                 "draft_version": (PILOT_DRAFT_VERSION
                                   if self.settings.procedure_scope_pilot else DRAFT_VERSION),
                 "detail_policy": DETAIL_POLICY_HASH,
+                **self._review_policy(),
                 **({"procedure_scope_policy": PROCEDURE_SCOPE_POLICY_HASH}
                    if self.settings.procedure_scope_pilot else {}),
             }
@@ -340,6 +351,7 @@ class DraftService:
             "model": self.settings.model,
             "retrieval": self.sources_service.retrieval_signature(),
             "reader_policy": self.sources_service.reader_policy(),
+            **self._review_policy(),
         })
 
     def _current(self, case_id):
@@ -681,6 +693,9 @@ class DraftService:
     ):
         if not previous:
             return []
+        policy = self._review_policy().get("numeric_review_policy")
+        if previous.get("numeric_review_policy") != policy:
+            return []
         if previous["fingerprint"] == fingerprint:
             return [
                 deepcopy(r)
@@ -744,6 +759,7 @@ class DraftService:
                 source_fingerprint=source_run["fingerprint"],
                 case_version=case["version"],
                 model=self.settings.model,
+                **self._review_policy(),
                 draft_version=(
                     PILOT_DRAFT_VERSION if self.settings.procedure_scope_pilot else DRAFT_VERSION
                 ),
@@ -844,6 +860,7 @@ class DraftService:
                 source_fingerprint=source_run["fingerprint"],
                 case_version=case["version"],
                 model=self.settings.model,
+                **self._review_policy(),
                 draft_version=(PILOT_DRAFT_VERSION
                                if self.settings.procedure_scope_pilot else DRAFT_VERSION),
                 results=retained_results,
@@ -1087,6 +1104,7 @@ class DraftService:
                 owned_engine = engine = OpenAIDraftEngine(
                     self.settings.api_key, self.settings.model,
                     procedure_scope_pilot=self.settings.procedure_scope_pilot,
+                    numeric_review=getattr(self.settings, "numeric_review", False),
                     service_tier=self.settings.general_service_tier,
                 )
             with SqliteSaver.from_conn_string(
