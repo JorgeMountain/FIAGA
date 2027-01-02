@@ -6,6 +6,7 @@ import re
 
 from .citation_identity import _ACT, _fold, _same
 from .claim_attribution import _original_refs
+from .claim_counts import checked_values
 from .claim_values import claim_values
 
 # Solo identificadores tipados. Nunca partir importes, fechas, fracciones ni
@@ -76,40 +77,6 @@ _SCOPE_FORBIDDEN = re.compile(
 _SCOPE_LEADING_ARTICLE = re.compile(r"^(?:el|la|los|las|un|una)\s+")
 _SCOPE_NEG_PREFIX = frozenset({"no", "sin", "ni", "nunca", "tampoco", "jamas", "salvo", "excepto"})
 _SCOPE_FISCAL_HEADS = frozenset({"presupuesto", "vigencia", "ejercicio"})
-_SPANISH_SMALL = {
-    "un": "1", "uno": "1", "una": "1", "dos": "2", "tres": "3", "cuatro": "4",
-    "cinco": "5", "seis": "6", "siete": "7", "ocho": "8", "nueve": "9",
-}
-_SPANISH_DIGIT_PAREN = re.compile(
-    r"(?<![\w.,:/-])(?P<word>un|uno|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve)"
-    r"\s*\(\s*0(?P<digit>[1-9])\s*\)(?![\w/-]|[.,:]\d)",
-    re.I,
-)
-_PLAIN_SMALL_DIGIT = re.compile(r"(?<![\w.,:/-])(?P<digit>[1-9])(?![\w/-]|[.,:]\d)")
-_COUNT_ID_NOUN = re.compile(
-    r"\b(?:codigo|radicado|referencia|resolucion|acuerdo|decreto|ley|circular|"
-    r"oficio|acta|articulo|art\.?|numeral|literal|inciso|paragrafo|ficha|folio|"
-    r"registro|formato|version|lote|serie|clave|expediente|contrato|convenio|"
-    r"cuenta|tarjeta|cedula|nit|id|consecutivo|identificador)\b"
-)
-_COUNT_RULE_BRIDGE = re.compile(
-    r"\b(?:establece\w*|fija\w*|exige\w*|dispone\w*|ordena\w*|senala\w*|"
-    r"indica\w*|preve\w*|requiere\w*|autoriza\w*|otorga\w*|contempla\w*|"
-    r"minimo|maximo|cantidad|total)\b"
-)
-_COUNT_NOUN_AFTER = re.compile(
-    r"^\s+(?:de\s+)?(?:estudiantes?|alumnos?|participantes?|personas?|cupos?|"
-    r"salarios?|smmlv|smlmv|creditos?|semestres?|mes(?:es)?|dias?|anos?|horas?|"
-    r"semanas?|puntos?|unidades?|miembros?|integrantes?|sedes?|programas?|"
-    r"cursos?|grupos?|plazas?|becas?|cohortes?|ejemplares?|copias?|veces|"
-    r"equipos?|docentes?|profesores?|funcionarios?|proyectos?|informes?|"
-    r"sesiones?|requisitos?|criterios?|opciones?|etapas?|fases?|pasos?|"
-    r"niveles?|cargos?|por\s+ciento)\b"
-)
-_COUNT_PREDICATE_BEFORE = re.compile(
-    r"\b(?:minimo|maximo|numero\s+(?:minimo|maximo)|cantidad|total|"
-    r"al\s+menos|como\s+minimo|como\s+maximo)\b"
-)
 # Se admite exclusivamente un límite de conocimiento sobre el objeto consultado.
 # Un período alegado en la petición jamás se incorpora a los valores de la fuente.
 _LIMIT_START = re.compile(
@@ -310,80 +277,6 @@ def factual_values(text):
     return claim_values(text)
 
 
-def _is_count_context(folded, start, end):
-    """Require a genuine non-identifier count context around a small digit."""
-    clause_start = max((folded.rfind(ch, 0, start) for ch in ".;:!?\n"), default=-1) + 1
-    left = folded[clause_start:start]
-    # Si un sustantivo identificador («código», «radicado», «resolución», «expediente», ...)
-    # precede al número sin un verbo normativo o predicado cuantitativo intermedio,
-    # el número actúa como identificador — incluso con la palabra «número» de por medio.
-    id_matches = list(_COUNT_ID_NOUN.finditer(left))
-    if id_matches:
-        after_id = left[id_matches[-1].end():]
-        if not _COUNT_RULE_BRIDGE.search(after_id):
-            return False
-    return bool(
-        _COUNT_NOUN_AFTER.match(folded[end:])
-        or _COUNT_PREDICATE_BEFORE.search(left)
-    )
-
-
-def _padded_count_digits(text):
-    folded = _fold(text.replace("\u00ad", "-"))
-    digits = set()
-    for m in _SPANISH_DIGIT_PAREN.finditer(folded):
-        if _SPANISH_SMALL[m["word"]] == m["digit"] and _is_count_context(
-            folded, m.start(), m.end()
-        ):
-            digits.add(m["digit"])
-    return digits
-
-
-def _plain_count_digits(text):
-    folded = _fold(text.replace("\u00ad", "-"))
-    digits = set()
-    for m in _PLAIN_SMALL_DIGIT.finditer(folded):
-        if _is_count_context(folded, m.start(), m.end()):
-            digits.add(m["digit"])
-    return digits
-
-
-def _align_concordant_counts(text, evidence):
-    """Align zero-padded Spanish counts («ocho (08)» <-> «8») only in count contexts.
-
-    Never converts identifiers, codes, resolutions, dates or decimals on either side.
-    """
-    padded_ev = set().union(*(_padded_count_digits(p["text"]) for p in evidence))
-    plain_ev = set().union(*(_plain_count_digits(p["text"]) for p in evidence))
-    if not (padded_ev or plain_ev):
-        return text
-    if padded_ev:
-        folded = _fold(text.replace("\u00ad", "-"))
-
-        def _pad_plain(m):
-            d = m["digit"]
-            if d in padded_ev and _is_count_context(folded, m.start(), m.end()):
-                return f"0{d}"
-            return m[0]
-
-        text = _PLAIN_SMALL_DIGIT.sub(_pad_plain, text)
-    if plain_ev:
-        folded = _fold(text.replace("\u00ad", "-"))
-
-        def _unpad_paren(m):
-            d = m["digit"]
-            if (
-                d in plain_ev
-                and _SPANISH_SMALL[m["word"].casefold()] == d
-                and _is_count_context(folded, m.start(), m.end())
-            ):
-                return d
-            return m[0]
-
-        text = _SPANISH_DIGIT_PAREN.sub(_unpad_paren, text)
-    return text
-
-
 def _act_matches_passage(wanted, passage):
     found = passage.get("_norm_act")
     if not found:
@@ -468,7 +361,7 @@ def _strip_verified_norm_refs(text, evidence):
     return text
 
 
-def document_values(text, evidence, references):
+def _document_text(text, evidence, references):
     """Comprobar cada par en un pasaje autorizado y dejar intactos los demás valores."""
     text = _strip_verified_norm_refs(text, evidence)
     if articles := _article_numbers(text):
@@ -487,7 +380,7 @@ def document_values(text, evidence, references):
                 return None
         text = _IDENTITY.sub("el documento", text.replace("\u00ad", "-"))
     if not _RESOLUTION.search(text):
-        return claim_values(_align_concordant_counts(text, evidence))
+        return text
     available = set().union(*(full_resolutions(p["text"]) for p in evidence))
     invalid = False
 
@@ -505,7 +398,19 @@ def document_values(text, evidence, references):
         return "el acto citado"
 
     remaining = _RESOLUTION.sub(replace, text)
-    return None if invalid else claim_values(_align_concordant_counts(remaining, evidence))
+    return None if invalid else remaining
+
+
+def check_document_values(text, evidence, references):
+    remaining = _document_text(text, evidence, references)
+    if remaining is None:
+        return None, "number_outside_lines"
+    return checked_values(remaining, evidence)
+
+
+def document_values(text, evidence, references):
+    values, issue = check_document_values(text, evidence, references)
+    return None if issue else values
 
 
 _STATUS = (

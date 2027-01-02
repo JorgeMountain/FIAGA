@@ -8,16 +8,17 @@ from bisect import bisect_right
 from collections import defaultdict
 from itertools import accumulate
 
+from .claim_counts import matching_indices, number_at
 from .claim_origins import resolution_spans
 from .claim_values import _VALUE, _value
 
-NUMERIC_GUIDE_VERSION = "numeric-guide-v2"
+NUMERIC_GUIDE_VERSION = "numeric-guide-v3"
 _MAX_CHARS = 6000
 _GUIDE = (
     "Cada ubicación indica [pasaje, fuente, primera línea interna, última línea interna]. "
     "Son pistas para localizar cifras, no pruebas. Verifica el texto original, la entidad, "
-    "el acto, el sentido, la fecha, la unidad y las condiciones. Una lista vacía indica "
-    "que no se encontró ese valor completo en los pasajes permitidos. No lo deduzcas "
+    "el acto, el sentido, la fecha, la unidad y las condiciones. Las ubicaciones pueden "
+    "incluir conteos equivalentes. Si faltan, coteja los pasajes permitidos. No lo deduzcas "
     "del título, de otras líneas ni de cifras parciales. Respeta los cálculos autorizados. "
 )
 _CHECK = "Incluye en passage_ids todos los pasajes necesarios si respaldan el enunciado."
@@ -30,10 +31,11 @@ _REPAIR = (
 def _values(text, references=None):
     spans = list(resolution_spans(text, references))
     for m, pair in spans:
-        yield m, ("rectoral", pair)
+        yield m, ("rectoral", pair), None
     for m in _VALUE.finditer(text):
         if not any(act.start() <= m.start() and m.end() <= act.end() for act, _ in spans):
-            yield m, _value(m)
+            count = number_at(text, m)
+            yield m, ("number", count.bucket) if count else _value(m), count
 
 
 def _locations(pid, passage):
@@ -52,12 +54,10 @@ def _locations(pid, passage):
         return None
     ends = list(accumulate(map(len, lines)))
     index = defaultdict(list)
-    for match, key in _values(text):
+    for match, key, count in _values(text):
         first = start + bisect_right(ends, match.start())
         last = start + bisect_right(ends, match.end() - 1)
-        found = index[key]
-        if not found or found[-1][2:] != [first, last]:
-            found.append([pid, passage["source"], first, last])
+        index[key].append((count, (pid, passage["source"], first, last)))
     return index
 
 
@@ -119,11 +119,19 @@ def with_numeric_guide(context: dict) -> dict:
             continue
 
         values = {}
-        for match, key in _values(text, references):
-            if key in values:
+        for match, key, count in _values(text, references):
+            identity = key, count
+            if identity in values:
                 continue
-            locations = [loc for k in refs for loc in index[k].get(key, ())]
-            values[key] = {"literal": match[0], "locations": locations}
+            hits = [pair for k in refs for pair in index[k].get(key, ())]
+            if count:
+                selected, _ = matching_indices(count, [c for c, _ in hits])
+                hits = [hits[i] for i in selected]
+            locations = dict.fromkeys(loc for _, loc in hits)
+            item = {"literal": match[0], "locations": [list(loc) for loc in locations]}
+            if count and count.unit:
+                item["unit"] = count.unit
+            values[identity] = item
         if values:
             items.append({**target, "values": list(values.values())})
             # Omitir la guía completa antes que truncar las ubicaciones o el texto fuente.

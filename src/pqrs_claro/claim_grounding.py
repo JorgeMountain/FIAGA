@@ -13,7 +13,7 @@ from .citation_identity import _ACT, _fold, _same, attribution_issue
 from .claim_attribution import Attribution, identified_copy_passages, local_attributions
 from .claim_execution import execution_shift
 from .claim_origins import (
-    document_values,
+    check_document_values,
     factual_values,
     full_resolutions,
     limited_reference,
@@ -25,7 +25,7 @@ from .claim_values import claim_values
 from .models import StrictModel
 from .source_sufficiency import coverage_uses
 
-LINE_POLICY = 11
+LINE_POLICY = 12
 
 WRITE_LINES = """
 Cuando haya authorized_passages, usa exclusivamente esos pasajes para afirmar hechos
@@ -36,6 +36,9 @@ y conserva lo acreditado. Si el dato es parte de lo pedido, déjalo pendiente de
 Cada texto entre comillas, incluidas sus partes separadas por […], debe estar dentro
 de UN pasaje de la fuente citada y en el mismo orden. Nunca completes una oración con
 las líneas vecinas. Si falta el final o una condición esencial, deja la cuestión pendiente.
+Si una cifra difiere de su expresión en letras, cita la discrepancia literalmente y
+deja pendiente solo la conclusión afectada. Si el error es de redacción o de selección
+de líneas, corrige ese dato o su cita y conserva lo demás.
 Conserva las denominaciones, los verbos y las condiciones del pasaje al explicar
 reglas, beneficios y obligaciones. No añadas acciones a un requisito, no sustituyas
 el beneficio por su plazo ni amplíes el nombre de una entidad con datos de contexto.
@@ -83,6 +86,9 @@ Incluye en passage_ids todos los pasajes que en conjunto sustentan cada enunciad
 también los que acreditan la fecha, el número de artículo o la denominación institucional.
 Admite en la paráfrasis fechas ISO expresadas en español, porcentajes con o sin espacio
 y montos en pesos con formato equivalente. Exige igual valor, signo, moneda y sentido.
+Para cada cifra comprueba la unidad y la función en los pasajes elegidos, incluso si
+el valor se repite. Un identificador no acredita una cantidad. Si letras y cifras
+difieren, admite la transcripción atribuida y exige cotejo antes de elegir un valor.
 Contrasta quién solicita, quién tiene una función y quién efectivamente la ejerció.
 Una atribución de funciones en presente no acredita por sí sola la actuación pasada.
 Si existe contract_sum, la suma se reprodujo en centavos con las líneas indicadas.
@@ -318,13 +324,15 @@ def _problem(text, evidence, calculation=None, *, references=None, scope=None):
     values = {n for item in evidence for n in factual_values(item["text"])}
     if calculation:
         values.add(("cop", calculation["total_cop_cents"]))
-    required = document_values(text, evidence, references or {})
+    required, issue = check_document_values(text, evidence, references or {})
     if scope and required is not None:
         # Solo la comprobación previa. Un veredicto de hecho exige revalidar
         # el período contra los pasajes elegidos, sin esta excepción.
         required = required - {("number", p) for p in scope["periods"]}
     if required is None or not required <= values:
         return "number_outside_lines"
+    if issue:
+        return issue
     if execution_shift(text, evidence):
         return "execution_not_established"
     return None
@@ -398,6 +406,18 @@ _MESSAGES = {
     "missing_passage": "No hay un pasaje autorizado para la referencia del párrafo.",
     "incomplete_quotation": "Cierra o revisa las comillas de la transcripción.",
     "quote_outside_lines": "La transcripción excede las líneas citadas o altera su orden.",
+    "number_role_mismatch": (
+        "La cifra citada corresponde a otro dato. Comprueba la unidad y distingue códigos "
+        "de cantidades. Corrige el dato o selecciona las líneas que lo respaldan."
+    ),
+    "number_word_mismatch": (
+        "La cantidad escrita en letras no coincide con la cifra o con el pasaje. "
+        "Corrige solo la cantidad afectada."
+    ),
+    "source_number_conflict": (
+        "La fuente expresa valores diferentes en letras y cifras. Cita la discrepancia y "
+        "deja pendiente la cantidad hasta comprobarla."
+    ),
     "number_outside_lines": "Verifica la cifra, fecha o identificador contra las líneas citadas.",
     "claim_incomplete": "Falta un cotejo unívoco del enunciado con sus referencias.",
     "claim_unverified": "Hay una afirmación sin respaldo suficiente en las líneas seleccionadas.",
@@ -601,9 +621,9 @@ class Grounding:
                     prior_limit = number
             head = f"Párrafo {number + 1}, enunciado {sid}. "
             if reason:
-                if reason == "number_outside_lines" and document_values(
+                if reason == "number_outside_lines" and check_document_values(
                     text, evidence, references
-                ) is None:
+                )[0] is None:
                     detail = (" Comprueba el tipo y número del acto con su encabezado en las "
                               "líneas autorizadas de la misma versión. El nombre del archivo "
                               "no acredita su identidad.")
