@@ -23,13 +23,17 @@ def _fold(text):
 
 
 def _same(wanted, found):
-    # La clase y el número son obligatorios. Subtipo y año pueden desmentir
-    # la identidad si constan expresamente en ambas referencias.
+    # La clase y el número son obligatorios (normalizando ceros a la izquierda,
+    # p. ej. 0376 <-> 376). Subtipo y año pueden desmentir la identidad si
+    # constan expresamente en ambas referencias.
     kind, subtype, number, year = wanted
     other_kind, other_subtype, other_number, other_year = found
-    return (kind == other_kind and number == other_number
-            and (not subtype or not other_subtype or subtype == other_subtype)
-            and (not year or not other_year or year == other_year))
+    return (
+        kind == other_kind
+        and (number.lstrip("0") or "0") == (other_number.lstrip("0") or "0")
+        and (not subtype or not other_subtype or subtype == other_subtype)
+        and (not year or not other_year or year == other_year)
+    )
 
 
 def _title_act(title):
