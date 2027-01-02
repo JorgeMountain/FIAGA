@@ -43,6 +43,8 @@ class Settings:
     corpus_dir: Path | None = None
     retrieval_mode: str = "auto"
     unified_vectors: bool = True
+    unified_parallel_fts: bool = field(default=True, kw_only=True)
+    unified_parallel_vectors: bool = field(default=True, kw_only=True)
     unified_ai_planner: bool = True
     unified_ai_reranker: bool = True
     ocr_vision_verify: bool = False
@@ -212,27 +214,14 @@ class Settings:
             raise ValueError(
                 "PQRS_CLARO_RETRIEVAL_MODE debe ser auto, unified_v2 o legacy_ra."
             )
-        raw_vectors = (
-            os.environ.get("PQRS_CLARO_UNIFIED_VECTORS")
-            or local.get("PQRS_CLARO_UNIFIED_VECTORS")
-            or "1"
-        ).strip().lower()
-        if raw_vectors not in {"0", "1", "false", "true"}:
-            raise ValueError("PQRS_CLARO_UNIFIED_VECTORS debe indicar 1 o 0.")
-        raw_planner = (
-            os.environ.get("PQRS_CLARO_UNIFIED_AI_PLANNER")
-            or local.get("PQRS_CLARO_UNIFIED_AI_PLANNER")
-            or "1"
-        ).strip().lower()
-        if raw_planner not in {"0", "1", "false", "true"}:
-            raise ValueError("PQRS_CLARO_UNIFIED_AI_PLANNER debe indicar 1 o 0.")
-        raw_reranker = (
-            os.environ.get("PQRS_CLARO_UNIFIED_AI_RERANKER")
-            or local.get("PQRS_CLARO_UNIFIED_AI_RERANKER")
-            or "1"
-        ).strip().lower()
-        if raw_reranker not in {"0", "1", "false", "true"}:
-            raise ValueError("PQRS_CLARO_UNIFIED_AI_RERANKER debe indicar 1 o 0.")
+
+        def unified_flag(name):
+            key = f"PQRS_CLARO_UNIFIED_{name}"
+            raw = (os.environ.get(key) or local.get(key) or "1").strip().lower()
+            if raw not in {"0", "1", "false", "true"}:
+                raise ValueError(f"{key} debe indicar 1 o 0.")
+            return raw in {"true", "1"}
+
         raw_ocr_vision = (
             os.environ.get("PQRS_CLARO_OCR_VISION_VERIFY")
             or local.get("PQRS_CLARO_OCR_VISION_VERIFY")
@@ -258,8 +247,10 @@ class Settings:
                    independent_ocr_read=independent in {"true", "1"},
                    corpus_dir=corpus_dir,
                    retrieval_mode=retrieval_mode,
-                   unified_vectors=raw_vectors in {"true", "1"},
-                   unified_ai_planner=raw_planner in {"true", "1"},
-                   unified_ai_reranker=raw_reranker in {"true", "1"},
+                   unified_vectors=unified_flag("VECTORS"),
+                   unified_parallel_fts=unified_flag("PARALLEL_FTS"),
+                   unified_parallel_vectors=unified_flag("PARALLEL_VECTORS"),
+                   unified_ai_planner=unified_flag("AI_PLANNER"),
+                   unified_ai_reranker=unified_flag("AI_RERANKER"),
                    ocr_vision_verify=raw_ocr_vision in {"true", "1"},
                    draft_with_advisory_checks=raw_advisory_draft in {"true", "1"})

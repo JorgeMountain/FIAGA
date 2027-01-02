@@ -21,7 +21,7 @@ from .identification import OpenAIIdentifier
 from .models import DomainError, Page
 from .performance_metrics import submit_context, track_case
 from .pool_integration import OpenAIPoolIntegration, apply_contributions, contribution_inputs
-from .pool_progress import progress_step, report_requests, report_step
+from .pool_progress import discard_search_progress, progress_step, report_requests, report_step
 from .pool_text import reply_text
 from .preanalysis_engine import CHECK_VERSION, OpenAIPreanalysisEngine, materialize
 from .ra_parallel import ParallelSearch
@@ -36,7 +36,11 @@ from .source_graph import build_source_graph, review_saved_sources
 from .source_library import digest
 from .source_search import retrieve
 from .source_search_audit import CatalogInventory
-from .source_service import SOURCE_ANALYSIS_VERSION, _library_sector_labels_snapshot
+from .source_service import (
+    SOURCE_ANALYSIS_VERSION,
+    IndexGenerationChanged,
+    _library_sector_labels_snapshot,
+)
 from .source_validity import effective_case_reference_date
 from .workflow import build_graph
 
@@ -275,11 +279,28 @@ class PoolDrafts:
     def initial(self, case_id):
         self.cases.assert_open(case_id)
         with ExitStack() as stack:
-            case, checks, titles = self._read(self.cases.get(case_id), stack)
+            prepared = self._read(self.cases.get(case_id), stack)
+            snapshot = self.sources._search_snapshot(case_id, with_catalog=True)
+            retrieval = self.sources.retrieval_signature()
+            for attempt in range(2):
+                try:
+                    return self._initial_attempt(
+                        case_id, prepared, snapshot, retrieval, retry=bool(attempt))
+                except IndexGenerationChanged:
+                    discard_search_progress()
+                    if attempt:
+                        raise
+                    # La identificación y el ámbito original permanecen fijos.
+                    self.cases.assert_open(case_id)
+                    if self.cases.get(case_id)["version"] != prepared[0]["version"]:
+                        raise DomainError("Cambió el expediente. Reintenta el borrador.")
+                    retrieval = self.sources.replacement_signature(case_id, snapshot[0], retrieval)
+
+    def _initial_attempt(self, case_id, prepared, snapshot, retrieval, *, retry=False):
+        case, checks, titles = prepared
+        with ExitStack() as stack:
             with progress_step("library") as library_output:
-                state, sources, chunks, entry, catalog = self.sources._search_snapshot(
-                    case_id, with_catalog=True,
-                )
+                state, sources, chunks, entry, catalog = snapshot
                 with self.library.lock:
                     if self.sources._generation(case_id) != digest(state):
                         raise DomainError("Cambió la biblioteca. Reintenta el borrador.")
@@ -310,7 +331,7 @@ class PoolDrafts:
                 audit_catalog = [
                     s for s in catalog if s.get("sha256") != case["sha256"] and not is_constancia(s)
                 ]
-                check_catalog = self.sources.watch_catalog(case_id, state)
+                check_catalog = self.sources.watch_catalog(case_id, state, retrieval=retrieval)
 
                 def check_scope():
                     self._require_scope(case_id, collections)
@@ -380,7 +401,6 @@ class PoolDrafts:
                 field_filter=fields.filter_followup,
                 independent_ocr_read=self.settings.independent_ocr_read)
             draft_graph = build_draft_graph(writer, draft_saver) if writer is not None else None
-            retrieval = self.sources.retrieval_signature()
             catalog_parts = [
                 SOURCE_ANALYSIS_VERSION,
                 digest([case["identification"]["requests"], titles]),
@@ -397,6 +417,8 @@ class PoolDrafts:
                 catalog_parts.append(labels_digest)
             catalog_key = digest(catalog_parts)
             attempt = uuid4().hex
+            if retry:
+                catalog_key = digest([catalog_key, attempt])
 
             def respond(request):
                 with progress_step("sources", request["id"]) as source_output:
@@ -466,7 +488,12 @@ class PoolDrafts:
             with batch, ThreadPoolExecutor(max_workers=max(1, limit)) as workers:
                 order = sorted(requests, key=lambda r: secop.requested(r["id"]))
                 futures = {r["id"]: submit_context(workers, respond, r) for r in order}
-                answers = [futures[r["id"]].result() for r in requests]
+                try:
+                    answers = [futures[r["id"]].result() for r in requests]
+                except Exception:
+                    # Otro hilo pudo cancelar este futuro al invalidar el lote.
+                    check_scope()
+                    raise
             rows = [
                 {**_identified_row(request), **projection, **draft}
                 for request, (projection, draft) in zip(requests, answers, strict=True)

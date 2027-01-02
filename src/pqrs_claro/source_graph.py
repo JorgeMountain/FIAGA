@@ -61,6 +61,13 @@ def build_source_graph(
     def retrieve_sources(state: SourceState) -> dict:
         return {"candidates": retriever(state["request"], state["chunks"])}
 
+    def assess(request, candidates):
+        # La preparación de campos y la lectura OCR independiente pueden tardar.
+        # Validar también aquí, justo antes de entregar cada lote al lector.
+        if check_scope is not None:
+            check_scope()
+        return assessor.assess(request, candidates)
+
     def read(request, candidates, *, context=None):
         if context is None and field_preview:
             context = field_preview(request, {"supports": []})
@@ -68,8 +75,8 @@ def build_source_graph(
             request = {**request, "_field_review": context}
         if independent_ocr_read:
             return assess_with_independent_support(
-                request, candidates, assessor.assess, check_scope=check_scope)
-        return assessor.assess(request, candidates)
+                request, candidates, assess, check_scope=check_scope)
+        return assess(request, candidates)
 
     def assess_sources(state: SourceState) -> dict:
         request, candidates = state["request"], state["candidates"]
