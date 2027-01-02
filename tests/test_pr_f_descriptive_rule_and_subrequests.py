@@ -158,6 +158,26 @@ def test_descriptive_norm_with_rule_use_and_active_application_stays_blocked(app
         "¿Qué dice el artículo 7 del Acuerdo 527 y cumplo yo sus requisitos?",
         "El Acuerdo 527 exige 80 %. Acredité 85 %. ¿Cumplo el requisito?",
         "¿Se admite mi solicitud bajo el Acuerdo 842?",
+        "¿Cumplí los requisitos del artículo 7 del Acuerdo 527 de 2017 para acceder al beneficio?",
+        (
+            "¿Cumpliría los requisitos del artículo 7 del Acuerdo 527 de 2017 "
+            "para acceder al beneficio?"
+        ),
+        "¿Sería elegible para el beneficio del Acuerdo 527 de 2017 si aprobé dos cursos?",
+        (
+            "Mi hija aprobó dos cursos. ¿Cumple los requisitos del artículo 7 del "
+            "Acuerdo 527 de 2017 para acceder al beneficio?"
+        ),
+        (
+            "¿Cumple el solicitante los requisitos del artículo 7 del Acuerdo 527 de 2017 "
+            "si acreditó dos cursos?"
+        ),
+        (
+            "Indicar si el solicitante cumple los requisitos del artículo 7 del "
+            "Acuerdo 527 de 2017."
+        ),
+        "¿He cumplido los requisitos del Acuerdo 842 de 2019?",
+        "¿Fui exento del pago según el Acuerdo 842 de 2019?",
     ],
 )
 def test_non_descriptive_norm_with_rule_use_and_not_requested_stays_blocked(question):
@@ -168,10 +188,25 @@ def test_non_descriptive_norm_with_rule_use_and_not_requested_stays_blocked(ques
     assert any(m["reason_code"] == "validity" for m in result["missing"])
 
 
-def test_personal_eligibility_with_expired_validity_period_stays_blocked():
-    inquiry = request(
-        "¿Cumplo los requisitos del artículo 7 del Acuerdo 527 para acceder al beneficio?"
-    )
+@pytest.mark.parametrize(
+    "question",
+    [
+        "¿Cumplo los requisitos del artículo 7 del Acuerdo 527 para acceder al beneficio?",
+        "¿Cumplí los requisitos del artículo 7 del Acuerdo 527 para acceder al beneficio?",
+        "¿Cumpliría los requisitos del artículo 7 del Acuerdo 527 para acceder al beneficio?",
+        "¿Sería elegible para el beneficio del Acuerdo 527 si aprobé dos cursos?",
+        (
+            "Mi hija aprobó dos cursos. ¿Cumple los requisitos del artículo 7 del "
+            "Acuerdo 527 para acceder al beneficio?"
+        ),
+        (
+            "¿Cumple el solicitante los requisitos del artículo 7 del Acuerdo 527 "
+            "si acreditó dos cursos?"
+        ),
+    ],
+)
+def test_personal_eligibility_with_expired_validity_period_stays_blocked(question):
+    inquiry = request(question)
     inquiry["reference_date"] = "2026-12-15"
     item = _reviewed_norm(
         validity="current", validity_from="2017-01-01", validity_until="2018-12-31"
@@ -179,6 +214,29 @@ def test_personal_eligibility_with_expired_validity_period_stays_blocked():
     result = materialize(inquiry, [item], _rule_selection(item, application="not_requested"))
     assert result["status"] == "needs_evidence"
     assert any(m["reason_code"] == "validity" for m in result["missing"])
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "¿Qué requisitos describía el artículo 7 del Acuerdo 527 de 2017?",
+        "Transcriba el artículo 7 del Acuerdo 527 de 2017.",
+        (
+            "Según el Acuerdo 842 de 2019, ¿qué beneficio recibe un estudiante "
+            "si cumple los requisitos del artículo 7?"
+        ),
+    ],
+)
+def test_descriptive_requirement_questions_remain_unblocked_with_warning(question):
+    inquiry = request(question)
+    inquiry["reference_date"] = "2026-12-15"
+    item = _reviewed_norm(
+        validity="current", validity_from="2017-01-01", validity_until="2018-12-31"
+    )
+    result = materialize(inquiry, [item], _rule_selection(item, application="not_requested"))
+    assert result["status"] == "references_found"
+    assert result["missing"] == []
+    assert any("no acredita vigencia" in w.lower() for w in result["warnings"])
 
 
 @pytest.mark.parametrize(
