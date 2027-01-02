@@ -9,7 +9,7 @@ from typing import Literal
 
 from pydantic import Field
 
-from .citation_identity import _ACT, _HEADING, _fold, _same, attribution_issue
+from .citation_identity import _ACT, _fold, _same, attribution_issue
 from .claim_attribution import Attribution, identified_copy_passages, local_attributions
 from .claim_execution import execution_shift
 from .claim_origins import (
@@ -25,7 +25,7 @@ from .claim_values import claim_values
 from .models import StrictModel
 from .source_sufficiency import coverage_uses
 
-LINE_POLICY = 9
+LINE_POLICY = 10
 
 WRITE_LINES = """
 Cuando haya authorized_passages, usa exclusivamente esos pasajes para afirmar hechos
@@ -50,7 +50,10 @@ de un documento, un nombre entre comillas o una cifra solo procede de la solicit
 remite a «el documento solicitado» y conserva la identificación en el pendiente. No la
 atribuyas a la fuente.
 Conserva literalmente los nombres completos de autoridades tal como aparecen en las
-líneas autorizadas. No deduzcas una autoridad ni un artículo del título o del plan.
+líneas autorizadas. No abrevies ni sustituyas parte del nombre de una autoridad, cargo
+o dependencia con pronombres o demostrativos («esas unidades», «esas dependencias»,
+«dicho comité»); repite la denominación literal completa. No deduzcas una autoridad ni
+un artículo del título o del plan.
 Separa enunciados de petición, función, antecedente y ejecución. Si el antecedente
 describe quién realiza una tarea, conserva ese alcance y el tiempo verbal. Para
 afirmar que ya la realizó exige constancia de la actuación y su objeto en las líneas.
@@ -199,11 +202,38 @@ _SCOPE_CAUTION = re.compile(
     r"la entrega (?:ya )?(?:haya ocurrido|se haya realizado|haya tenido lugar))\.?$",
     re.I,
 )
-
-
+_DOC_OBJECT = (
+    r"(?:el\s+pasaje|los\s+pasajes|el\s+fragmento|los\s+fragmentos|"
+    r"el\s+art[ií]culo|los\s+art[ií]culos|la\s+norma|las\s+normas|"
+    r"la\s+regla|las\s+reglas|la\s+disposici[óo]n|las\s+disposiciones|"
+    r"el\s+texto|los\s+textos|la\s+fuente|las\s+fuentes|"
+    r"el\s+documento|los\s+documentos|el\s+soporte|los\s+soportes)"
+    r"(?:\s+(?:citad[oa]s?|consultad[oa]s?|disponibles?))?"
+)
+_DESCRIPTIVE_SCOPE_CAUTION = re.compile(
+    r"^(?:"
+    r"(?:esta\s+respuesta|este\s+(?:borrador|resumen)|la\s+respuesta)\s+"
+    r"(?:(?:solo|únicamente)\s+)?"
+    r"(?:describe|expone|informa|resume)\s+el\s+contenido\s+"
+    rf"(?:de\s+{_DOC_OBJECT}|del\s+(?:pasaje|fragmento|art[ií]culo|texto|documento|soporte)"
+    r"(?:\s+(?:citado|consultado|disponible))?)"
+    r"(?:,\s*sin\s+determinar\s+(?:(?:la|su)\s+)?(?:vigencia|aplicaci[óo]n)"
+    r"(?:\s+actual)?(?:\s*(?:,|o|ni)\s*(?:su\s+)?(?:vigencia|aplicaci[óo]n)"
+    r"(?:\s+(?:actual|a\s+(?:un|el|este)\s+caso(?:\s+(?:particular|concreto))?))?)*)?"
+    r"|(?:(?:pero|y)\s+)?"
+    r"(?:(?:esta\s+respuesta|este\s+(?:borrador|resumen)|la\s+respuesta|esto|ello)\s+)?"
+    r"no\s+(?:determina|establece|confirma|acredita|verifica|certifica)\s+"
+    r"(?:(?:la|su)\s+)?(?:vigencia(?:\s+actual)?|aplicaci[óo]n(?:\s+actual)?)"
+    r"(?:\s+de\s+(?:la|esta|esa|las|estas|esas|los|estos|esos)\s+"
+    r"(?:reglas?|normas?|disposici(?:ón|ones)|art[ií]culos?))?"
+    r"(?:\s*(?:,|ni|o)\s*(?:su\s+)?(?:vigencia(?:\s+actual)?|aplicaci[óo]n"
+    r"(?:\s+(?:actual|a\s+(?:un|el|este)\s+caso(?:\s+(?:particular|concreto))?))?))*"
+    r")\.?$",
+    re.I,
+)
 def _limitation(text, *, continuation=False):
     prose = " ".join(text.split()).removesuffix(";")
-    if _SCOPE_CAUTION.fullmatch(prose):
+    if _SCOPE_CAUTION.fullmatch(prose) or _DESCRIPTIVE_SCOPE_CAUTION.fullmatch(prose):
         return True
     if _REPORT_LIMIT.match(prose) or _CONTINUATION.match(prose):
         return _report_limit(prose, continuation)
@@ -258,7 +288,9 @@ def _problem(text, evidence, calculation=None, *, references=None, scope=None):
         literal = next(v for v in match.groups() if v is not None)
         if not any(_contains(item["text"], literal) for item in evidence):
             return "quote_outside_lines"
-    if issue := attribution_issue(text, [(p.get("locator"), p["text"]) for p in evidence]):
+    if issue := attribution_issue(
+        text, [(p.get("locator"), p["text"], p.get("_enclosing_article")) for p in evidence]
+    ):
         return issue
     # Whole values only. A year or an amount cannot be assembled from other numbers.
     values = {n for item in evidence for n in factual_values(item["text"])}
@@ -368,6 +400,25 @@ _STANDALONE_ACT_LINE = re.compile(
 )
 
 
+_ANY_ARTICLE_BOUNDARY = re.compile(
+    r"(?m)^[ \t]*art(?:iculo|\.)\s+(?:\d+(?:[.,]\d+)?[°º]?|[a-z]+)\b"
+)
+_STRICT_OWN_HEADING = re.compile(
+    r"^[ \t]*articulo\s+(\d+)(?!\w|[.,]\d|[°º-])(?:\s*[.:-]\s*|$)"
+)
+_TRANSCRIPTION_HEADER = re.compile(
+    r"\b(?:transcrip\w*|reproducci[óo]n|reproducid\w*|cita\s+literal|copia\s+literal|"
+    r"extracto|tomado\s+de|texto\s+(?:tomado|transcrito|reproducido|literal))\b"
+)
+_OWN_PROSE_WITH_FOREIGN_REF = re.compile(
+    r"^(?:modificar|adicionar|derogar|sustituir|reformar|reglamentar|"
+    r"aclarar|corregir|subrogar|complementar|prorrogar|suspender|revocar|"
+    r"de\s+conformidad\s+con|conforme\s+a|en\s+los\s+terminos\s+de|"
+    r"sin\s+perjuicio\s+de|en\s+virtud\s+de|en\s+desarrollo\s+de|"
+    r"segun\s+lo\s+dispuesto\s+en|para\s+(?:los\s+)?efectos\s+de)\b"
+)
+
+
 def _norm_passage_meta(source, passage_text, start):
     """Derive structural norm identity strictly from the cited verified norm support."""
     if (
@@ -380,12 +431,6 @@ def _norm_passage_meta(source, passage_text, start):
         return {}
     meta = {}
     quote_lines = (source.get("quote") or "").splitlines()
-    # Enclosing article heading: only when the passage itself does not start an article.
-    if not _HEADING.search(_fold(passage_text)) and start > 1:
-        for line in reversed(quote_lines[: start - 1]):
-            if heading := _HEADING.match(_fold(line)):
-                meta["_enclosing_article"] = heading.group(1)
-                break
     # Verified act identity: only accept a standalone header line on line_start==1;
     # if a standalone header and catalog title disagree, fail closed (no _norm_act).
     header_act = None
@@ -410,6 +455,27 @@ def _norm_passage_meta(source, passage_text, start):
         meta["_norm_act"] = header_act
     elif title_act:
         meta["_norm_act"] = title_act
+    # Enclosing article heading: stop at ANY article boundary (including ordinal,
+    # abbreviated, decimal or foreign-act headings) and accept only an unambiguous
+    # heading belonging to this document's own act. If the heading line names a
+    # foreign act, fail closed unless it starts an operative amendment verb.
+    doc_act = meta.get("_norm_act")
+    if not _ANY_ARTICLE_BOUNDARY.search(_fold(passage_text)) and start > 1:
+        for line in reversed(quote_lines[: start - 1]):
+            folded_line = _fold(line)
+            if not _ANY_ARTICLE_BOUNDARY.match(folded_line):
+                continue
+            if heading := _STRICT_OWN_HEADING.match(folded_line):
+                after_sep = folded_line[heading.end():].lstrip()
+                foreign_acts = [
+                    m for m in _ACT.finditer(after_sep)
+                    if not (doc_act and _same(m.groups(), doc_act))
+                ]
+                if not _TRANSCRIPTION_HEADER.search(folded_line) and (
+                    not foreign_acts or _OWN_PROSE_WITH_FOREIGN_REF.match(after_sep)
+                ):
+                    meta["_enclosing_article"] = heading.group(1)
+            break
     scope_years = {
         y for m in _SCOPE_YEAR.finditer(title_folded) if (y := m.group(1) or m.group(2))
     }

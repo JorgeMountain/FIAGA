@@ -52,10 +52,63 @@ _TYPED_BUDGET_YEAR = re.compile(
     re.I,
 )
 _PERIOD = re.compile(r"(?<![\w/-])(?:19|20)\d{2}[-/]0?[12](?!\w|[.,:/-]\d|\s*%)")
-_ANNUAL_SCOPE_DECL = re.compile(
-    r"^el (?:per[ií]odo|a[ñn]o|presupuesto|vigencia) consultad[oa] "
-    r"(?:es|corresponde a)\s+[^.;:!?«»“”\"]{1,120}\b(?P<year>(?:19|20)\d{2})\.?$",
+_SCOPE_DECL = re.compile(
+    r"^(?:"
+    r"el\s+(?:per[ií]odo|a[ñn]o|presupuesto|vigencia|alcance|supuesto)"
+    r"(?:\s+(?:normativ[oa]|acad[ée]mic[oa]|fiscal))?\s+consultad[oa]\s+"
+    r"(?:es|corresponde\s+al?)"
+    r"|(?:la\s+(?:consulta|pregunta|petici[óo]n|solicitud)|el\s+inciso)\s+"
+    r"(?:se\s+refiere\s+al?|versa\s+sobre|corresponde\s+al?)"
+    r")\s+(?P<tail>[^.;:!?«»“”\"]{1,120})\.?$",
     re.I,
+)
+_SCOPE_FORBIDDEN = re.compile(
+    r"\b(?:que|quien(?:es)?|donde|cuando|como|por\s+cuanto|en\s+vigor|"
+    r"se|ayer|hoy|ma[ñn]ana|a[úu]n|todav[ií]a|"
+    r"confirma\w*|certifica\w*|acredita\w*|demuestra\w*|prueba\w*|"
+    r"vigentes?|derogad\w*|aplicabl\w*|aplica\w*|rige\w*|prorrog\w*|"
+    r"establece\w*|dispone\w*|ordena\w*|fija\w*|proh[ií]be\w*|otorga\w*|"
+    r"autoriza\w*|exige\w*|aprueba\w*|paga\w*|entrega\w*|remit\w*|"
+    r"recib\w*|obtu\w*|conced\w*|cumpl\w*|venc\w*|ces\w*|entr[óo]|"
+    r"resolv\w*|cambi[óo]|sigue\w*)\b",
+    re.I,
+)
+_SCOPE_LEADING_ARTICLE = re.compile(r"^(?:el|la|los|las|un|una)\s+")
+_SCOPE_NEG_PREFIX = frozenset({"no", "sin", "ni", "nunca", "tampoco", "jamas", "salvo", "excepto"})
+_SCOPE_FISCAL_HEADS = frozenset({"presupuesto", "vigencia", "ejercicio"})
+_SPANISH_SMALL = {
+    "un": "1", "uno": "1", "una": "1", "dos": "2", "tres": "3", "cuatro": "4",
+    "cinco": "5", "seis": "6", "siete": "7", "ocho": "8", "nueve": "9",
+}
+_SPANISH_DIGIT_PAREN = re.compile(
+    r"(?<![\w.,:/-])(?P<word>un|uno|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve)"
+    r"\s*\(\s*0(?P<digit>[1-9])\s*\)(?![\w/-]|[.,:]\d)",
+    re.I,
+)
+_PLAIN_SMALL_DIGIT = re.compile(r"(?<![\w.,:/-])(?P<digit>[1-9])(?![\w/-]|[.,:]\d)")
+_COUNT_ID_NOUN = re.compile(
+    r"\b(?:codigo|radicado|referencia|resolucion|acuerdo|decreto|ley|circular|"
+    r"oficio|acta|articulo|art\.?|numeral|literal|inciso|paragrafo|ficha|folio|"
+    r"registro|formato|version|lote|serie|clave|expediente|contrato|convenio|"
+    r"cuenta|tarjeta|cedula|nit|id|consecutivo|identificador)\b"
+)
+_COUNT_RULE_BRIDGE = re.compile(
+    r"\b(?:establece\w*|fija\w*|exige\w*|dispone\w*|ordena\w*|senala\w*|"
+    r"indica\w*|preve\w*|requiere\w*|autoriza\w*|otorga\w*|contempla\w*|"
+    r"minimo|maximo|cantidad|total)\b"
+)
+_COUNT_NOUN_AFTER = re.compile(
+    r"^\s+(?:de\s+)?(?:estudiantes?|alumnos?|participantes?|personas?|cupos?|"
+    r"salarios?|smmlv|smlmv|creditos?|semestres?|mes(?:es)?|dias?|anos?|horas?|"
+    r"semanas?|puntos?|unidades?|miembros?|integrantes?|sedes?|programas?|"
+    r"cursos?|grupos?|plazas?|becas?|cohortes?|ejemplares?|copias?|veces|"
+    r"equipos?|docentes?|profesores?|funcionarios?|proyectos?|informes?|"
+    r"sesiones?|requisitos?|criterios?|opciones?|etapas?|fases?|pasos?|"
+    r"niveles?|cargos?|por\s+ciento)\b"
+)
+_COUNT_PREDICATE_BEFORE = re.compile(
+    r"\b(?:minimo|maximo|numero\s+(?:minimo|maximo)|cantidad|total|"
+    r"al\s+menos|como\s+minimo|como\s+maximo)\b"
 )
 # Se admite exclusivamente un límite de conocimiento sobre el objeto consultado.
 # Un período alegado en la petición jamás se incorpora a los valores de la fuente.
@@ -87,24 +140,70 @@ _ASSERTION = re.compile(
 )
 
 
+def _scope_phrase_in_original(tail, original):
+    """Require an exact contiguous span from the original petition without dropping negation."""
+    tail_words = re.findall(r"[a-z0-9]+", _fold(tail))
+    orig_words = re.findall(r"[a-z0-9]+", _fold(original))
+    if not tail_words or not orig_words:
+        return False
+    tail_str = " ".join(tail_words)
+    core_str = _SCOPE_LEADING_ARTICLE.sub("", tail_str)
+    core_words = core_str.split()
+    if not core_words:
+        return False
+    variants = [core_words]
+    # Equivalencia estrictamente acotada «de YYYY» <-> «para YYYY» al cierre de un
+    # ejercicio presupuestario/vigencia cuando la entidad y el año coinciden exactamente.
+    if (
+        len(core_words) >= 3
+        and core_words[0] in _SCOPE_FISCAL_HEADS
+        and re.fullmatch(r"(?:19|20)\d{2}", core_words[-1])
+        and core_words[-2] in {"de", "para"}
+    ):
+        alt_prep = "para" if core_words[-2] == "de" else "de"
+        variants.append([*core_words[:-2], alt_prep, core_words[-1]])
+    for target in variants:
+        span = len(target)
+        for i in range(len(orig_words) - span + 1):
+            if orig_words[i : i + span] != target:
+                continue
+            if i > 0 and orig_words[i - 1] in _SCOPE_NEG_PREFIX:
+                continue
+            return True
+    return False
+
+
 def period_scope(text, request):
     """Identificar una cautela, sin omitir su dictamen semántico ni sus referencias."""
     if not request or not request.get("case_id"):
         return None
     prose = " ".join(text.split())
-    if annual := _ANNUAL_SCOPE_DECL.fullmatch(prose):
-        year = annual["year"]
-        if _ASSERTION.search(prose) or claim_values(prose) != {("number", year)}:
+    if decl := _SCOPE_DECL.fullmatch(prose):
+        tail = decl["tail"]
+        if _ASSERTION.search(prose) or _SCOPE_FORBIDDEN.search(tail):
             return None
+        vals = claim_values(prose)
+        year_match = re.search(r"\b((?:19|20)\d{2})\b$", tail)
+        if year_match:
+            year = year_match.group(1)
+            if vals != {("number", year)}:
+                return None
+            periods_out = [year]
+        elif vals:
+            return None
+        else:
+            periods_out = []
         refs = _original_refs(request, periods=True)
         if len(refs) != 1:
             return None
         ref = refs[0]
         original = " ".join(ref["quote"].replace("\u00ad", "-").split())
-        if not re.search(rf"(?<!\d){re.escape(year)}(?!\d)", original):
+        if not _scope_phrase_in_original(tail, original):
+            return None
+        if periods_out and not re.search(rf"(?<!\d){re.escape(periods_out[0])}(?!\d)", original):
             return None
         return dict(page=ref["page"], line_start=ref["line_start"], line_end=ref["line_end"],
-                    periods=[year])
+                    periods=periods_out)
     if not _PERIOD.search(text):
         return None
     prefix = _LIMIT_START.match(prose)
@@ -211,6 +310,80 @@ def factual_values(text):
     return claim_values(text)
 
 
+def _is_count_context(folded, start, end):
+    """Require a genuine non-identifier count context around a small digit."""
+    clause_start = max((folded.rfind(ch, 0, start) for ch in ".;:!?\n"), default=-1) + 1
+    left = folded[clause_start:start]
+    # Si un sustantivo identificador («código», «radicado», «resolución», «expediente», ...)
+    # precede al número sin un verbo normativo o predicado cuantitativo intermedio,
+    # el número actúa como identificador — incluso con la palabra «número» de por medio.
+    id_matches = list(_COUNT_ID_NOUN.finditer(left))
+    if id_matches:
+        after_id = left[id_matches[-1].end():]
+        if not _COUNT_RULE_BRIDGE.search(after_id):
+            return False
+    return bool(
+        _COUNT_NOUN_AFTER.match(folded[end:])
+        or _COUNT_PREDICATE_BEFORE.search(left)
+    )
+
+
+def _padded_count_digits(text):
+    folded = _fold(text.replace("\u00ad", "-"))
+    digits = set()
+    for m in _SPANISH_DIGIT_PAREN.finditer(folded):
+        if _SPANISH_SMALL[m["word"]] == m["digit"] and _is_count_context(
+            folded, m.start(), m.end()
+        ):
+            digits.add(m["digit"])
+    return digits
+
+
+def _plain_count_digits(text):
+    folded = _fold(text.replace("\u00ad", "-"))
+    digits = set()
+    for m in _PLAIN_SMALL_DIGIT.finditer(folded):
+        if _is_count_context(folded, m.start(), m.end()):
+            digits.add(m["digit"])
+    return digits
+
+
+def _align_concordant_counts(text, evidence):
+    """Align zero-padded Spanish counts («ocho (08)» <-> «8») only in count contexts.
+
+    Never converts identifiers, codes, resolutions, dates or decimals on either side.
+    """
+    padded_ev = set().union(*(_padded_count_digits(p["text"]) for p in evidence))
+    plain_ev = set().union(*(_plain_count_digits(p["text"]) for p in evidence))
+    if not (padded_ev or plain_ev):
+        return text
+    if padded_ev:
+        folded = _fold(text.replace("\u00ad", "-"))
+
+        def _pad_plain(m):
+            d = m["digit"]
+            if d in padded_ev and _is_count_context(folded, m.start(), m.end()):
+                return f"0{d}"
+            return m[0]
+
+        text = _PLAIN_SMALL_DIGIT.sub(_pad_plain, text)
+    if plain_ev:
+        folded = _fold(text.replace("\u00ad", "-"))
+
+        def _unpad_paren(m):
+            d = m["digit"]
+            if (
+                d in plain_ev
+                and _SPANISH_SMALL[m["word"].casefold()] == d
+                and _is_count_context(folded, m.start(), m.end())
+            ):
+                return d
+            return m[0]
+
+        text = _SPANISH_DIGIT_PAREN.sub(_unpad_paren, text)
+    return text
+
+
 def _act_matches_passage(wanted, passage):
     found = passage.get("_norm_act")
     if not found:
@@ -314,7 +487,7 @@ def document_values(text, evidence, references):
                 return None
         text = _IDENTITY.sub("el documento", text.replace("\u00ad", "-"))
     if not _RESOLUTION.search(text):
-        return claim_values(text)
+        return claim_values(_align_concordant_counts(text, evidence))
     available = set().union(*(full_resolutions(p["text"]) for p in evidence))
     invalid = False
 
@@ -332,7 +505,7 @@ def document_values(text, evidence, references):
         return "el acto citado"
 
     remaining = _RESOLUTION.sub(replace, text)
-    return None if invalid else claim_values(remaining)
+    return None if invalid else claim_values(_align_concordant_counts(remaining, evidence))
 
 
 _STATUS = (

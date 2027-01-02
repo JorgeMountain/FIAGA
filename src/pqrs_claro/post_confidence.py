@@ -15,17 +15,34 @@ _NAME = re.compile(
 )
 _INSTRUMENT = re.compile(
     r"\b(acuerdo academico|acuerdo superior|resolucion rectoral|ley|decreto)"
-    r"\s+(?:n(?:o|umero)?\.?\s*)?(\d+)\b"
+    r"\s+(?:n(?:o|umero)?\.?\s*)?(\d+)(?:(?:\s+de\s+|\s*[-/]\s*)((?:19|20)\d{2}))?\b"
 )
+_TITLE_DATE_YEAR = re.compile(r"(?:[·(]\s*|\b)((?:19|20)\d{2})(?:[-/]\d{2}[-/]\d{2})")
 
 
 def _compatible(text, row):
-    """No completar un acto numerado con páginas de un acto distinto."""
+    """No completar un acto numerado con páginas de un acto o año distinto."""
     query = _plain_lexical_text(text)
-    named = set(_INSTRUMENT.findall(query))
+    named = [
+        (kind, num.lstrip("0") or "0", year)
+        for kind, num, year in _INSTRUMENT.findall(query)
+    ]
     title = _plain_lexical_text(row.get("title") or "")
-    if named and not named.intersection(_INSTRUMENT.findall(title)):
-        return False
+    title_named = [
+        (kind, num.lstrip("0") or "0", year)
+        for kind, num, year in _INSTRUMENT.findall(title)
+    ]
+    if named:
+        title_date = _TITLE_DATE_YEAR.search(row.get("title") or "")
+        fallback_year = title_date.group(1) if title_date else ""
+        if not any(
+            k == tk
+            and n == tn
+            and (not y or not (ty or fallback_year) or y == (ty or fallback_year))
+            for k, n, y in named
+            for tk, tn, ty in title_named
+        ):
+            return False
     periods = set(re.findall(r"\b20\d\d-[12]\b", query))
     return not periods or any(period in title for period in periods)
 
@@ -41,6 +58,9 @@ def _spare(row):
                 "identity_conflict", "link_source", "conflict", "correction", "contradiction",
                 "window_anchor", "explicit_article", "coverage_priority", "review_only",
                 "row_example", "sheet_name", "partial_extract", "needs_review",
+                "tabular_query", "direct_norm_match", "act_heading", "document_heading",
+                "visual_context", "object_scope", "appointment", "related_key",
+                "document_identity_rank", "contract_match",
             )))
 
 
@@ -127,9 +147,19 @@ def supplement(retriever, query, parts, rows, limit, auth, lookup, trace):
     contexts = tuple(f"{prefix} {p}".strip() for p in parts) or (query,)
 
     def add(row, via, component):
+        nonlocal slots
         if len(trace["added"]) >= budget or not _usable(row) or not _new(out, row):
             return
-        if len(out) < limit:
+        if via == "page":
+            if len(out) >= limit:
+                out.pop(slots.pop())
+            pos = next(
+                (i for i, r in enumerate(out) if r.get("source_id") == row.get("source_id")),
+                len(out) - 1,
+            )
+            out.insert(pos + 1, row)
+            slots = [s + 1 if s >= pos + 1 else s for s in slots]
+        elif len(out) < limit:
             out.append(row)
         else:
             out[slots.pop()] = row
