@@ -50,6 +50,7 @@ def choose(request, candidates, *, followup=False):
                 meta.get(k)
                 for k in (
                     "coverage_priority",
+                    "visual_context",
                     "explicit_article",
                     "direct_norm_match",
                     "appointment",

@@ -369,6 +369,8 @@ class SourceService:
             **base,
             "mode": "unified_v2",
             "retriever": UNIFIED_RETRIEVER_VERSION,
+            **({"evidence_refinement": 1}
+               if getattr(self.settings, "unified_evidence_refinement", False) else {}),
             "vector_index": vectors,
             "corpus": corpus,
             "ai_planner": planner,
@@ -450,6 +452,7 @@ class SourceService:
                 input_sha=case.get("sha256"),
                 titles=titles,
                 local_session=local_session,
+                evidence_refinement=getattr(self.settings, "unified_evidence_refinement", False),
                 use_ai_planner=use_planner,
                 use_ai_reranker=use_reranker,
             )

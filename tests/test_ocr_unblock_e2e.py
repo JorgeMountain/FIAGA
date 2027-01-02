@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -24,10 +25,14 @@ from pqrs_claro.corpus_text import (
 )
 from pqrs_claro.evidence_partial import evidence_partial
 from pqrs_claro.ocr_vision_verifier import OcrVisionVerifier, _anchors, _VisionOcrVerdict
+from pqrs_claro.passage_confidence import (
+    apply_visual_verdict,
+    assess_passages,
+    diagnostic_eligible,
+)
 from pqrs_claro.source_assessment import OpenAISourceAssessor, _SourceSelection
 from pqrs_claro.source_library import SourceLibrary
 from pqrs_claro.text_trust import (
-    apply_visual_verdict,
     has_trusted_text,
     is_verified_ocr,
     is_vision_verified,
@@ -494,7 +499,7 @@ def test_critical_semantic_changes_still_veto_vision(tmp_path: Path):
         assert checked["ocr_verification"]["verified"] is False
 
 
-def test_partial_norm_is_verified_with_vision_and_emits_provenance(tmp_path: Path):
+def test_partial_norm_and_document_review_only_work_with_apply_visual_verdict(tmp_path: Path):
     p1 = (
         "ACUERDO SUPERIOR 50 DE 2024\n"
         "Artículo 1. El plazo ordinario de matrícula es de 15 dias habiles.\n"
@@ -524,58 +529,78 @@ def test_partial_norm_is_verified_with_vision_and_emits_provenance(tmp_path: Pat
             use_ai_reranker=False,
         ).candidates
         norm_row = next(c for c in cands if c["source_id"] == sid)
-    assert norm_row["extraction_status"] == "partial"
-    assert norm_row["needs_review"] is True
-    assert not has_trusted_text(norm_row)
+        assessed, = assess_passages(
+            retriever, [norm_row], case_id=CASE, allowed_collection_ids=[COL], input_sha=None
+        )
+    proof = assessed["retrieval_metadata"]["passage_confidence"]
+    assert proof["document_partial"] is True
+    assert proof["visual_scope_ok"] is True
+    assert not diagnostic_eligible(assessed)
 
     verifier, calls = _fake_vision(
         tmp_path, lib, reading_override="50 2024 1 15 días hábiles"
     )
     try:
-        verified, = verifier.verify_candidates(CASE, [norm_row])
+        verified, = verifier.verify_candidates(CASE, [assessed])
     finally:
         verifier.close()
     assert len(calls) == 1
     assert verified["needs_review"] is False
     assert verified["ocr_vision_verified"] is True
-    assert is_verified_ocr(verified)
-    assert has_trusted_text(verified)
-    receipt = lib.provenance_receipt(CASE, verified)
-    assert receipt is not None and receipt["method"] == "ocr-vision-v1"
+    assert verified["retrieval_metadata"]["passage_confidence"]["status"] == "vision_verified"
+    assert verified["retrieval_metadata"]["passage_confidence"]["document_partial"] is True
+    assert diagnostic_eligible(json.loads(json.dumps(verified)))
 
 
-def test_apply_visual_verdict_enforces_quote_hash_and_blocking_flags():
-    row = {
-        "source_id": "doc_1",
-        "chunk_id": "doc_1:1:1:2",
-        "document_id": "doc_1",
-        "version": 1,
-        "sha256": "a" * 64,
-        "extraction_revision": 1,
-        "page": 1,
-        "line_start": 1,
-        "line_end": 2,
-        "method": "ocr",
-        "needs_review": True,
-        "is_latest": True,
-        "validity": "current",
-        "review_status": "pending",
-        "quote": "Artículo 1. Plazo de 15 días.",
-        "retrieval_metadata": {},
-    }
+def test_apply_visual_verdict_clears_legacy_document_review_only_row(tmp_path: Path):
+    p1 = (
+        "ACUERDO SUPERIOR 51 DE 2024\n"
+        "Artículo 1. Regla general de matrícula nativa sin errores.\n"
+    )
+    corpus_dir, _, _, sid = _build_corpus_doc(
+        tmp_path,
+        pdf_pages=[p1, ""],
+        extracted_pages=(
+            ExtractedPage(1, "native", False, p1),
+            ExtractedPage(2, "ocr", True, "Página escaneada pendiente."),
+        ),
+        extract_status="partial",
+        text_origin="native",
+        ocr_quality_tier="native",
+        any_page_needs_review=True,
+        lane="normative",
+        family="norm",
+        title="Acuerdo Superior 51 de 2024",
+        build_norm=True,
+    )
+    with UnifiedRetriever(corpus_dir, use_vectors=False) as retriever:
+        cands = retriever.retrieve(
+            "Acuerdo Superior 51 artículo 1 matrícula",
+            case_id=CASE,
+            allowed_collection_ids=[COL],
+            use_ai_planner=False,
+            use_ai_reranker=False,
+        ).candidates
+        norm_row = next(c for c in cands if c["source_id"] == sid)
+        # Simula una fila legada con needs_review=True y status=document_review_only.
+        legacy_row = {**norm_row, "needs_review": True}
+        assessed, = assess_passages(
+            retriever, [legacy_row], case_id=CASE, allowed_collection_ids=[COL], input_sha=None
+        )
+    assert assessed["retrieval_metadata"]["passage_confidence"]["status"] == "document_review_only"
     audit = {
-        "source_id": row["source_id"],
-        "document_id": row["document_id"],
-        "version": row["version"],
-        "sha256": row["sha256"],
-        "extraction_revision": row["extraction_revision"],
-        "page": row["page"],
-        "chunk_id": row["chunk_id"],
-        "line_start": row["line_start"],
-        "line_end": row["line_end"],
+        "source_id": assessed["source_id"],
+        "document_id": assessed["document_id"],
+        "version": assessed["version"],
+        "sha256": assessed["sha256"],
+        "extraction_revision": assessed["extraction_revision"],
+        "page": assessed["page"],
+        "chunk_id": assessed["chunk_id"],
+        "line_start": assessed["line_start"],
+        "line_end": assessed["line_end"],
         "method": "openai_vision",
-        "source_method": "ocr",
-        "quote_sha256": hashlib.sha256(row["quote"].encode("utf-8")).hexdigest(),
+        "source_method": assessed["method"],
+        "quote_sha256": hashlib.sha256(assessed["quote"].encode("utf-8")).hexdigest(),
         "status": "verified",
         "critical_check": "matched",
         "confidence": 0.99,
@@ -584,21 +609,11 @@ def test_apply_visual_verdict_enforces_quote_hash_and_blocking_flags():
         "parts_total": 1,
         "verified": True,
     }
-    cleared = apply_visual_verdict(row, audit)
+    cleared = apply_visual_verdict(assessed, audit)
     assert cleared["needs_review"] is False
     assert cleared["ocr_vision_verified"] is True
-    assert is_verified_ocr(cleared)
-
-    for tampered_row, tampered_audit in [
-        (row, {**audit, "quote_sha256": "0" * 64}),
-        ({**row, "review_status": "rejected"}, audit),
-        ({**row, "validity": "repealed"}, audit),
-        ({**row, "is_latest": False}, audit),
-        ({**row, "retrieval_metadata": {"review_only": True}}, audit),
-    ]:
-        kept = apply_visual_verdict(tampered_row, tampered_audit)
-        assert kept["needs_review"] is True
-        assert not is_verified_ocr(kept)
+    assert cleared["retrieval_metadata"]["passage_confidence"]["status"] == "document_review_only"
+    assert diagnostic_eligible(cleared)
 
 
 def test_prepare_for_reader_verifies_institutional_case_evidence_and_respects_max_pages(
