@@ -48,7 +48,7 @@ def groups(files):
 RAG = set("""
 administrative_search article_context assessment_guard directed_search document_links
 field_review field_routing initial_coverage
-independent_support evidence_selection claim_grounding claim_attribution dossier_map
+independent_support evidence_selection claim_grounding claim_attribution claim_origins dossier_map
 dossier_conflicts
 reading_budget retrieval_documental retrieval_generation retrieval_local retrieval_normative
 retrieval_query retrieval_tabular semantic_preparation source_assessment source_context
@@ -62,7 +62,7 @@ administrative_search directed_* reading_continuity
 automatic_secop secop_lookup tabular_* document_* application_scope_regressions
 request_trace* request_intent* specific_pending wave8_budget live_trace
 assessment_* adaptive_assessment
-compare_ia_latency latency_evidence claim_grounding claim_attribution
+compare_ia_latency latency_evidence claim_grounding claim_attribution claim_origins
 draft_engine review_engine review_service_api dossier_*
 """
 UI_TESTS = "recorrido_* unified_app unified_startup workspace_routes"
@@ -74,7 +74,8 @@ AREAS = {
         "*annex* office_clean_output evidence_upload pool_drafts",
     "management_times periods": "management* *period* *temporal*",
     "draft_claim_checks draft_repair":
-        "draft_* review_engine requirement_check_repair claim_grounding claim_attribution",
+        "draft_* review_engine requirement_check_repair claim_grounding claim_attribution "
+        "claim_origins",
     "answer_coverage": "*answer* *coverage* review_engine draft_engine",
     "office_renderer office_structure office_templates":
         "office_* signature_delivery_separation recorrido_office",

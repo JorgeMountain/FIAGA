@@ -11,6 +11,8 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from .claim_grounding import _parts
+from .claim_origins import period_scope
 from .receipt_dates import RECEIPT_REVIEW, receipt_conflict
 from .source_assessment import _historical_document_status
 from .source_documents import _DOCUMENT_KINDS
@@ -329,7 +331,18 @@ def paragraph_claim_checks(
     source_years = set(_YEAR.findall(source_text))
     request_years = set(_YEAR.findall(str((request or {}).get("description", ""))))
     unsupported_years = []
-    for clause in clauses:
+    # El control de años y el de cifras comparten la misma delimitación del
+    # inciso. El resto de señales sigue viendo íntegro el párrafo original.
+    year_clauses = clauses
+    if request and _YEAR.search(text):
+        parts = list(_parts(text))
+        scoped = [bool(period_scope(part, request)) for part in parts]
+        if any(scoped):
+            year_clauses = _clauses(" ".join(
+                "período consultado." if limited else part
+                for part, limited in zip(parts, scoped, strict=True)
+            ))
+    for clause in year_clauses:
         for year in _YEAR.finditer(clause):
             # Date in an explicitly delimited object of the question, followed
             # by a limitation. Request dates never ground a positive assertion.

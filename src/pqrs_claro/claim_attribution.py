@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 from .evidence_partial import COPY_CONDITION, COPY_PENDING, IDENTITY_CAUTIONS, _contract
 from .information_requests import _POSITIVE, _open, conditional_copy
+from .source_context import period_scope_digest
 from .source_scope import _plain_lexical_text, source_in_scope
 
 
@@ -18,7 +19,7 @@ class Attribution:
     error: str | None = None
 
 
-def _original_refs(request):
+def _original_refs(request, *, periods=False):
     """Usar solo líneas de este punto cotejadas contra el original conservado."""
     context = request.get("context") or {}
     original = context.get("document_context") or {}
@@ -43,6 +44,19 @@ def _original_refs(request):
             return []
         for n, text in enumerate(texts, piece["line_start"]):
             key = piece["page"], n
+            if key in lines:
+                return []
+            lines[key] = text
+    if (periods and original.get("selection_mode") == "outside_request_ranges"
+            and len(refs) == 1 and request.get("case_id") and _valid_location(refs[0])
+            and isinstance(refs[0].get("quote"), str)
+            and context.get("period_scope_digest") == period_scope_digest(
+                request["case_id"], request["id"], refs[0]
+            )):
+        # Solo para períodos. No ampliar las citas ni la validación de copias.
+        ref = refs[0]
+        for n, text in enumerate(ref["quote"].splitlines(), ref["line_start"]):
+            key = ref["page"], n
             if key in lines:
                 return []
             lines[key] = text

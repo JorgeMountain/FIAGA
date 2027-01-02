@@ -9,13 +9,23 @@ from typing import Literal
 
 from pydantic import Field
 
+from .citation_identity import attribution_issue
 from .claim_attribution import Attribution, local_attributions
+from .claim_execution import execution_shift
+from .claim_origins import (
+    document_values,
+    factual_values,
+    full_resolutions,
+    limited_reference,
+    period_scope,
+    resolution_scope,
+)
 from .claim_totals import contract_sum
 from .claim_values import claim_values
 from .models import StrictModel
 from .source_sufficiency import coverage_uses
 
-LINE_POLICY = 4
+LINE_POLICY = 8
 
 WRITE_LINES = """
 Cuando haya authorized_passages, usa exclusivamente esos pasajes para afirmar hechos
@@ -30,6 +40,21 @@ Conserva las denominaciones, los verbos y las condiciones del pasaje al explicar
 reglas, beneficios y obligaciones. No añadas acciones a un requisito, no sustituyas
 el beneficio por su plazo ni amplíes el nombre de una entidad con datos de contexto.
 Al corregir una frase conserva las demás condiciones en sus términos originales.
+Para identificar una fuente, cita su encabezado autorizado junto al contenido si ambos
+pertenecen a la misma versión. Mantén el número y el año completos del acto. No uses el
+nombre de archivo como prueba. Si el período solo figura en el inciso, indica expresamente
+que es el período consultado y separa los hechos del antecedente en otra oración.
+Escribe desde la voz de la institución. Separa la afirmación de la fuente y la cautela
+en oraciones distintas. En la cautela indica solo el límite del pasaje. Si una fecha
+de un documento, un nombre entre comillas o una cifra solo procede de la solicitud,
+remite a «el documento solicitado» y conserva la identificación en el pendiente. No la
+atribuyas a la fuente.
+Conserva literalmente los nombres completos de autoridades tal como aparecen en las
+líneas autorizadas. No deduzcas una autoridad ni un artículo del título o del plan.
+Separa enunciados de petición, función, antecedente y ejecución. Si el antecedente
+describe quién realiza una tarea, conserva ese alcance y el tiempo verbal. Para
+afirmar que ya la realizó exige constancia de la actuación y su objeto en las líneas.
+Si hay dos antecedentes, identifica cada uno por sus propios pasajes autorizados.
 """
 
 CHECK_LINES = """
@@ -52,12 +77,23 @@ Incluye en passage_ids todos los pasajes que en conjunto sustentan cada enunciad
 también los que acreditan la fecha, el número de artículo o la denominación institucional.
 Admite en la paráfrasis fechas ISO expresadas en español, porcentajes con o sin espacio
 y montos en pesos con formato equivalente. Exige igual valor, signo, moneda y sentido.
+Contrasta quién solicita, quién tiene una función y quién efectivamente la ejerció.
+Una atribución de funciones en presente no acredita por sí sola la actuación pasada.
 Si existe contract_sum, la suma se reprodujo en centavos con las líneas indicadas.
 Incluye todos sus passage_ids y comprueba la atribución y el alcance del enunciado.
 El cálculo no acredita pagos, ejecución ni vigencia.
 Solo admite una denominación desarrollada si los pasajes permitidos identifican de
 forma inequívoca a la misma entidad en ese rol. Las transcripciones siguen siendo literales.
 Sin statement_review devuelve claim_checks vacío.
+Una cautela como «Los pasajes no permiten determinar si se cumplió la condición»
+es limitation con passage_ids vacío. Una afirmación sobre lo que sucedió, incluso
+negativa o acompañada de una reserva, requiere respaldo. Nunca la marques limitation.
+request_periods solo identifica períodos de la pregunta cotejados contra el original.
+Usa limitation sin citas si el texto únicamente delimita la consulta y no afirma el hecho.
+resolution_references identifica referencias abreviadas al acto ya citado en el párrafo.
+RR número/año y Resolución Rectoral número de año identifican el mismo par. Comprueba
+su función y sentido. Distingue el pasaje autorizado del bloque circundante al evaluar
+una negación. No atribuyas al pasaje palabras que solo aparecen fuera de sus líneas.
 """
 
 
@@ -81,6 +117,84 @@ _LIMIT = re.compile(
     r"debe (?:verificarse|confirmarse|comprobarse)|requiere (?:verificar|completar|confirmar)|"
     r"no (?:acredita|confirma|permite|demuestra|prueba|basta)|sujeta a|condicionada a)\b", re.I,
 )
+# El lector semántico debe haber marcado "limitation" sin referencias. Permitir
+# la flexión plural y predicados de alcance solo con un sujeto documental.
+_DOCUMENT = (
+    r"(?:el|la|los|las|este|esta|estos|estas|ese|esa|esos|esas) "
+    r"(?:pasajes?|fragmentos?|antecedentes?|reglas?|fuentes?|disposici(?:ón|ones)|"
+    r"textos?|soportes?)"
+    r"(?: disponibles?| citad[oa]s?)?"
+)
+_SOURCE_LIMIT = re.compile(
+    rf"^(?:(?:por (?:ello|tanto)|en consecuencia), )?(?:"
+    rf"{_DOCUMENT}(?:, por sí sol[oa]s?,)? no "
+    r"(?:permiten (?:determinar|establecer|precisar|concluir)|"
+    r"precisan?|determinan?|establecen?|indican?|acreditan?|confirman?|aportan?)"
+    rf"|con {_DOCUMENT} no es posible (?:informar|determinar|establecer|confirmar|concluir)"
+    r"|pero no determinan por sí mism[oa]s"
+    r"|(?:por sí sol[oa]s|pero) no documentan)\b", re.I,
+)
+
+# La negación recae en lo que informa el pasaje. No equivale a negar una
+# actuación. Las continuaciones sin sujeto exigen una cautela del mismo párrafo.
+_REPORT = r"(?:informan?|identifican?|describen?|se pronuncian? sobre)"
+_IMPERSONAL = r"se (?:formula|describe|identifica|indica|especifica|consigna)"
+_REPORT_LIMIT = re.compile(
+    rf"^(?:sin embargo, |respecto de (?:la|el) \w+ solicitad[ao], |y )?"
+    rf"(?:{_DOCUMENT} no {_REPORT}|en {_DOCUMENT} no {_IMPERSONAL})\s+", re.I,
+)
+_CONTINUATION = re.compile(
+    rf"^tampoco (?:{_IMPERSONAL} allí|{_REPORT})\s+", re.I,
+)
+# Aceptar listas de objetos y calificativos. Una explicación causal, un
+# resultado posterior o un cambio de sujeto exigen otra comprobación.
+_NEW_CLAUSE = re.compile(
+    r"[;:!?]|,(?! ni\b| del? | \w+mente y sin\b)|"
+    r"\b(?:pero|aunque|sin embargo|sino|además|ya|efectivamente|sí|consta|"
+    r"certifica|certificamos|confirmamos|por lo tanto|por lo que|en cambio|"
+    r"porque|pues|después|entonces|luego|por eso|puesto que|dado que|debido a|"
+    r"a causa de|en vista de|en consecuencia|en razón de|toda vez que)\b|"
+    r"\b(?:y|e) (?!del? |sin |\w+ble\b|(?!(?:los|las|nos|les|\w*mos)\b)\w+s\b)|"
+    rf"\bni (?!{_REPORT}\b|{_IMPERSONAL}\b|indican?\b|precisan?\b|"
+    r"(?:el|la|las|los|su|sus) [a-záéíóúüñ]+(?: (?:límite|exact[ao]s?|previst[ao]s?))?\.?$)",
+    re.I,
+)
+
+
+def _report_limit(prose, continuation):
+    head = _REPORT_LIMIT.match(prose)
+    if not head and continuation:
+        head = _CONTINUATION.match(prose)
+    if not head:
+        return False
+    rest = prose[head.end():]
+    if _NEW_CLAUSE.search(rest):
+        return False
+    # En una pregunta indirecta «no indica si se entregó» el verbo no prueba
+    # entrega. Fuera de la pregunta, una ejecución requiere su propia cita.
+    for clause in re.split(r",? ni ", rest, flags=re.I):
+        if re.search(r"\bse (?!identifica\b|describe\b|indica\b)\w+", clause, re.I):
+            if not re.match(rf"^(?:{_REPORT} )?si ", clause, re.I):
+                return False
+    return True
+
+
+def _limitation(text, *, continuation=False):
+    prose = " ".join(text.split()).removesuffix(";")
+    if _REPORT_LIMIT.match(prose) or _CONTINUATION.match(prose):
+        return _report_limit(prose, continuation)
+    if _LIMIT.search(text):
+        return True
+    # _parts incluye el delimitador al final del enunciado. La oración siguiente
+    # se coteja por separado, aunque el modelo haya usado punto y coma.
+    prefix = _SOURCE_LIMIT.match(prose)
+    if not prefix:
+        return False
+    return not re.search(
+        r"[;:]|,(?! ni\b)|\b(?:pero|aunque|sin embargo|y|además|ya|consta|certifica|"
+        r"efectivamente)\b",
+        prose[prefix.end():], re.I,
+    )
 
 
 def _parts(text):
@@ -108,7 +222,7 @@ def _contains(passage, literal):
     return True
 
 
-def _problem(text, evidence, calculation=None):
+def _problem(text, evidence, calculation=None, *, references=None, scope=None):
     if not evidence:
         return "missing_passage"
     for item in evidence:
@@ -121,12 +235,31 @@ def _problem(text, evidence, calculation=None):
         if not any(_contains(item["text"], literal) for item in evidence):
             return "quote_outside_lines"
     # Whole values only. A year or an amount cannot be assembled from other numbers.
-    values = {n for item in evidence for n in claim_values(item["text"])}
+    values = {n for item in evidence for n in factual_values(item["text"])}
     if calculation:
         values.add(("cop", calculation["total_cop_cents"]))
-    if not claim_values(text) <= values:
+    required = document_values(text, evidence, references or {})
+    if scope and required is not None:
+        # Solo la comprobación previa. Un veredicto de hecho exige revalidar
+        # el período contra los pasajes elegidos, sin esta excepción.
+        required = required - {("number", p) for p in scope["periods"]}
+    if required is None or not required <= values:
         return "number_outside_lines"
+    if issue := attribution_issue(text, [(p.get("locator"), p["text"]) for p in evidence]):
+        return issue
+    if execution_shift(text, evidence):
+        return "execution_not_established"
     return None
+
+
+def _valid_limitation(text, evidence, references, scope, *, continuation=False):
+    if _QUOTE.search(text):
+        return False
+    if scope:
+        return True
+    if claim_values(text):
+        return limited_reference(text, evidence, references)
+    return _limitation(text, continuation=continuation)
 
 
 def _matches(loc, source, citation):
@@ -178,6 +311,12 @@ def _passages(record, sources):
 
 
 _MESSAGES = {
+    "wrong_act": "El acto indicado difiere del documento citado. Comprueba la edición y el acto.",
+    "wrong_article": "El artículo indicado difiere del que figura en las líneas autorizadas.",
+    "execution_not_established": (
+        "La cita describe una función, petición o acción prevista. Para afirmar su "
+        "ejecución cita el pasaje que la acredita o conserva el alcance original."
+    ),
     "missing_passage": "No hay un pasaje autorizado para la referencia del párrafo.",
     "incomplete_quotation": "Cierra o revisa las comillas de la transcripción.",
     "quote_outside_lines": "La transcripción excede las líneas citadas o altera su orden.",
@@ -219,15 +358,21 @@ class Grounding:
         if verdicts is not None and counts.keys() - expected:
             issues.append(dict(code="claim_incomplete", description=_MESSAGES["claim_incomplete"],
                                paragraph_index=None))
+        prior_limit = None
         for statement in self.statements:
             sid = statement["statement_id"]
             number = statement["paragraph_index"]
+            continuation = prior_limit == number
+            prior_limit = None
             text = statement["text"]
             refs = statement["allowed_passage_ids"]
             local = self.local.get(sid)
             calculation = statement.get("contract_sum")
+            references = statement.get("resolution_references", {})
+            scope = statement.get("request_periods")
+            evidence = [self.passages[p] for p in refs]
             reason = (local.error if local else
-                      _problem(text, [self.passages[p] for p in refs], calculation))
+                      _problem(text, evidence, calculation, references=references, scope=scope))
             selected = []
             detail = ""
             if local:
@@ -247,13 +392,27 @@ class Grounding:
                     if calculation and not set(calculation["passage_ids"]) <= set(selected):
                         reason = "claim_incomplete"
                     else:
-                        reason = _problem(text, [self.passages[p] for p in selected], calculation)
-                elif (status != "limitation" or selected or not _LIMIT.search(text)
-                      or _QUOTE.search(text) or claim_values(text)):
+                        reason = _problem(text, [self.passages[p] for p in selected], calculation,
+                                          references=references)
+                elif (status != "limitation" or selected or not _valid_limitation(
+                    text, evidence, references, scope, continuation=continuation
+                )):
                     reason = "claim_unverified"
                     detail = " " + verdict["explanation"].strip()
+                    if status == "limitation":
+                        detail = (
+                            " La cautela no pasó el control local de forma o referencias." + detail
+                        )
+                elif _REPORT_LIMIT.match(" ".join(text.split())):
+                    prior_limit = number
             head = f"Párrafo {number + 1}, enunciado {sid}. "
             if reason:
+                if reason == "number_outside_lines" and document_values(
+                    text, evidence, references
+                ) is None:
+                    detail = (" Comprueba el tipo y número del acto con su encabezado en las "
+                              "líneas autorizadas de la misma versión. El nombre del archivo "
+                              "no acredita su identidad.")
                 message = head + _MESSAGES[reason] + detail
                 issues.append(dict(code=reason, description=message, paragraph_index=number))
             elif verdicts is not None:
@@ -273,6 +432,11 @@ class Grounding:
                 else:
                     message = head + (" / ".join(labels) if labels
                                       else "Cautela sin hechos nuevos.")
+                    if scope and not selected:
+                        message += (f" Período consultado en la petición, página {scope['page']}, "
+                                    f"líneas {scope['line_start']}–{scope['line_end']}.")
+                    if references:
+                        message += " Referencia al mismo acto del párrafo."
             else:
                 continue
             if calculation and not reason:
@@ -325,12 +489,21 @@ def grounding(record, paragraphs, *, aliases=None, request=None):
         refs = [p for k in keys for p in by_source[k]] if all(by_source[k] for k in keys) else []
         parts = list(_parts(paragraph["text"]))
         origins = local_attributions(request, record, parts, keys, sources, refs, passages)
+        prior = set()
         for i, part in enumerate(parts):
             sid = f"T{len(statements)+1}"
             if i in origins:
                 local[sid] = origins[i]
             statement = dict(statement_id=sid, paragraph_index=number,
                              text=part, allowed_passage_ids=refs)
+            if i not in origins and refs:
+                if (request and request.get("id") == record.get("request_id")
+                        and request.get("case_id") == record.get("case_id", request.get("case_id"))
+                        and (scope := period_scope(part, request))):
+                    statement["request_periods"] = scope
+                if resolved := resolution_scope(part, prior, [passages[p] for p in refs]):
+                    statement["resolution_references"] = resolved
+                prior.update(full_resolutions(part))
             if i not in origins and refs and len(keys) >= 2:
                 calculation = contract_sum(
                     request, record, paragraph, part, sources, by_source, passages,
