@@ -150,7 +150,7 @@ _SOURCE_LIMIT = re.compile(
 
 # La negación recae en lo que informa el pasaje. No equivale a negar una
 # actuación. Las continuaciones sin sujeto exigen una cautela del mismo párrafo.
-_REPORT = r"(?:informan?|identifican?|describen?|se pronuncian? sobre)"
+_REPORT = r"(?:informan?|identifican?|describen?|documentan?|se pronuncian? sobre)"
 _IMPERSONAL = r"se (?:formula|describe|identifica|indica|especifica|consigna)"
 _REPORT_LIMIT = re.compile(
     rf"^(?:sin embargo, |respecto de (?:la|el) \w+ solicitad[ao], |y )?"
@@ -165,7 +165,7 @@ _NEW_CLAUSE = re.compile(
     r"[;:!?]|,(?! ni\b| del? | \w+mente y sin\b)|"
     r"\b(?:pero|aunque|sin embargo|sino|además|ya|efectivamente|sí|consta|"
     r"certifica|certificamos|confirmamos|por lo tanto|por lo que|en cambio|"
-    r"porque|pues|después|entonces|luego|por eso|puesto que|dado que|debido a|"
+    r"porque|pues|por cuanto|después|entonces|luego|por eso|puesto que|dado que|debido a|"
     r"a causa de|en vista de|en consecuencia|en razón de|toda vez que)\b|"
     r"\b(?:y|e) (?!del? |sin |\w+ble\b|(?!(?:los|las|nos|les|\w*mos)\b)\w+s\b)|"
     rf"\bni (?!{_REPORT}\b|{_IMPERSONAL}\b|indican?\b|precisan?\b|"

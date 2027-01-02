@@ -28,6 +28,7 @@ from .answer_coverage import (
     materialize_planner_units,
     numbered_detail_lines,
     numbered_detail_paragraphs,
+    strip_malformed_authority_details,
     unit_issues,
     validate_units,
 )
@@ -1198,6 +1199,16 @@ class OpenAIDraftEngine:
                 )
                 max_attempts = 3 if is_detail_boundary else 2
                 if attempt + 1 >= max_attempts:
+                    if "fragmento incompleto o conector" in str(exc):
+                        cleaned, removed = strip_malformed_authority_details(
+                            result.get("coverage_units", []), request, index, aliases
+                        )
+                        if removed:
+                            units = materialize_planner_units(
+                                cleaned, request, index, aliases,
+                                authorized_ranges=authorized_ranges,
+                            )
+                            break
                     raise
                 context["plan_contract_repair"] = {
                     "error": str(exc),

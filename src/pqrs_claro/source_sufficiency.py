@@ -545,6 +545,10 @@ _EXPLICIT_NORM_BACKREF_RE = re.compile(
     r"\ben\s+su\s+(?:articulo|paragrafo|numeral|literal|inciso|texto)\b"
 )
 _DISTRIBUTIVE_BACKREF_RE = re.compile(r"\ben\s+cada\s+un[ao]\b")
+_FORWARD_NORM_CONTINUATION_RE = re.compile(
+    r"\b(?:tambien|ademas|asimismo|igualmente)\b"
+    r"|\b(?:de\s+cada\s+un[ao]|para\s+cada\s+un[ao]|en\s+cada\s+caso|de\s+amb[ao]s)\b"
+)
 _PLURAL_NORM_RE = re.compile(
     r"\b(?:acuerdos|resoluciones|decretos|leyes|circulares|estatutos|reglamentos)\b"
 )
@@ -650,13 +654,15 @@ def _linked_original_clause_parts(request):
     has_distributive_backref = bool(_DISTRIBUTIVE_BACKREF_RE.search(own_text))
     own_is_item = bool(_LIST_ITEM_START_RE.match(page_lines[own_start]))
     block_start = own_start
+    block_end = own_end
     changed = True
-    while changed and (own_end - block_start + 1) <= 8:
+    while changed and (block_end - block_start + 1) <= 8:
         changed = False
         for ref in ranges:
             if ref.get("request_id") == req_id or ref["page"] != page:
                 continue
             overlaps_start = ref["line_start"] <= block_start <= ref["line_end"]
+            overlaps_end = ref["line_start"] <= block_end <= ref["line_end"]
             anaphoric_prev = False
             if (
                 block_start == own_start
@@ -677,10 +683,13 @@ def _linked_original_clause_parts(request):
             if (overlaps_start or anaphoric_prev) and ref["line_start"] < block_start:
                 block_start = ref["line_start"]
                 changed = True
-    if (own_end - block_start + 1) > 8:
+            if overlaps_end and not own_is_item and ref["line_end"] > block_end:
+                block_end = ref["line_end"]
+                changed = True
+    if (block_end - block_start + 1) > 8:
         return "", own_text
     lines = []
-    for num in range(block_start, own_end + 1):
+    for num in range(block_start, block_end + 1):
         line = page_lines.get(num)
         if line is None or not line.strip():
             return "", own_text
@@ -747,6 +756,12 @@ def _sentence_inherits_named_norm(clause, own_text, request_text):
                 continue
             if _DISTRIBUTIVE_BACKREF_RE.search(sent) and _PLURAL_NORM_RE.search(sentences[idx - 1]):
                 continue
+        if (
+            idx + 1 < len(sentences)
+            and _named_normative_reference(sentences[idx + 1])
+            and _FORWARD_NORM_CONTINUATION_RE.search(sentences[idx + 1])
+        ):
+            continue
         return False
     return True
 

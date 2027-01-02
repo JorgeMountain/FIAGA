@@ -547,6 +547,73 @@ def _contains_identity(name, text):
     return False
 
 
+def _is_malformed_authority_tokens(key):
+    return bool(
+        not key
+        or all(tok in _AUTHORITY_STOPWORDS for tok in key)
+        or key[-1] in _AUTHORITY_STOPWORDS
+        or key[0] in _AUTHORITY_BAD_START
+        or _AUTHORITY_TRAILING_VERB.fullmatch(key[-1])
+    )
+
+
+def _authority_word_context(text, left, right, word_start, word_end):
+    words = list(re.finditer(r"\S+", text))
+    in_span = [
+        (i + 1, w.group()) for i, w in enumerate(words) if w.start() >= left and w.end() <= right
+    ]
+    if not in_span:
+        return ""
+    lo = max(in_span[0][0], word_start - 4)
+    hi = min(in_span[-1][0], word_end + 8)
+    snippet = " ".join(f"{num}={tok}" for num, tok in in_span if lo <= num <= hi)
+    return f" (palabras recibidas {word_start}–{word_end}; contexto: {snippet})"
+
+
+def strip_malformed_authority_details(proposals, request, index, aliases):
+    """Remove only malformed authority detail slices on final planner fallback.
+
+    Preserves every unit, citation, alternative detail, and valid authority detail.
+    """
+    rows = _list(proposals, PlannerUnitProposal)
+    reverse = _aliases(aliases)
+    cleaned = []
+    removed = 0
+    for row in rows:
+        kept_details = []
+        unit_removed = 0
+        for detail in row["details"]:
+            if detail["kind"] != "authority":
+                kept_details.append(detail)
+                continue
+            chunk_id = reverse.get(detail["citation"]["chunk_id"])
+            source = _source(chunk_id, request, index)
+            text = source["quote"]
+            bad = False
+            for member in detail["members"]:
+                try:
+                    quote, _, _ = _word_quote(text, member["word_start"], member["word_end"])
+                except DomainError:
+                    bad = False
+                    break
+                if _is_malformed_authority_tokens(_identity_tokens(quote)):
+                    bad = True
+                    break
+            if bad:
+                removed += 1
+                unit_removed += 1
+            else:
+                kept_details.append(detail)
+        updated = {**row, "details": kept_details}
+        if unit_removed and not kept_details and not updated["no_details_reason"].strip():
+            updated["no_details_reason"] = (
+                "Se omitió un recorte de autoridad mal delimitado en el plan; "
+                "conservar todas las autoridades de las citas literales."
+            )
+        cleaned.append(updated)
+    return cleaned, removed
+
+
 def _validate_details(unit):
     details = unit["details"]
     if bool(details) == bool(unit["no_details_reason"].strip()):
@@ -581,12 +648,7 @@ def _validate_details(unit):
                 raise DomainError(
                     "Un miembro no es literal, es repetido o queda fuera del detalle."
                 )
-            if detail["kind"] == "authority" and (
-                all(tok in _AUTHORITY_STOPWORDS for tok in key)
-                or key[-1] in _AUTHORITY_STOPWORDS
-                or key[0] in _AUTHORITY_BAD_START
-                or bool(_AUTHORITY_TRAILING_VERB.fullmatch(key[-1]))
-            ):
+            if detail["kind"] == "authority" and _is_malformed_authority_tokens(key):
                 raise DomainError(
                     f"Un miembro de autoridad es un fragmento incompleto o conector: "
                     f"«{member['quote']}». Selecciona la denominación completa de la autoridad."
@@ -802,6 +864,17 @@ def materialize_detailed_units(proposals, request, index, aliases):
                     raise DomainError(
                         "Un miembro queda fuera del pasaje seleccionado para el detalle."
                         + bounds
+                    )
+                if detail["kind"] == "authority" and _is_malformed_authority_tokens(
+                    _identity_tokens(quote)
+                ):
+                    ctx = _authority_word_context(
+                        text, left, right, member["word_start"], member["word_end"]
+                    )
+                    raise DomainError(
+                        f"Un miembro de autoridad es un fragmento incompleto o conector: "
+                        f"«{quote}» en {unit['id']} ({selected['chunk_id']}, líneas "
+                        f"{start}–{end}){ctx}. Selecciona la denominación completa de la autoridad."
                     )
                 members.append({"chunk_id": chunk_id, "quote": quote})
             details.append(
