@@ -17,8 +17,9 @@ _CONTROL = (
     "explicit_article", "coverage_priority", "review_only", "window_anchor",
     "row_example", "identity_conflict", "partial_extract", "is_external_case_antecedent",
     "contradiction", "correction", "conflict", "related_role", "mention_only", "locator_only",
-    "sheet_name",
-    "tabular_query", "origin_case_id", "needs_review", "case_id", "link_source",
+    "sheet_name", "tabular_query", "origin_case_id", "needs_review", "case_id", "link_source",
+    "direct_norm_match", "act_heading", "document_heading", "visual_context",
+    "object_scope", "appointment", "related_key", "document_identity_rank", "contract_match",
 )
 
 
@@ -216,13 +217,16 @@ def recover_pages(retriever, parts, rows, limit, *, gaps=False, **auth):
                 pos = next((i for i, r in enumerate(out) if r is anchor), len(out) - 1)
                 out.insert(pos + 1, extra)
         elif slots:
-            # Colocar la página rescatada junto a su ancla, igual que evidence_windows,
-            # para que el cupo de lectura del lector no la recorte al final de la lista.
-            out.pop(slots.pop())
-            anchor = leaders.get(extra["source_id"])
-            pos = next((i for i, r in enumerate(out) if r is anchor), len(out) - 1)
-            out.insert(pos + 1, extra)
-            slots = [s + 1 if s >= pos + 1 else s for s in slots]
+            if gaps:
+                out[slots.pop()] = extra
+            else:
+                # Colocar la página rescatada junto a su ancla, igual que evidence_windows,
+                # para que el cupo de lectura del lector no la recorte al final de la lista.
+                out.pop(slots.pop())
+                anchor = leaders.get(extra["source_id"])
+                pos = next((i for i, r in enumerate(out) if r is anchor), len(out) - 1)
+                out.insert(pos + 1, extra)
+                slots = [s + 1 if s >= pos + 1 else s for s in slots]
         else:
             break
         added += 1

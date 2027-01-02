@@ -9,12 +9,10 @@ from typing import Literal
 
 from pydantic import Field
 
-from .citation_identity import _ACT, _HEADING, _fold, _same, attribution_issue
+from .citation_identity import _ACT, _fold, _same, attribution_issue
 from .claim_attribution import Attribution, identified_copy_passages, local_attributions
 from .claim_execution import execution_shift
 from .claim_origins import (
-    _ASSERTION,
-    _SCOPE_FACTUAL_VERB,
     document_values,
     factual_values,
     full_resolutions,
@@ -233,28 +231,9 @@ _DESCRIPTIVE_SCOPE_CAUTION = re.compile(
     r")\.?$",
     re.I,
 )
-_QUERY_SCOPE_FRAMING = re.compile(
-    r"^(?:"
-    r"el\s+(?:per[ií]odo|alcance|supuesto|escenario|caso)"
-    r"(?:\s+(?:normativ[oa]|acad[ée]mic[oa]))?\s+consultad[oa]\s+"
-    r"(?:es|corresponde\s+al?)"
-    r"|(?:la\s+(?:consulta|pregunta|petici[óo]n|solicitud)|el\s+inciso)\s+"
-    r"(?:se\s+refiere\s+al?|versa\s+sobre|corresponde\s+al?)"
-    r")\s+[^.;:!?«»“”\"]{1,120}\.?$",
-    re.I,
-)
-
-
 def _limitation(text, *, continuation=False):
     prose = " ".join(text.split()).removesuffix(";")
     if _SCOPE_CAUTION.fullmatch(prose) or _DESCRIPTIVE_SCOPE_CAUTION.fullmatch(prose):
-        return True
-    if (
-        _QUERY_SCOPE_FRAMING.fullmatch(prose)
-        and not claim_values(prose)
-        and not _ASSERTION.search(prose)
-        and not _SCOPE_FACTUAL_VERB.search(prose)
-    ):
         return True
     if _REPORT_LIMIT.match(prose) or _CONTINUATION.match(prose):
         return _report_limit(prose, continuation)
@@ -421,6 +400,15 @@ _STANDALONE_ACT_LINE = re.compile(
 )
 
 
+_ANY_ARTICLE_BOUNDARY = re.compile(
+    r"(?m)^[ \t]*art(?:iculo|\.)\s+(?:\d+(?:[.,]\d+)?[°º]?|[a-z]+)\b"
+)
+_STRICT_OWN_HEADING = re.compile(
+    r"^[ \t]*articulo\s+(\d+)(?!\w|[.,]\d|[°º-])(?:\s*[.:-]\s*|$)"
+)
+_TRANSCRIPTION_HEADER = re.compile(r"\b(?:transcrip\w*|cita\s+literal)\b")
+
+
 def _norm_passage_meta(source, passage_text, start):
     """Derive structural norm identity strictly from the cited verified norm support."""
     if (
@@ -433,12 +421,6 @@ def _norm_passage_meta(source, passage_text, start):
         return {}
     meta = {}
     quote_lines = (source.get("quote") or "").splitlines()
-    # Enclosing article heading: only when the passage itself does not start an article.
-    if not _HEADING.search(_fold(passage_text)) and start > 1:
-        for line in reversed(quote_lines[: start - 1]):
-            if heading := _HEADING.match(_fold(line)):
-                meta["_enclosing_article"] = heading.group(1)
-                break
     # Verified act identity: only accept a standalone header line on line_start==1;
     # if a standalone header and catalog title disagree, fail closed (no _norm_act).
     header_act = None
@@ -463,6 +445,23 @@ def _norm_passage_meta(source, passage_text, start):
         meta["_norm_act"] = header_act
     elif title_act:
         meta["_norm_act"] = title_act
+    # Enclosing article heading: stop at ANY article boundary (including ordinal,
+    # abbreviated, decimal or foreign-act headings) and accept only an unambiguous
+    # heading belonging to this document's own act.
+    doc_act = meta.get("_norm_act")
+    if not _ANY_ARTICLE_BOUNDARY.search(_fold(passage_text)) and start > 1:
+        for line in reversed(quote_lines[: start - 1]):
+            folded_line = _fold(line)
+            if not _ANY_ARTICLE_BOUNDARY.match(folded_line):
+                continue
+            if heading := _STRICT_OWN_HEADING.match(folded_line):
+                after_sep = folded_line[heading.end():].lstrip(" (")
+                foreign_label = _ACT.match(after_sep)
+                if not _TRANSCRIPTION_HEADER.search(folded_line) and not (
+                    foreign_label and not (doc_act and _same(foreign_label.groups(), doc_act))
+                ):
+                    meta["_enclosing_article"] = heading.group(1)
+            break
     scope_years = {
         y for m in _SCOPE_YEAR.finditer(title_folded) if (y := m.group(1) or m.group(2))
     }

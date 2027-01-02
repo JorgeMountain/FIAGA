@@ -48,6 +48,16 @@ def _title_act(title):
 def _body_links_act_and_article(literal, act, article_num):
     """Require an inline mention linking `article_num` to `act`, not the doc's own heading."""
     body = _HEADING.sub(" ", literal)
+    other_ref = re.compile(
+        r"\b(?:este|dicho|presente|mismo)\s+(?:acuerdo|decreto|reglamento|estatuto|"
+        r"resolucion|ley|circular)\b"
+    )
+    own_after = re.compile(
+        r"^\s*(?:de\s+(?:este|dicho|presente|mismo)|del\s+(?:presente|mismo))\s+"
+        r"(?:acuerdo|decreto|reglamento|estatuto|resolucion|ley|circular)\b"
+    )
+    own_before = re.compile(r"\b(?:nuestr[oa]|su\s+propio|el\s+propio)\s+$")
+    clause_break = re.compile(r"\b(?:pero|sin\s+embargo|aunque|sino|antecedente)\b")
     for clause in re.split(r"[.;!?]+", body):
         act_matches = [m for m in _ACT.finditer(clause) if _same(act, m.groups())]
         if not act_matches:
@@ -55,13 +65,9 @@ def _body_links_act_and_article(literal, act, article_num):
         art_matches = [m for m in _ARTICLE.finditer(clause) if m.group(1) == article_num]
         if not art_matches:
             continue
-        # Ensure at least one (article, act) pair in this clause is directly linked
-        # without an intervening reference to another act or «este/dicho acuerdo».
-        other_ref = re.compile(
-            r"\b(?:este|dicho|presente|mismo)\s+(?:acuerdo|decreto|reglamento|estatuto|"
-            r"resolucion|ley|circular)\b"
-        )
         for am in art_matches:
+            if own_after.match(clause[am.end():]) or own_before.search(clause[:am.start()]):
+                continue
             for cm in act_matches:
                 lo, hi = (
                     (am.end(), cm.start()) if am.end() <= cm.start() else (cm.end(), am.start())
@@ -70,10 +76,25 @@ def _body_links_act_and_article(literal, act, article_num):
                 if (
                     len(between) <= 60
                     and not other_ref.search(between)
+                    and not clause_break.search(between)
                     and not _ACT.search(between)
                 ):
                     return True
     return False
+
+
+def _inline_articles_for_act(literal, target_act):
+    """Inline article mentions in `literal` not explicitly coupled to another act."""
+    found = set()
+    for match in _ARTICLE.finditer(literal):
+        if target_act:
+            after = literal[match.end():]
+            if coupled := re.match(r"^\s*(?:del|de\s+la|de\s+el)\s+", after):
+                if act_match := _ACT.match(after[coupled.end():]):
+                    if not _same(target_act, act_match.groups()):
+                        continue
+        found.add(match.group(1))
+    return found
 
 
 def attribution_issue(text, passages):
@@ -109,7 +130,7 @@ def attribution_issue(text, passages):
             if article_num and not _body_links_act_and_article(literal, act, article_num):
                 conflicting = True
                 continue
-        available.append(literal)
+        available.append((literal, header))
         # Solo heredar el encabezado envolvente del propio documento citado
         # cuando el enunciado no atribuye el artículo a un acto distinto.
         if enclosing and (not act or (header and _same(act, header.groups()))):
@@ -117,10 +138,11 @@ def attribution_issue(text, passages):
     if not available and conflicting:
         return "wrong_act"
     headings = enclosing_headings | {
-        n for literal in available for n in _HEADING.findall(literal)
+        n for literal, _ in available for n in _HEADING.findall(literal)
     }
     if articles and headings and not articles & headings and not any(
-        articles & set(_ARTICLE.findall(literal)) for literal in available
+        articles & _inline_articles_for_act(literal, act or (header.groups() if header else None))
+        for literal, header in available
     ):
         return "wrong_article"
     return None
